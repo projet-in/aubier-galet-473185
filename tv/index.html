@@ -131,7 +131,7 @@ li.item:focus{background:var(--card2);border-color:var(--acc)}
   <div id="srcName">Aucune source</div>
   <div class="row">
     <button id="btnSources" class="primary small">Mes sources</button>
-    <button id="btnReload" class="small">↻ Recharger</button>
+    <button id="btnReload" class="small">↻ Actualiser</button>
     <button id="btnHelp" class="ghost small">Aide TV Samsung</button>
   </div>
   <nav class="tabs" id="tabs">
@@ -432,6 +432,7 @@ var favs=LS.get("favs",{}), recents=LS.get("recents",[]);
 var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=[];
 var shown=120, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
 var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
+var displayedSourceId=null, loading=false;
 
 var FREE_PLAYLISTS=[
  {prefix:"Belgique",forceKind:"live",url:"https://iptv-org.github.io/iptv/countries/be.m3u"},
@@ -450,7 +451,9 @@ function esc(s){return (s||"").toString().replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function setStatus(msg,isErr){var el=$("status");el.textContent=msg||"";el.className=isErr?"err":"";}
 function fetchText(url){
-  return fetch(url).then(function(r){
+  var req;
+  try{req=fetch(url,{cache:"no-store"});}catch(e){req=fetch(url);}
+  return req.then(function(r){
     if(!r.ok)throw new Error("HTTP "+r.status);
     return r.text();
   });
@@ -476,22 +479,45 @@ function rebuildSeries(){
 }
 function finishLoad(gen,msg){
   if(gen!==generation)return;
+  loading=false;updateReloadBtn();
+  displayedSourceId=activeId;
   rebuildSeries();buildCats();render();
   if(msg)setStatus(msg);
+}
+function updateReloadBtn(){
+  var b=$("btnReload");if(!b)return;
+  b.disabled=loading;b.textContent=loading?"↻ Actualisation…":"↻ Actualiser";
+}
+function catalogHasItems(){
+  return catalog.live.length||catalog.movies.length||catalog.series.length;
+}
+/* Échec d'actualisation de la même source : ancien catalogue conservé. */
+function loadFailed(gen,msg){
+  if(gen!==generation)return;
+  loading=false;updateReloadBtn();
+  if(displayedSourceId===activeId&&catalogHasItems()){
+    setStatus(msg+"\nActualisation impossible : l’ancien catalogue reste affiché.",true);
+  }else setStatus(msg,true);
+  render();
 }
 
 function loadFree(gen){
   setStatus("Chargement de la source gratuite…");
-  var failed=[],done=0;
+  var failed=[],done=0,next={live:[],movies:[],series:[]};
   var jobs=FREE_PLAYLISTS.map(function(p){
     return fetchText(p.url).then(function(text){
       if(gen!==generation)return;
       var items=parseM3U(text,{prefix:p.prefix,forceKind:p.forceKind});
-      items.forEach(function(it){catalog[it.kind].push(it);});
+      items.forEach(function(it){next[it.kind].push(it);});
     }).catch(function(){failed.push(p.prefix);}).then(function(){done++;});
   });
   Promise.all(jobs).then(function(){
     if(gen!==generation)return;
+    if(failed.length===FREE_PLAYLISTS.length){
+      loadFailed(gen,"Source gratuite injoignable pour le moment.");return;
+    }
+    catalog=next;
+    ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
     catalog.live=dedupe(catalog.live);catalog.movies=dedupe(catalog.movies);
     catalog.series=dedupe(catalog.series);
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
@@ -521,13 +547,14 @@ function loadM3u(src,gen){
   got.then(function(text){
     if(gen!==generation)return;
     var items=parseM3U(text,{});
-    if(!items.length){setStatus("Playlist vide ou illisible : aucune entrée trouvée.",true);render();return;}
-    items.forEach(function(it){catalog[it.kind].push(it);});
-    catalog.live=dedupe(catalog.live);catalog.movies=dedupe(catalog.movies);catalog.series=dedupe(catalog.series);
+    if(!items.length){loadFailed(gen,"Playlist vide ou illisible : aucune entrée trouvée.");return;}
+    var next={live:[],movies:[],series:[]};
+    items.forEach(function(it){next[it.kind].push(it);});
+    next.live=dedupe(next.live);next.movies=dedupe(next.movies);next.series=dedupe(next.series);
+    catalog=next;
     finishLoad(gen,"");
   }).catch(function(){
-    if(gen!==generation)return;
-    setStatus(blockedMsg(src.url,"cette playlist"),true);render();
+    loadFailed(gen,blockedMsg(src.url,"cette playlist"));
   });
 }
 function xtBase(src){return src.server.replace(/\/+$/,"");}
@@ -557,31 +584,34 @@ function loadXtream(src,gen){
       var live=Array.isArray(data[0])?data[0]:[],vod=Array.isArray(data[1])?data[1]:[],
           ser=Array.isArray(data[2])?data[2]:[];
       if(!live.length&&!vod.length&&!ser.length){
-        setStatus("Le serveur a répondu mais aucun catalogue n’est visible (identifiants, abonnement ou blocage navigateur/CORS).",true);
+        loadFailed(gen,"Le serveur a répondu mais aucun catalogue n’est visible (identifiants, abonnement ou blocage navigateur/CORS).");return;
       }
-      catalog.live=live.map(function(s){return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
+      var next={live:[],movies:[],series:[]};
+      next.live=live.map(function(s){return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
         url:xtStream(src,"live",s.stream_id),logo:s.stream_icon||"",
         group:maps[0][s.category_id]||"Direct",kind:"live",year:null,
         added:+s.added||0,rating:null,archiveId:null,xtreamId:s.stream_id};});
-      catalog.movies=vod.map(function(s){return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
+      next.movies=vod.map(function(s){return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
         url:xtStream(src,"movies",s.stream_id,s.container_extension||"mp4"),logo:s.stream_icon||"",
         group:maps[1][s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
         added:+s.added||0,rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.stream_id};});
-      catalog.series=ser.map(function(s){return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
+      next.series=ser.map(function(s){return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
         url:null,logo:s.cover||"",group:maps[2][s.category_id]||"Séries",kind:"seriesGroup",
         year:yearOf(s.releaseDate||s.name),added:+s.last_modified||0,
         rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.series_id,episodes:null};});
+      catalog=next;
       finishLoad(gen,"");
     });
   }).catch(function(){
-    if(gen!==generation)return;
-    setStatus(blockedMsg(src.server,"ce serveur Xtream"),true);render();
+    loadFailed(gen,blockedMsg(src.server,"ce serveur Xtream"));
   });
 }
 function loadActive(){
   generation++;var gen=generation;
-  clearCatalog();
   var src=activeSource();
+  loading=!!src;updateReloadBtn();
+  if(!src||displayedSourceId!==src.id)clearCatalog();
+  else setStatus("Actualisation de la source…");
   $("srcName").textContent=src?("Source active : "+src.name):"Aucune source";
   renderWelcome();
   if(!src){$("browser").hidden=true;return;}
