@@ -1,0 +1,19 @@
+{
+  "name": "Donbonbon TV",
+  "short_name": "Donbonbon TV",
+  "description": "Lecteur M3U et Xtream Codes, source gratuite séparée, sans publicité.",
+  "lang": "fr",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#14100d",
+  "theme_color": "#14100d",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
