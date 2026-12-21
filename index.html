@@ -65,6 +65,8 @@ li.item .grow{flex:1;min-width:0}
 .sheet label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
 .sheet input,.sheet textarea,.sheet select{width:100%;font:inherit;background:var(--card);color:var(--txt);border:1px solid #3a2e23;border-radius:10px;padding:10px}
 .sheet textarea{min-height:90px}
+.credToggle{display:flex;gap:10px;align-items:center;margin-top:14px;color:var(--txt);font-size:15px;cursor:pointer}
+.credToggle input{width:auto!important;transform:scale(1.35);flex:0 0 auto}
 .srcRow{display:flex;gap:8px;align-items:center;background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px}
 .srcRow .grow{flex:1;min-width:0}
 .srcRow .on{color:var(--ok);font-size:12px}
@@ -224,14 +226,23 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
   <label>Nom</label><input id="m3uName" placeholder="Ma playlist">
   <label>URL de la playlist</label><input id="m3uUrl" placeholder="https://…" inputmode="url">
   <label>…ou contenu M3U collé</label><textarea id="m3uText" placeholder="#EXTM3U…"></textarea>
+  <label class="credToggle"><input type="checkbox" id="m3uUseCred"> Utiliser des identifiants</label>
+  <div id="m3uCredBox" hidden>
+    <label>Identifiant</label><input id="m3uUser" autocomplete="off" disabled>
+    <label>Mot de passe</label><input id="m3uPass" type="password" autocomplete="off" disabled>
+  </div>
   <button id="btnAddM3u" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source M3U</button>
   <button id="btnCancelEditM3u" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
-  <h2 style="margin-top:22px" id="xtFormTitle">Ajouter Xtream Codes</h2>
+  <h2 style="margin-top:22px" id="xtFormTitle">Ajouter Xtream / URL directe</h2>
   <label>Nom</label><input id="xtName" placeholder="Mon fournisseur">
-  <label>Serveur</label><input id="xtServer" placeholder="https://serveur.exemple:8080" inputmode="url">
-  <label>Utilisateur</label><input id="xtUser" autocomplete="off">
-  <label>Mot de passe</label><input id="xtPass" type="password" autocomplete="off">
-  <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source Xtream</button>
+  <label>URL</label><input id="xtServer" placeholder="https://serveur.exemple:8080" inputmode="url">
+  <label class="credToggle"><input type="checkbox" id="xtUseCred" checked> Utiliser des identifiants</label>
+  <div id="xtCredBox">
+    <label>Identifiant</label><input id="xtUser" autocomplete="off">
+    <label>Mot de passe</label><input id="xtPass" type="password" autocomplete="off">
+  </div>
+  <p style="color:var(--mut);font-size:13px">Case décochée : l’URL est utilisée telle quelle (playlist directe ou serveur sans identifiants), aucun identifiant n’est demandé ni enregistré.</p>
+  <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source</button>
   <button id="btnCancelEditXt" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
   <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
 </div></div>
@@ -464,13 +475,62 @@ function makeStableGate(delay,setT,clearT){
     pending:function(){return pendingKey;}
   };
 }
+/* Identifiants optionnels des sources : nom + URL toujours, case
+   « Utiliser des identifiants ». Compatibilité ascendante : une source
+   déjà enregistrée sans le champ useCredentials utilise ses identifiants
+   si elle en a (ancien Xtream), sinon non (ancien M3U). */
+function sourceUsesCredentials(s){
+  if(!s)return false;
+  if(s.useCredentials===true)return true;
+  if(s.useCredentials===false)return false;
+  return !!(s.user||s.pass);
+}
+function validateSourceForm(f){
+  f=f||{};
+  if(f.urlRequired&&!f.url)return "URL nécessaire.";
+  if(f.useCredentials&&(!f.user||!f.pass))
+    return "Identifiant et mot de passe nécessaires (ou décoche « Utiliser des identifiants »).";
+  return null;
+}
+/* URL de playlist directe (utilisée telle quelle, sans identifiants). */
+function isPlaylistUrl(u){
+  u=u||"";
+  return /\.(m3u8?|txt)(\?|#|$)/i.test(u)||/get\.php(\?|$)/i.test(u)||
+    /[?&]type=m3u/i.test(u);
+}
+function buildXtApiUrl(server,user,pass,action,extra){
+  var base=(server||"").replace(/\/+$/,""),q=[];
+  if(user||pass){
+    q.push("username="+encodeURIComponent(user||""));
+    q.push("password="+encodeURIComponent(pass||""));
+  }
+  if(action)q.push("action="+action);
+  var url=base+"/player_api.php"+(q.length?"?"+q.join("&"):"");
+  if(extra)url+=q.length?(extra.charAt(0)==="&"?extra:"&"+extra):"?"+extra.replace(/^&/,"");
+  return url;
+}
+function buildXtStreamUrl(server,user,pass,kind,id,ext){
+  var seg=kind==="live"?"live":(kind==="movies"?"movie":"series");
+  var cred=(user||pass)?"/"+encodeURIComponent(user||"")+"/"+
+    encodeURIComponent(pass||""):"";
+  return (server||"").replace(/\/+$/,"")+"/"+seg+cred+"/"+id+
+    (ext?"."+ext:(kind==="live"?".m3u8":""));
+}
+function basicAuthHeader(user,pass){
+  var raw=(user||"")+":"+(pass||""),b64;
+  try{b64=btoa(unescape(encodeURIComponent(raw)));}catch(e){b64=btoa(raw);}
+  return "Basic "+b64;
+}
 function extOf(u){var m=(u||"").split("?")[0].match(/\.([a-z0-9]{2,5})$/i);return m?m[1].toLowerCase():"";}
 if(typeof module!=="undefined"&&module.exports){
   module.exports={norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
     seasonLabel:seasonLabel,seasonsOf:seasonsOf,filterSort:filterSort,iaSearchUrl:iaSearchUrl,
     iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
-    PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate};
+    PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate,
+    sourceUsesCredentials:sourceUsesCredentials,validateSourceForm:validateSourceForm,
+    isPlaylistUrl:isPlaylistUrl,buildXtApiUrl:buildXtApiUrl,
+    buildXtStreamUrl:buildXtStreamUrl,basicAuthHeader:basicAuthHeader};
 }
 </script>
 
@@ -508,9 +568,10 @@ function saveSources(){LS.set("sources",sources);LS.set("activeId",activeId);}
 function esc(s){return (s||"").toString().replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function setStatus(msg,isErr){var el=$("status");el.textContent=msg||"";el.className=isErr?"err":"";}
-function fetchText(url){
-  var req;
-  try{req=fetch(url,{cache:"no-store"});}catch(e){req=fetch(url);}
+function fetchText(url,headers){
+  var req,opts={cache:"no-store"};
+  if(headers)opts.headers=headers;
+  try{req=fetch(url,opts);}catch(e){req=fetch(url,headers?{headers:headers}:undefined);}
   return req.then(function(r){
     if(!r.ok)throw new Error("HTTP "+r.status);
     return r.text();
@@ -531,8 +592,8 @@ function clearCatalog(){
   shown=300;
 }
 function rebuildSeries(){
-  var src=activeSource();
-  if(src&&src.type==="xtream"){seriesGroups=catalog.series.slice();}
+  if(catalog.series.length&&catalog.series[0].kind==="seriesGroup")
+    seriesGroups=catalog.series.slice();
   else seriesGroups=groupSeries(catalog.series);
 }
 function finishLoad(gen,msg){
@@ -601,7 +662,8 @@ function loadIA(kind,page,gen){
 }
 function loadM3u(src,gen){
   setStatus("Chargement de la playlist…");
-  var got=src.text?Promise.resolve(src.text):fetchText(src.url);
+  var headers=sourceUsesCredentials(src)?{Authorization:basicAuthHeader(src.user,src.pass)}:null;
+  var got=src.text?Promise.resolve(src.text):fetchText(src.url,headers);
   got.then(function(text){
     if(gen!==generation)return;
     var items=parseM3U(text,{});
@@ -615,15 +677,13 @@ function loadM3u(src,gen){
     loadFailed(gen,blockedMsg(src.url,"cette playlist"));
   });
 }
-function xtBase(src){return src.server.replace(/\/+$/,"");}
 function xtApi(src,action,extra){
-  return xtBase(src)+"/player_api.php?username="+encodeURIComponent(src.user)+
-    "&password="+encodeURIComponent(src.pass)+(action?"&action="+action:"")+(extra||"");
+  var cred=sourceUsesCredentials(src);
+  return buildXtApiUrl(src.server,cred?src.user:"",cred?src.pass:"",action,extra);
 }
 function xtStream(src,kind,id,ext){
-  var seg=kind==="live"?"live":(kind==="movies"?"movie":"series");
-  return xtBase(src)+"/"+seg+"/"+encodeURIComponent(src.user)+"/"+encodeURIComponent(src.pass)+
-    "/"+id+(ext?"."+ext:(kind==="live"?".m3u8":""));
+  var cred=sourceUsesCredentials(src);
+  return buildXtStreamUrl(src.server,cred?src.user:"",cred?src.pass:"",kind,id,ext);
 }
 function loadXtream(src,gen){
   setStatus("Connexion au serveur Xtream…");
@@ -677,7 +737,11 @@ function loadActive(){
   $("browser").hidden=false;
   if(src.type==="free")loadFree(gen);
   else if(src.type==="m3u")loadM3u(src,gen);
-  else if(src.type==="xtream")loadXtream(src,gen);
+  else if(src.type==="xtream"){
+    if(!sourceUsesCredentials(src)&&isPlaylistUrl(src.server))
+      loadM3u({url:src.server,text:""},gen);
+    else loadXtream(src,gen);
+  }
 }
 
 function favKey(it){return activeId+"|"+(it.id||it.url);}
@@ -1258,7 +1322,7 @@ function renderSources(){
   if(!sources.length)box.innerHTML='<p style="color:var(--mut)">Aucune source pour le moment.</p>';
   sources.forEach(function(s){
     var row=document.createElement("div");row.className="srcRow";
-    var kind=s.type==="free"?"Gratuit":s.type==="m3u"?"M3U":"Xtream Codes";
+    var kind=s.type==="free"?"Gratuit":s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
     row.innerHTML='<div class="grow"><div><b>'+esc(s.name)+'</b> <span style="color:var(--mut)">'+kind+"</span></div>"+
       (s.id===activeId?'<div class="on">● Source active</div>':"")+"</div>";
     var bUse=document.createElement("button");
@@ -1295,15 +1359,26 @@ function uid(){return "src-"+Date.now()+"-"+Math.floor(Math.random()*1e6);}
    sauvegarde en place (même id, favoris/récents conservés).
    La source gratuite intégrée n'est pas modifiable. */
 var editingId=null;
+function syncCredForm(prefix){
+  var on=$(prefix+"UseCred").checked;
+  $(prefix+"CredBox").hidden=!on;
+  [prefix+"User",prefix+"Pass"].forEach(function(id){
+    $(id).disabled=!on;$(id).required=on;
+  });
+}
 function cancelEdit(){
   editingId=null;
-  ["m3uName","m3uUrl","m3uText","xtName","xtServer","xtUser","xtPass"]
+  ["m3uName","m3uUrl","m3uText","m3uUser","m3uPass",
+   "xtName","xtServer","xtUser","xtPass"]
     .forEach(function(id){$(id).value="";});
+  $("m3uUseCred").checked=false;
+  $("xtUseCred").checked=true;
+  syncCredForm("m3u");syncCredForm("xt");
   $("m3uFormTitle").textContent="Ajouter une playlist M3U";
   $("btnAddM3u").textContent="Ajouter la source M3U";
   $("btnCancelEditM3u").hidden=true;
-  $("xtFormTitle").textContent="Ajouter Xtream Codes";
-  $("btnAddXt").textContent="Ajouter la source Xtream";
+  $("xtFormTitle").textContent="Ajouter Xtream / URL directe";
+  $("btnAddXt").textContent="Ajouter la source";
   $("btnCancelEditXt").hidden=true;
 }
 function startEditSource(s){
@@ -1314,6 +1389,10 @@ function startEditSource(s){
     $("m3uName").value=s.name||"";
     $("m3uUrl").value=s.url||"";
     $("m3uText").value=s.text||"";
+    $("m3uUseCred").checked=sourceUsesCredentials(s);
+    $("m3uUser").value=sourceUsesCredentials(s)?(s.user||""):"";
+    $("m3uPass").value=sourceUsesCredentials(s)?(s.pass||""):"";
+    syncCredForm("m3u");
     $("m3uFormTitle").textContent="Modifier la playlist M3U";
     $("btnAddM3u").textContent="Enregistrer la modification";
     $("btnCancelEditM3u").hidden=false;
@@ -1321,9 +1400,11 @@ function startEditSource(s){
   }else{
     $("xtName").value=s.name||"";
     $("xtServer").value=s.server||"";
-    $("xtUser").value=s.user||"";
-    $("xtPass").value=s.pass||"";
-    $("xtFormTitle").textContent="Modifier Xtream Codes";
+    $("xtUseCred").checked=sourceUsesCredentials(s);
+    $("xtUser").value=sourceUsesCredentials(s)?(s.user||""):"";
+    $("xtPass").value=sourceUsesCredentials(s)?(s.pass||""):"";
+    syncCredForm("xt");
+    $("xtFormTitle").textContent="Modifier Xtream / URL directe";
     $("btnAddXt").textContent="Enregistrer la modification";
     $("btnCancelEditXt").hidden=false;
     $("xtName").focus();
@@ -1384,22 +1465,38 @@ $("btnFree").onclick=addFree;
 $("btnAddM3u").onclick=function(){
   var url=$("m3uUrl").value.trim(),text=$("m3uText").value.trim();
   if(!url&&!text){alert("Donne une URL de playlist ou colle le contenu M3U.");return;}
+  var useCred=$("m3uUseCred").checked;
+  var user=$("m3uUser").value.trim(),pass=$("m3uPass").value;
+  if(useCred&&!url){alert("Les identifiants nécessitent une URL de playlist.");return;}
+  var err=validateSourceForm({url:url,urlRequired:false,
+    useCredentials:useCred,user:user,pass:pass});
+  if(err){alert(err);return;}
   var s=editingSource("m3u"),wasEditing=!!s;
   if(!s){s={id:uid(),type:"m3u"};sources.push(s);}
   s.name=$("m3uName").value.trim()||"Playlist M3U";s.url=url;s.text=text;
+  s.useCredentials=useCred;
+  s.user=useCred?user:"";s.pass=useCred?pass:"";
   afterSourceSaved(s,wasEditing);
 };
 $("btnCancelEditM3u").onclick=cancelEdit;
 $("btnAddXt").onclick=function(){
-  var server=$("xtServer").value.trim(),user=$("xtUser").value.trim(),pass=$("xtPass").value;
-  if(!server||!user||!pass){alert("Serveur, utilisateur et mot de passe sont nécessaires.");return;}
+  var server=$("xtServer").value.trim();
+  var useCred=$("xtUseCred").checked;
+  var user=$("xtUser").value.trim(),pass=$("xtPass").value;
+  var err=validateSourceForm({url:server,urlRequired:true,
+    useCredentials:useCred,user:user,pass:pass});
+  if(err){alert(err);return;}
   if(!/^https?:\/\//i.test(server))server="https://"+server;
   var s=editingSource("xtream"),wasEditing=!!s;
   if(!s){s={id:uid(),type:"xtream"};sources.push(s);}
-  s.name=$("xtName").value.trim()||"Xtream Codes";
-  s.server=server;s.user=user;s.pass=pass;
+  s.name=$("xtName").value.trim()||(useCred?"Xtream Codes":"URL directe");
+  s.server=server;
+  s.useCredentials=useCred;
+  s.user=useCred?user:"";s.pass=useCred?pass:"";
   afterSourceSaved(s,wasEditing);
 };
+$("m3uUseCred").addEventListener("change",function(){syncCredForm("m3u");});
+$("xtUseCred").addEventListener("change",function(){syncCredForm("xt");});
 $("btnCancelEditXt").onclick=cancelEdit;
 document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
