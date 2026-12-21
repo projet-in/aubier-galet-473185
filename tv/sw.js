@@ -1,7 +1,7 @@
-/* Donbonbon TV v1.6.6 : cache de l'app uniquement, jamais des flux ni des identifiants.
+/* Donbonbon TV v1.6.8 : cache de l'app uniquement, jamais des flux ni des identifiants.
    Réseau d'abord sans cache HTTP ; à l'activation d'une nouvelle version,
    les pages ouvertes sont rechargées pour quitter l'ancienne interface. */
-const CACHE = "donbonbon-tv-v6";
+const CACHE = "donbonbon-tv-v7";
 const ASSETS = ["./", "index.html", "icon.svg", "robots.txt"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE)
