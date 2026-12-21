@@ -1,0 +1,459 @@
+package be.donbonbon.tv;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
+
+import java.util.List;
+
+/**
+ * Lecteur intégré (Media3/ExoPlayer) : HLS, MPEG-TS, MP4.
+ * Aucune redirection externe pour regarder. Les URL de flux, qui peuvent
+ * contenir des identifiants, ne sont jamais affichées ni journalisées.
+ */
+public class PlayerActivity extends Activity {
+
+    private ExoPlayer player;
+    private PlayerView playerView;
+    private TextView titleView;
+    private LinearLayout errorLayout;
+    private TextView errorText;
+    private LinearLayout loadingLayout;
+    private TextView loadingText;
+    private List<Channel> channels;
+    private int index;
+    private boolean triedAlt;
+    private boolean audioWarned;
+    private Tracks lastTracks;
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        channels = PlaylistHolder.channels;
+        index = PlaylistHolder.index;
+        if (channels == null || channels.isEmpty()) {
+            finish();
+            return;
+        }
+        if (index < 0) index = 0;
+        if (index >= channels.size()) index = channels.size() - 1;
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF000000);
+
+        playerView = new PlayerView(this);
+        playerView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        playerView.setShowNextButton(false);
+        playerView.setShowPreviousButton(false);
+        root.addView(playerView);
+
+        // Barre supérieure : retour, titre, zapping
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(8), dp(8), dp(8), dp(8));
+        top.setBackgroundColor(0x66000000);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topLp.gravity = Gravity.TOP;
+        top.setLayoutParams(topLp);
+
+        Button back = overlayButton("‹ Retour");
+        back.setOnClickListener(v -> finish());
+        top.addView(back);
+
+        titleView = new TextView(this);
+        titleView.setTextColor(0xFFFFFFFF);
+        titleView.setTextSize(17);
+        titleView.setMaxLines(1);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleView.setPadding(dp(10), 0, dp(10), 0);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(titleView);
+
+        Button audio = overlayButton("Audio");
+        audio.setContentDescription("Piste et sortie audio");
+        audio.setOnClickListener(v -> showAudioDialog());
+        top.addView(audio);
+
+        Button prev = overlayButton("⏮");
+        prev.setContentDescription("Chaîne précédente");
+        prev.setOnClickListener(v -> zap(-1));
+        top.addView(prev);
+        Button next = overlayButton("⏭");
+        next.setContentDescription("Chaîne suivante");
+        next.setOnClickListener(v -> zap(1));
+        top.addView(next);
+        root.addView(top);
+
+        // Indicateur de chargement : un clic donne toujours un
+        // retour visible (spinner + titre) jusqu'à lecture ou erreur.
+        loadingLayout = new LinearLayout(this);
+        loadingLayout.setOrientation(LinearLayout.VERTICAL);
+        loadingLayout.setGravity(Gravity.CENTER);
+        loadingLayout.setBackgroundColor(0x66000000);
+        ProgressBar spinner = new ProgressBar(this);
+        loadingLayout.addView(spinner);
+        loadingText = new TextView(this);
+        loadingText.setTextColor(0xFFFFFFFF);
+        loadingText.setTextSize(16);
+        loadingText.setGravity(Gravity.CENTER);
+        loadingText.setPadding(dp(16), dp(12), dp(16), dp(16));
+        loadingLayout.addView(loadingText);
+        FrameLayout.LayoutParams loadLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        loadingLayout.setLayoutParams(loadLp);
+        root.addView(loadingLayout);
+
+        // Écran d'erreur
+        errorLayout = new LinearLayout(this);
+        errorLayout.setOrientation(LinearLayout.VERTICAL);
+        errorLayout.setGravity(Gravity.CENTER);
+        errorLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
+        errorLayout.setBackgroundColor(0xCC101418);
+        errorLayout.setVisibility(View.GONE);
+        errorText = new TextView(this);
+        errorText.setTextColor(0xFFF5F7FA);
+        errorText.setTextSize(16);
+        errorText.setGravity(Gravity.CENTER);
+        errorLayout.addView(errorText);
+        LinearLayout errorButtons = new LinearLayout(this);
+        errorButtons.setOrientation(LinearLayout.HORIZONTAL);
+        errorButtons.setGravity(Gravity.CENTER);
+        Button retry = overlayButton("Réessayer");
+        retry.setOnClickListener(v -> playCurrent(false));
+        errorButtons.addView(retry);
+        Button nextChannel = overlayButton("Chaîne suivante");
+        nextChannel.setOnClickListener(v -> zap(1));
+        errorButtons.addView(nextChannel);
+        Button backToList = overlayButton("Retour à la liste");
+        backToList.setOnClickListener(v -> finish());
+        errorButtons.addView(backToList);
+        errorLayout.addView(errorButtons);
+        root.addView(errorLayout);
+
+        setContentView(root);
+        hideSystemUi();
+        if (!adoptPreviewPlayer()) {
+            initPlayer();
+            playCurrent(false);
+        }
+    }
+
+    private Button overlayButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(0xFFFFFFFF);
+        b.setBackgroundColor(0xFF1A222C);
+        b.setAllCaps(false);
+        b.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void hideSystemUi() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    }
+
+    /** Reprend le lecteur d'aperçu Direct si le flux correspond à
+     *  la chaîne demandée et n'est pas en erreur : le plein écran
+     *  continue le même flux sans reconnexion. Retourne false si
+     *  un lecteur neuf doit être créé (cas normal hors aperçu). */
+    private boolean adoptPreviewPlayer() {
+        ExoPlayer handoff = PlaylistHolder.handoffPlayer;
+        String handoffKey = PlaylistHolder.handoffKey;
+        PlaylistHolder.handoffPlayer = null;
+        PlaylistHolder.handoffKey = "";
+        if (handoff == null) return false;
+        Channel current = channels.get(index);
+        boolean usable = current.key().equals(handoffKey)
+                && PlayerAudio.mode(this) == PlayerAudio.modeOf(handoff)
+                && handoff.getPlaybackState() != Player.STATE_IDLE
+                && handoff.getPlaybackState() != Player.STATE_ENDED
+                && handoff.getPlayerError() == null;
+        if (!usable) {
+            handoff.release();
+            return false;
+        }
+        player = handoff;
+        titleView.setText(current.name);
+        loadingText.setText("Chargement de " + current.name + "…");
+        loadingLayout.setVisibility(
+                player.getPlaybackState() == Player.STATE_READY
+                        ? View.GONE : View.VISIBLE);
+        playerView.setPlayer(player);
+        addPlayerListener();
+        // Passation aperçu Direct : jamais muet en plein écran,
+        // préférence piste FR/principale (PlayerAudio).
+        PlayerAudio.configure(this, player);
+        PlayerAudio.ensureAudible(player);
+        player.setPlayWhenReady(true);
+        return true;
+    }
+
+    private void initPlayer() {
+        player = PlayerAudio.newPlayer(this);
+        playerView.setPlayer(player);
+        addPlayerListener();
+    }
+
+    private void addPlayerListener() {
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY) {
+                    loadingLayout.setVisibility(View.GONE);
+                } else if (state == Player.STATE_BUFFERING) {
+                    loadingLayout.setVisibility(View.VISIBLE);
+                }
+            }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                // Sélection piste audio FR/principale, pas commentaire ;
+                // journal sanitisé codec/piste (PlayerAudio).
+                lastTracks = tracks;
+                PlayerAudio.Status status = PlayerAudio.onTracksChanged(
+                        PlayerActivity.this, player, tracks, "plein-ecran");
+                if (!audioWarned
+                        && status != PlayerAudio.Status.OK) {
+                    audioWarned = true;
+                    Toast.makeText(PlayerActivity.this,
+                            status == PlayerAudio.Status.NO_AUDIO_TRACK
+                                    ? "Ce flux ne contient pas de piste audio."
+                                    : "Son non décodable sur ce boîtier ("
+                                            + PlayerAudio.unsupportedCodecs(tracks)
+                                            + "). Touche « Audio » pour choisir "
+                                            + "une autre piste (AAC/MP3) ou "
+                                            + "changer la sortie audio.",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                Channel c = channels.get(index);
+                if (!triedAlt && c.altUrl != null && !c.altUrl.isEmpty()) {
+                    // Repli automatique .m3u8 -> .ts (sources Xtream)
+                    triedAlt = true;
+                    playUrl(c.altUrl);
+                    return;
+                }
+                // Code technique seul (jamais d'URL ni d'identifiant)
+                // pour faciliter le diagnostic.
+                showError(friendlyPlaybackError(error)
+                        + "\n\nCode technique : " + error.errorCode
+                        + " (" + error.getErrorCodeName() + ")");
+            }
+        });
+    }
+
+    private String friendlyPlaybackError(PlaybackException error) {
+        int code = error.errorCode;
+        if (code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+            return "Connexion au serveur impossible. Vérifie ta connexion internet "
+                    + "et que le serveur de ton fournisseur répond.";
+        }
+        if (code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            return "Le serveur refuse ce flux (erreur HTTP). "
+                    + "La chaîne est peut-être hors ligne, ou ton abonnement ne l'autorise pas.";
+        }
+        if (code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                || code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+                || code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
+            return "Format de flux non pris en charge par cet appareil "
+                    + "(par exemple certains fichiers .mkv ou codecs). Essaie une autre chaîne.";
+        }
+        return "Lecture impossible pour cette chaîne. Réessaie, ou passe à la suivante.";
+    }
+
+    private void showError(String message) {
+        loadingLayout.setVisibility(View.GONE);
+        errorText.setText(message);
+        errorLayout.setVisibility(View.VISIBLE);
+    }
+
+    private void playCurrent(boolean keepAlt) {
+        if (!keepAlt) triedAlt = false;
+        Channel c = channels.get(index);
+        titleView.setText(c.name);
+        errorLayout.setVisibility(View.GONE);
+        loadingText.setText("Chargement de " + c.name + "…");
+        loadingLayout.setVisibility(View.VISIBLE);
+        playUrl(c.url);
+    }
+
+    private void playUrl(String url) {
+        if (player == null) return;
+        if (url == null || url.trim().isEmpty()) {
+            showError("Aucun lien de lecture pour cet élément "
+                    + "dans ta source.");
+            return;
+        }
+        audioWarned = false;
+        // Nouveau flux : volume plein, forçage de piste précédent effacé.
+        PlayerAudio.configure(this, player);
+        player.setMediaItem(MediaItem.fromUri(url));
+        player.prepare();
+        PlayerAudio.ensureAudible(player);
+        player.setPlayWhenReady(true);
+    }
+
+    /** Piste audio (choix manuel) et sortie décodage/stéréo ou
+     *  passthrough HDMI. Changer de sortie recrée le lecteur
+     *  (AudioSink figé à la création) à la même position. */
+    private void showAudioDialog() {
+        java.util.List<PlayerAudio.TrackInfo> infos =
+                PlayerAudio.trackInfos(lastTracks);
+        PlayerAudio.Selection current = PlayerAudio.selection(this);
+        PlayerAudio.Selection[] selections = {
+                PlayerAudio.Selection.AUTO,
+                PlayerAudio.Selection.DECODE_STEREO,
+                PlayerAudio.Selection.PASSTHROUGH};
+        java.util.List<String> items = new java.util.ArrayList<>();
+        for (PlayerAudio.Selection s : selections) {
+            items.add((current == s ? "● " : "○ ") + "Sortie : "
+                    + PlayerAudio.selectionLabel(this, s));
+        }
+        for (PlayerAudio.TrackInfo info : infos) items.add(info.label);
+        if (infos.isEmpty()) {
+            items.add("Aucune piste audio détectée pour l'instant");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Audio")
+                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                    if (which < selections.length) {
+                        PlayerAudio.Selection chosen = selections[which];
+                        if (chosen != PlayerAudio.selection(this)) {
+                            PlayerAudio.setSelection(this, chosen);
+                            recreatePlayerKeepingPosition();
+                        }
+                    } else if (which - selections.length < infos.size()) {
+                        PlayerAudio.TrackInfo info =
+                                infos.get(which - selections.length);
+                        PlayerAudio.selectTrack(player, info);
+                        Toast.makeText(this, info.label,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+    private void recreatePlayerKeepingPosition() {
+        long position = player == null ? 0 : player.getCurrentPosition();
+        boolean wasPlaying = player != null && player.getPlayWhenReady();
+        Channel c = channels.get(index);
+        if (player != null) player.release();
+        lastTracks = null;
+        audioWarned = false;
+        initPlayer();
+        playUrl(triedAlt && c.altUrl != null && !c.altUrl.isEmpty()
+                ? c.altUrl : c.url);
+        // Reprise à la position pour les films/séries ; en direct,
+        // on repart du bord du flux.
+        if (c.vod && position > 0) player.seekTo(position);
+        player.setPlayWhenReady(wasPlaying);
+        Toast.makeText(this, "Sortie audio : "
+                + PlayerAudio.selectionLabel(
+                        this, PlayerAudio.selection(this)),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void zap(int delta) {
+        if (channels.isEmpty()) return;
+        index = (index + delta + channels.size()) % channels.size();
+        PlaylistHolder.index = index;
+        playCurrent(false);
+        Toast.makeText(this, channels.get(index).name, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Navigation télécommande / D-pad
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                zap(1);
+                return true;
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                zap(-1);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                // Zapping gauche/droite en direct ; en film, laisser l'avance rapide.
+                if (player != null && player.isPlaying() && !channels.get(index).vod) {
+                    zap(1);
+                    return true;
+                }
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (player != null && player.isPlaying() && !channels.get(index).vod) {
+                    zap(-1);
+                    return true;
+                }
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_SPACE:
+                if (player != null) {
+                    if (player.isPlaying()) player.pause();
+                    else player.play();
+                    return true;
+                }
+                break;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (player != null) player.pause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (player != null) {
+            player.release();
+            player = null;
+        }
+    }
+}

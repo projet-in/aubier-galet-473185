@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uniquement le dossier cache des mises à jour téléchargées (1.6.1) :
+     aucun autre fichier de l'app n'est partageable. -->
+<paths>
+    <cache-path
+        name="updates"
+        path="updates/" />
+</paths>

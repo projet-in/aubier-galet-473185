@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Tests logiques hors Android (parseur M3U, URL Xtream) avec données factices.
+set -euo pipefail
+cd "$(dirname "$0")"
+JAVA_HOME="${JAVA_HOME:?Definir JAVA_HOME (JDK 17)}"
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+"$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$OUT" \
+  app/src/main/java/be/donbonbon/tv/Channel.java \
+  app/src/main/java/be/donbonbon/tv/CatalogFilter.java \
+  app/src/main/java/be/donbonbon/tv/CatalogRows.java \
+  app/src/main/java/be/donbonbon/tv/Catchup.java \
+  app/src/main/java/be/donbonbon/tv/Epg.java \
+  app/src/main/java/be/donbonbon/tv/FreeSource.java \
+  app/src/main/java/be/donbonbon/tv/InternetArchive.java \
+  app/src/main/java/be/donbonbon/tv/M3uParser.java \
+  app/src/main/java/be/donbonbon/tv/SeriesSeasons.java \
+  app/src/main/java/be/donbonbon/tv/SeriesGrouping.java \
+  app/src/main/java/be/donbonbon/tv/UpdateChecker.java \
+  app/src/main/java/be/donbonbon/tv/XtreamUrls.java \
+  app/src/main/java/be/donbonbon/tv/SourceCredentials.java \
+  app/src/main/java/be/donbonbon/tv/AudioTrackChoice.java \
+  app/src/main/java/be/donbonbon/tv/SourceImport.java \
+  tools-test/TestMain.java
+"$JAVA_HOME/bin/java" -cp "$OUT" TestMain

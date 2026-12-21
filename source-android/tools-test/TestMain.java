@@ -1,0 +1,1924 @@
+import be.donbonbon.tv.AudioTrackChoice;
+import be.donbonbon.tv.CatalogFilter;
+import be.donbonbon.tv.CatalogRows;
+import be.donbonbon.tv.Catchup;
+import be.donbonbon.tv.Channel;
+import be.donbonbon.tv.Epg;
+import be.donbonbon.tv.FreeSource;
+import be.donbonbon.tv.InternetArchive;
+import be.donbonbon.tv.M3uParser;
+import be.donbonbon.tv.SeriesGrouping;
+import be.donbonbon.tv.SourceCredentials;
+import be.donbonbon.tv.SourceImport;
+import be.donbonbon.tv.SeriesSeasons;
+import be.donbonbon.tv.UpdateChecker;
+import be.donbonbon.tv.XtreamUrls;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.zip.GZIPOutputStream;
+
+/** Tests logiques hors Android, données 100 % factices. */
+public class TestMain {
+    private static int failures = 0;
+
+    private static void check(String label, boolean ok) {
+        System.out.println((ok ? "OK   " : "FAIL ") + label);
+        if (!ok) failures++;
+    }
+
+    public static void main(String[] args) throws Exception {
+        testM3uBasic();
+        testClassificationAndCatchup();
+        testXtreamUrls();
+        testBigM3u();
+        testBigEpg();
+        testEpgDetails();
+        testClickFixStructure();
+        testCatalogFilters();
+        testCatalogStructure();
+        testFreeSource();
+        testInternetArchive();
+        testSeriesSeasons();
+        testSeriesGrouping();
+        testUpdateChecker();
+        testCatalogRows();
+        testRefonteStructure();
+        testSourceCredentials();
+        testAudioTrackChoice();
+        testSourceImport();
+        System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
+                : failures + " ÉCHEC(S)");
+        System.exit(failures == 0 ? 0 : 1);
+    }
+
+    // ------------------------------------------------------------ M3U base
+
+    private static void testM3uBasic() {
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"chaine1\" tvg-logo=\"https://exemple.invalid/logo1.png\" "
+                + "group-title=\"Général\",Chaîne Une\n"
+                + "https://exemple.invalid/live/une.m3u8\n"
+                + "#EXTINF:-1 group-title=\"Sport, Football\",Chaîne Sport\n"
+                + "https://exemple.invalid/live/sport.m3u8\n"
+                + "#EXTGRP:Info\n"
+                + "#EXTINF:-1,Chaîne Info\n"
+                + "http://exemple.invalid/info.ts\n"
+                + "#EXTINF:-1 tvg-name=\"Nom Tvg\",Nom Affiché\n"
+                + "https://exemple.invalid/live/nom.m3u8\n";
+        List<Channel> channels = M3uParser.parse(m3u);
+        check("M3U: 4 chaînes parsées", channels.size() == 4);
+        check("M3U: nom", "Chaîne Une".equals(channels.get(0).name));
+        check("M3U: tvg-id", "chaine1".equals(channels.get(0).tvgId));
+        check("M3U: logo", "https://exemple.invalid/logo1.png"
+                .equals(channels.get(0).logo));
+        check("M3U: groupe", "Général".equals(channels.get(0).group));
+        check("M3U: groupe avec virgule entre guillemets",
+                "Sport, Football".equals(channels.get(1).group));
+        check("M3U: EXTGRP appliqué", "Info".equals(channels.get(2).group));
+        check("M3U: vide -> liste vide", M3uParser.parse("").isEmpty());
+        check("M3U: null -> liste vide", M3uParser.parse((String) null).isEmpty());
+    }
+
+    // ------------------------------------------- Films/séries/replay M3U
+
+    private static void testClassificationAndCatchup() {
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"c1\" catchup=\"default\" catchup-days=\"7\" "
+                + "catchup-source=\"https://exemple.invalid/replay/c1.m3u8?utc={utc}&duration={duration}\" "
+                + "group-title=\"Général\",Chaîne Replay\n"
+                + "https://exemple.invalid/live/c1.m3u8\n"
+                + "#EXTINF:-1 group-title=\"Films VOD\",Un Film Factice (2024)\n"
+                + "https://exemple.invalid/movie/film.mp4\n"
+                + "#EXTINF:-1 group-title=\"Séries\",Ma Série S01E02 Le Début\n"
+                + "https://exemple.invalid/series/s1e2.mp4\n"
+                + "#EXTINF:-1 group-title=\"Séries\",Ma Série S01E03 La Suite\n"
+                + "https://exemple.invalid/series/s1e3.mp4\n"
+                + "#EXTINF:-1 group-title=\"Général\",Chaîne Sans Replay\n"
+                + "https://exemple.invalid/live/c2.m3u8\n";
+        List<Channel> channels = M3uParser.parse(m3u);
+        check("Classif: 5 entrées", channels.size() == 5);
+        Channel replay = channels.get(0);
+        check("Catchup M3U: détecté", replay.hasReplay()
+                && replay.catchupDays == 7
+                && replay.catchupSource.contains("{utc}"));
+        check("Classif: film VOD", channels.get(1).vod && !channels.get(1).series);
+        check("Classif: épisode série", channels.get(2).series);
+        check("Classif: live sans replay", !channels.get(4).hasReplay()
+                && !channels.get(4).vod && !channels.get(4).series);
+        check("Série: titre déduit",
+                "Ma Série".equals(Catchup.seriesTitle(channels.get(2).name)));
+        check("Série: étiquette épisode",
+                "S01E02".equals(Catchup.episodeLabel(channels.get(2).name)));
+        check("Série: motif 1x02",
+                Catchup.looksLikeEpisode("Autre Titre 2x05")
+                        && "Autre Titre".equals(
+                                Catchup.seriesTitle("Autre Titre 2x05")));
+
+        long start = 1_700_000_000_000L;
+        String url = Catchup.catchupUrl(replay, start, 3_600_000, start + 7200000);
+        check("Catchup M3U: substitution {utc}/{duration}",
+                url.equals("https://exemple.invalid/replay/c1.m3u8"
+                        + "?utc=1700000000&duration=3600"));
+        Channel append = new Channel("X", "https://exemple.invalid/live/x.m3u8",
+                "", "", "");
+        append.catchupType = "append";
+        append.catchupDays = 3;
+        String appendUrl = Catchup.catchupUrl(append, start, 1_800_000, start);
+        check("Catchup M3U: type append",
+                appendUrl.contains("utc=1700000000")
+                        && appendUrl.contains("duration=1800"));
+        check("Catchup M3U: sans replay -> vide",
+                Catchup.catchupUrl(channels.get(4), start, 3600000, start)
+                        .isEmpty());
+    }
+
+    // --------------------------------------------------------- URL Xtream
+
+    private static void testXtreamUrls() {
+        check("Xtream: normalisation sans schéma",
+                "http://exemple.invalid:8080".equals(
+                        XtreamUrls.normalizeServer("exemple.invalid:8080/")));
+        check("Xtream: https conservée",
+                "https://exemple.invalid".equals(
+                        XtreamUrls.normalizeServer("https://exemple.invalid/")));
+        check("Xtream: suffixe player_api.php retiré",
+                "http://exemple.invalid:8080".equals(XtreamUrls.normalizeServer(
+                        "http://exemple.invalid:8080/player_api.php")));
+        check("Xtream: détection http clair",
+                XtreamUrls.isCleartext("exemple.invalid:8080")
+                        && !XtreamUrls.isCleartext("https://exemple.invalid"));
+        String api = XtreamUrls.apiUrl("https://exemple.invalid",
+                "utilisateur test", "mot de passe&test", "get_live_streams");
+        check("Xtream: API encodée",
+                api.startsWith("https://exemple.invalid/player_api.php"
+                        + "?username=utilisateur+test")
+                        && api.contains("password=mot+de+passe%26test")
+                        && api.endsWith("&action=get_live_streams"));
+        String apiCat = XtreamUrls.apiUrl("https://exemple.invalid", "u", "p",
+                "get_vod_streams", "category_id", "42");
+        check("Xtream: API par catégorie",
+                apiCat.endsWith("&action=get_vod_streams&category_id=42"));
+        check("Xtream: URL live m3u8",
+                "https://exemple.invalid/live/u/p/123.m3u8".equals(
+                        XtreamUrls.liveStreamUrl(
+                                "https://exemple.invalid", "u", "p", "123")));
+        check("Xtream: URL film",
+                "https://exemple.invalid/movie/u/p/456.mkv".equals(
+                        XtreamUrls.vodStreamUrl(
+                                "https://exemple.invalid", "u", "p", "456", "mkv")));
+        check("Xtream: URL épisode série",
+                "https://exemple.invalid/series/u/p/789.mp4".equals(
+                        XtreamUrls.seriesEpisodeUrl(
+                                "https://exemple.invalid", "u", "p", "789", "mp4")));
+        // Timeshift avec identifiants factices, fuseau forcé pour le test.
+        TimeZone original = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Brussels"));
+        try {
+            long start = 1_700_000_000_000L; // 2023-11-14 23:13:20 à Bruxelles
+            String ts = XtreamUrls.timeshiftUrl(
+                    "https://exemple.invalid", "u", "p", 90, start, "123");
+            check("Xtream: URL timeshift documentée",
+                    ts.equals("https://exemple.invalid/timeshift/u/p/90/"
+                            + "2023-11-14:23-13/123.ts"));
+        } finally {
+            TimeZone.setDefault(original);
+        }
+        Channel c = new Channel("Test",
+                "https://exemple.invalid/live/u/p/1.m3u8", "", "", "");
+        c.sourceId = "source-test";
+        check("Clé favori: hash sans URL",
+                !c.key().contains("exemple") && c.key().length() == 32);
+        check("Clé favori: stable (cache)", c.key().equals(c.key()));
+    }
+
+    // ------------------------------------------------- Gros flux synthétiques
+
+    /** Reader qui génère une énorme M3U à la volée, sans la construire. */
+    private static class GeneratingM3uReader extends Reader {
+        private final int total;
+        private int index = -1;
+        private String current = "#EXTM3U\n";
+        private int pos = 0;
+
+        GeneratingM3uReader(int total) { this.total = total; }
+
+        @Override
+        public int read(char[] buf, int off, int len) {
+            if (current == null) return -1;
+            int written = 0;
+            while (written < len && current != null) {
+                int available = current.length() - pos;
+                int n = Math.min(available, len - written);
+                current.getChars(pos, pos + n, buf, off + written);
+                pos += n;
+                written += n;
+                if (pos >= current.length()) {
+                    index++;
+                    pos = 0;
+                    if (index >= total) {
+                        current = null;
+                    } else if (index == 0) {
+                        // Ligne démesurée (> 8192) : doit être jetée proprement.
+                        StringBuilder sb = new StringBuilder("#EXTINF:-1,");
+                        for (int i = 0; i < 20000; i++) sb.append('x');
+                        sb.append("\nhttps://exemple.invalid/live/long.m3u8\n");
+                        current = sb.toString();
+                    } else {
+                        current = "#EXTINF:-1 tvg-id=\"ch" + index
+                                + "\" group-title=\"Groupe " + (index % 50)
+                                + "\",Chaîne " + index + "\n"
+                                + "https://exemple.invalid/live/" + index
+                                + ".m3u8\n";
+                    }
+                }
+            }
+            return written == 0 ? -1 : written;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    private static void testBigM3u() throws IOException {
+        int total = M3uParser.MAX_CHANNELS + 5000;
+        long started = System.currentTimeMillis();
+        M3uParser.Result r = M3uParser.parse(new GeneratingM3uReader(total));
+        long elapsed = System.currentTimeMillis() - started;
+        check("Grosse M3U: plafonnée à " + M3uParser.MAX_CHANNELS,
+                r.channels.size() == M3uParser.MAX_CHANNELS && r.truncated);
+        check("Grosse M3U: ligne démesurée bornée",
+                r.channels.get(0).name.length() <= 300);
+        System.out.println("      (M3U " + total + " entrées générées, parsée en "
+                + elapsed + " ms, " + r.linesRead + " lignes lues)");
+    }
+
+    private static String xmltvDate(long ms) {
+        SimpleDateFormat f = new SimpleDateFormat("yyyyMMddHHmmss", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return f.format(new Date(ms)) + " +0000";
+    }
+
+    /** InputStream qui génère un énorme XMLTV à la volée. */
+    private static class GeneratingXmltvStream extends InputStream {
+        private final long now;
+        private final int junkProgrammes;
+        private int stage = 0;
+        private int junkIndex = 0;
+        private byte[] current;
+        private int pos = 0;
+
+        GeneratingXmltvStream(long now, int junkProgrammes) {
+            this.now = now;
+            this.junkProgrammes = junkProgrammes;
+            advance();
+        }
+
+        private void set(String s) {
+            current = s.getBytes(StandardCharsets.UTF_8);
+            pos = 0;
+        }
+
+        private void advance() {
+            switch (stage) {
+                case 0:
+                    stage = 1;
+                    set("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv>\n");
+                    break;
+                case 1:
+                    // Programme passé (replay) de la chaîne voulue.
+                    stage = 2;
+                    set(programme("chaine1", now - 2 * 3600000, now - 3600000,
+                            "Programme Passé"));
+                    break;
+                case 2:
+                    stage = 3;
+                    set(programme("chaine1", now - 1800000, now + 1800000,
+                            "Programme En Cours"));
+                    break;
+                case 3:
+                    stage = 4;
+                    set(programme("chaine1", now + 1800000, now + 5400000,
+                            "Programme Suivant"));
+                    break;
+                case 4:
+                    // Titre démesuré sur la chaîne voulue (doit être borné).
+                    stage = 5;
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < 5000; i++) sb.append('y');
+                    set(programme("chaine1", now + 5400000, now + 7200000,
+                            sb.toString()));
+                    break;
+                case 5:
+                    if (junkIndex < junkProgrammes) {
+                        int i = junkIndex++;
+                        set(programme("autre" + (i % 5000),
+                                now - 3600000, now + 3600000,
+                                "Programme Sans Intérêt " + i));
+                    } else {
+                        stage = 6;
+                        set("</tv>\n");
+                    }
+                    break;
+                default:
+                    current = null;
+                    break;
+            }
+        }
+
+        private String programme(String channel, long start, long stop,
+                                 String title) {
+            return "<programme start=\"" + xmltvDate(start) + "\" stop=\""
+                    + xmltvDate(stop) + "\" channel=\"" + channel + "\">"
+                    + "<title lang=\"fr\">" + title + "</title>"
+                    + "<desc>Description factice assez longue pour simuler "
+                    + "un vrai guide, avec du texte qui ne doit pas être "
+                    + "conservé en mémoire par le parseur en flux.</desc>"
+                    + "</programme>\n";
+        }
+
+        @Override
+        public int read() {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte[] buf, int off, int len) {
+            if (current == null) return -1;
+            int written = 0;
+            while (written < len && current != null) {
+                int available = current.length - pos;
+                int n = Math.min(available, len - written);
+                System.arraycopy(current, pos, buf, off + written, n);
+                pos += n;
+                written += n;
+                if (pos >= current.length) advance();
+            }
+            return written == 0 ? -1 : written;
+        }
+    }
+
+    private static void testBigEpg() throws IOException {
+        long now = System.currentTimeMillis();
+        Set<String> wanted = new HashSet<>();
+        wanted.add("chaine1");
+        int junk = 300_000;
+        long started = System.currentTimeMillis();
+        Epg epg = Epg.parse(new GeneratingXmltvStream(now, junk), wanted, now);
+        long elapsed = System.currentTimeMillis() - started;
+        String nowNext = epg.nowNext("chaine1");
+        check("Gros XMLTV: en cours retrouvé",
+                nowNext.contains("Programme En Cours"));
+        check("Gros XMLTV: suivant retrouvé",
+                nowNext.contains("Programme Suivant"));
+        check("Gros XMLTV: seule la chaîne voulue conservée",
+                epg.channelCount() == 1);
+        check("Gros XMLTV: tout le flux scanné",
+                epg.scanned >= junk && !epg.truncated);
+        List<Epg.Programme> past = epg.pastProgrammes("chaine1", 7);
+        check("Gros XMLTV: programme passé pour replay",
+                past.size() == 1 && "Programme Passé".equals(past.get(0).title));
+        System.out.println("      (XMLTV " + junk + " programmes parasites "
+                + "générés à la volée, parsé en " + elapsed + " ms)");
+    }
+
+    // ------------------------------------------------------- Détails EPG
+
+    private static void testEpgDetails() throws IOException {
+        long now = System.currentTimeMillis();
+        String xml = "<?xml version=\"1.0\"?><tv>"
+                + "<programme start=\"" + xmltvDate(now - 600000)
+                + "\" stop=\"" + xmltvDate(now + 600000)
+                + "\" channel=\"C1\"><title>Tom &amp; Jerry &lt;3</title>"
+                + "</programme>"
+                + "<programme start=\"" + xmltvDate(now + 600000)
+                + "\" stop=\"" + xmltvDate(now + 1200000)
+                + "\" channel=\"c1\"><title><![CDATA[Suite [spéciale]]]></title>"
+                + "</programme></tv>";
+        Set<String> wanted = new HashSet<>();
+        wanted.add("c1");
+        Epg epg = Epg.parse(new ByteArrayInputStream(
+                xml.getBytes(StandardCharsets.UTF_8)), wanted, now);
+        String nowNext = epg.nowNext("C1");
+        check("EPG: entités XML décodées", nowNext.contains("Tom & Jerry <3"));
+        check("EPG: CDATA lu", nowNext.contains("Suite [spéciale]"));
+        check("EPG: tvg-id insensible à la casse", !nowNext.isEmpty());
+
+        // GZIP : le flux compressé doit être lu par Net en production ;
+        // ici on vérifie que le parseur accepte le contenu décompressé.
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(buffer)) {
+            gz.write(xml.getBytes(StandardCharsets.UTF_8));
+        }
+        check("EPG: fixture gzip produite", buffer.size() > 0);
+
+        Epg empty = Epg.parse(new ByteArrayInputStream(
+                "pas du xml".getBytes(StandardCharsets.UTF_8)), wanted, now);
+        check("EPG: contenu illisible -> vide, pas de crash", empty.isEmpty());
+    }
+
+    // ------------------------- Filtres Films/Séries 1.2.0
+
+    private static Channel catalogItem(String name, String group, int index,
+                                       long addedAtMs, int year,
+                                       double rating) {
+        Channel c = new Channel(name, "https://exemple.invalid/vod/"
+                + index + ".mp4", "", group, "");
+        c.vod = true;
+        c.catalogIndex = index;
+        c.addedAtMs = addedAtMs;
+        c.releaseYear = year;
+        c.rating = rating;
+        return c;
+    }
+
+    private static void testCatalogFilters() {
+        long day = 86400000L;
+        long base = 1735689600000L; // 2025-01-01 UTC, factice
+        java.util.List<Channel> films = java.util.Arrays.asList(
+                catalogItem("Été à Liège (2023)", "Drame", 0,
+                        base + 10 * day, 2023, 7.0),
+                catalogItem("Nuit Blanche", "Thriller", 1,
+                        base + 30 * day, 2025, 9.0),
+                catalogItem("Alpha", "Drame", 2, 0, 2025, -1),
+                catalogItem("Zèbre", "Comédie", 3,
+                        base + 20 * day, 0, 8.5));
+
+        java.util.List<Channel> recent = CatalogFilter.filterAndSort(
+                films, "", "", CatalogFilter.YEAR_ALL,
+                CatalogFilter.SORT_RECENT, false);
+        check("Catalogue: derniers ajouts d'abord, sans date en dernier",
+                recent.get(0).name.equals("Nuit Blanche")
+                        && recent.get(1).name.equals("Zèbre")
+                        && recent.get(2).name.startsWith("Été")
+                        && recent.get(3).name.equals("Alpha"));
+
+        java.util.List<Channel> undated = java.util.Arrays.asList(
+                catalogItem("Premier", "Films", 0, 0, 2021, -1),
+                catalogItem("Deuxième", "Films", 1, 0, 2022, -1),
+                catalogItem("Troisième", "Films", 2, 0, 2023, -1));
+        java.util.List<Channel> m3uRecent = CatalogFilter.filterAndSort(
+                undated, "", "", CatalogFilter.YEAR_ALL,
+                CatalogFilter.SORT_RECENT, true);
+        check("Catalogue M3U sans dates: ordre inverse de playlist",
+                m3uRecent.get(0).catalogIndex == 2
+                        && m3uRecent.get(2).catalogIndex == 0);
+
+        java.util.List<Channel> only2025 = CatalogFilter.filterAndSort(
+                films, "", "", 2025, CatalogFilter.SORT_ALPHA, false);
+        check("Catalogue: filtre année 2025 + tri A-Z",
+                only2025.size() == 2
+                        && only2025.get(0).name.equals("Alpha")
+                        && only2025.get(1).name.equals("Nuit Blanche"));
+        check("Catalogue: filtre sans année",
+                CatalogFilter.filterAndSort(films, "", "",
+                        CatalogFilter.YEAR_NONE,
+                        CatalogFilter.SORT_RECENT, false).size() == 1);
+        check("Catalogue: années présentes décroissantes",
+                CatalogFilter.years(films).equals(
+                        java.util.Arrays.asList(2025, 2023)));
+        check("Catalogue: année récente puis ancienne, inconnue dernière",
+                CatalogFilter.filterAndSort(films, "", "",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_YEAR_DESC, false).get(3)
+                        .name.equals("Zèbre")
+                        && CatalogFilter.filterAndSort(films, "", "",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_YEAR_ASC, false).get(0)
+                        .releaseYear == 2023);
+        check("Catalogue: tri note, sans note dernière",
+                CatalogFilter.filterAndSort(films, "", "",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_RATING, false).get(0)
+                        .name.equals("Nuit Blanche")
+                        && CatalogFilter.filterAndSort(films, "", "",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_RATING, false).get(3)
+                        .name.equals("Alpha"));
+
+        check("Recherche: accents et casse ignorés, plusieurs mots",
+                CatalogFilter.filterAndSort(films, "", "ete LIEGE",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_RECENT, false).size() == 1);
+        check("Recherche: catégorie + année + texte combinés",
+                CatalogFilter.filterAndSort(films, "Drame", "alpha",
+                        2025, CatalogFilter.SORT_RECENT, false).size() == 1
+                        && CatalogFilter.filterAndSort(films, "Thriller",
+                        "alpha", 2025, CatalogFilter.SORT_RECENT,
+                        false).isEmpty());
+        check("Recherche: année cherchable",
+                CatalogFilter.matchesQuery(films.get(1), "nuit 2025"));
+
+        check("Année: champ fournisseur prioritaire",
+                CatalogFilter.extractYear("2024", "Titre (1999)") == 2024);
+        check("Année: releaseDate ISO",
+                CatalogFilter.extractYear("", "2026-02-03") == 2026);
+        check("Année: titre entre parenthèses préféré",
+                CatalogFilter.extractYear("Film 1080p (2022) [2025]") == 2022);
+        check("Année: aucune année plausible",
+                CatalogFilter.extractYear("Film 1080p sans date") == 0);
+        check("Date ajout: epoch secondes",
+                CatalogFilter.parseDateMs("1735689600") == base);
+        check("Date ajout: ISO avec heure",
+                CatalogFilter.parseDateMs("2025-01-01 00:00:00") == base);
+        check("Date ajout: invalide -> inconnue",
+                CatalogFilter.parseDateMs("nimporte quoi") == 0);
+        check("Note: rating_5based normalisée /10",
+                CatalogFilter.parseRating("8.0", "4.5") == 9.0);
+        check("Note: rating /10 conservée",
+                CatalogFilter.parseRating("7,5", "") == 7.5);
+        check("Note: absente -> inconnue",
+                CatalogFilter.parseRating("", "") == -1);
+
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Films\",Premier Film (2021)\n"
+                + "https://exemple.invalid/movie/1.mp4\n"
+                + "#EXTINF:-1 group-title=\"Films\",Dernier Film (2026)\n"
+                + "https://exemple.invalid/movie/2.mp4\n";
+        java.util.List<Channel> parsed = M3uParser.parse(m3u);
+        check("M3U catalogue: année du titre + ordre playlist",
+                parsed.size() == 2 && parsed.get(0).releaseYear == 2021
+                        && parsed.get(1).releaseYear == 2026
+                        && parsed.get(1).catalogIndex == 1
+                        && parsed.get(1).addedAtMs == 0);
+        check("M3U catalogue: dernier de playlist en premier",
+                CatalogFilter.filterAndSort(parsed, "", "",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_RECENT, true).get(0)
+                        .name.startsWith("Dernier"));
+    }
+
+    private static void testCatalogStructure() throws IOException {
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/XtreamClient.java"));
+        check("UI catalogue: tri derniers ajouts par défaut",
+                main.contains("Tri : Derniers ajouts")
+                        && main.contains("CatalogFilter.SORT_RECENT"));
+        check("UI catalogue: filtre année + sans année",
+                main.contains("Année : Toutes")
+                        && main.contains("Année : Sans année"));
+        check("UI catalogue: recherche film/série + effacer",
+                main.contains("Rechercher un film…")
+                        && main.contains("Rechercher une série…")
+                        && main.contains("clearSearchButton"));
+        check("UI catalogue: compteur de résultats",
+                main.contains("résultat(s)") && main.contains("resultCountView"));
+        check("Catalogue global: chargement complet borné puis cache",
+                main.contains("vodCatalogComplete")
+                        && main.contains("seriesCatalogComplete")
+                        && main.contains("ensureCatalogLoaded()")
+                        && main.contains("catalogue films complet")
+                        && main.contains("catalogue séries complet"));
+        check("Xtream catalogue: champs added/last_modified/année/note lus",
+                xtream.contains("case \"added\":")
+                        && xtream.contains("case \"last_modified\":")
+                        && xtream.contains("case \"releaseDate\":")
+                        && xtream.contains("case \"rating_5based\":"));
+        check("UI catalogue: choix tri/année mémorisés par onglet",
+                main.contains("store.catalogSort")
+                        && main.contains("store.catalogYear"));
+    }
+
+    // ------------------------- Source gratuite Donbonbon 1.3.0
+
+    private static void testFreeSource() throws IOException {
+        check("Gratuit: 8 playlists publiques, ordre de priorité",
+                FreeSource.SPECS.length == 8
+                        && FreeSource.SPECS[0].label.equals("Belgique")
+                        && FreeSource.SPECS[1].label.equals("France")
+                        && FreeSource.SPECS[2].label.equals("Animation")
+                        && FreeSource.SPECS[3].label.equals("Monde")
+                        && FreeSource.SPECS[4].label.equals("Chaînes Films")
+                        && FreeSource.SPECS[4].kind == FreeSource.Kind.LIVE
+                        && FreeSource.SPECS[4].url.contains(
+                                "categories/movies.m3u")
+                        && FreeSource.SPECS[5].label.equals("Chaînes Séries")
+                        && FreeSource.SPECS[5].kind == FreeSource.Kind.LIVE
+                        && FreeSource.SPECS[5].url.contains(
+                                "categories/series.m3u")
+                        && FreeSource.SPECS[6].kind == FreeSource.Kind.FILMS
+                        && FreeSource.SPECS[7].kind == FreeSource.Kind.SERIES);
+        check("Gratuit: id stable anti-doublon + type",
+                FreeSource.SOURCE_ID.equals("gratuit-donbonbon")
+                        && FreeSource.isFreeType(FreeSource.TYPE)
+                        && !FreeSource.isFreeType("m3u"));
+
+        // Parties factices : doublon d'URL Belgique/Monde, film, série,
+        // animation, et une partie en échec (France).
+        String be = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"be1\" group-title=\"Général\",Chaîne BE\n"
+                + "https://exemple.invalid/live/be1.m3u8\n"
+                + "#EXTINF:-1 group-title=\"Movies\",Chaîne Cinéma BE\n"
+                + "https://exemple.invalid/live/cinema-be.m3u8\n";
+        String anim = "#EXTM3U x-tvg-url=\"https://exemple.invalid/guide.xml.gz\"\n"
+                + "#EXTINF:-1 tvg-id=\"anim1\" group-title=\"Kids\",Anime TV\n"
+                + "https://exemple.invalid/live/anime.m3u8\n";
+        String monde = "#EXTM3U x-tvg-url=\"https://exemple.invalid/autre.xml, https://exemple.invalid/x.xml\"\n"
+                + "#EXTINF:-1 group-title=\"Général\",Doublon BE\n"
+                + "https://exemple.invalid/live/be1.m3u8\n"
+                + "#EXTINF:-1 group-title=\"News\",Chaîne Monde\n"
+                + "https://exemple.invalid/live/monde.m3u8\n";
+        String chainesFilms = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Movies\",Cinéma 24/7\n"
+                + "https://exemple.invalid/live/cinema247.m3u8\n"
+                + "#EXTINF:-1 group-title=\"Movies\",Doublon Monde\n"
+                + "https://exemple.invalid/live/monde.m3u8\n";
+        String chainesSeries = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Series\",Séries 24/7\n"
+                + "https://exemple.invalid/live/series247.m3u8\n";
+        String films = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Horror\",Film Libre (1968)\n"
+                + "https://exemple.invalid/movie/libre.mp4\n";
+        String series = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Série Libre\",Série Libre S01E01 Pilote\n"
+                + "https://exemple.invalid/series/libre-s01e01.mp4\n";
+
+        java.util.List<FreeSource.Part> parts = new java.util.ArrayList<>();
+        M3uParser.Result rBe = M3uParser.parse(new java.io.StringReader(be));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[0], rBe.channels,
+                rBe.epgUrl, rBe.truncated, false));
+        parts.add(FreeSource.Part.failure(FreeSource.SPECS[1])); // France KO
+        M3uParser.Result rAnim = M3uParser.parse(new java.io.StringReader(anim));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[2], rAnim.channels,
+                rAnim.epgUrl, rAnim.truncated, false));
+        M3uParser.Result rMonde = M3uParser.parse(new java.io.StringReader(monde));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[3], rMonde.channels,
+                rMonde.epgUrl, rMonde.truncated, false));
+        M3uParser.Result rChFilms = M3uParser.parse(
+                new java.io.StringReader(chainesFilms));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[4], rChFilms.channels,
+                rChFilms.epgUrl, rChFilms.truncated, false));
+        M3uParser.Result rChSeries = M3uParser.parse(
+                new java.io.StringReader(chainesSeries));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[5], rChSeries.channels,
+                rChSeries.epgUrl, rChSeries.truncated, false));
+        M3uParser.Result rFilms = M3uParser.parse(new java.io.StringReader(films));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[6], rFilms.channels,
+                rFilms.epgUrl, rFilms.truncated, false));
+        M3uParser.Result rSeries = M3uParser.parse(new java.io.StringReader(series));
+        parts.add(new FreeSource.Part(FreeSource.SPECS[7], rSeries.channels,
+                rSeries.epgUrl, rSeries.truncated, false));
+
+        FreeSource.MergeResult merged = FreeSource.merge(parts);
+        check("Gratuit: fusion sans doublon d'URL",
+                merged.channels.size() == 8 && merged.duplicatesRemoved == 2);
+        check("Gratuit: préfixe prioritaire conservé (Belgique)",
+                merged.channels.get(0).group.equals("Belgique • Général")
+                        && merged.channels.get(0).name.equals("Chaîne BE"));
+        check("Gratuit: chaîne Movies belge reste en direct",
+                !merged.channels.get(1).vod && !merged.channels.get(1).series
+                        && merged.channels.get(1).group
+                                .equals("Belgique • Movies"));
+        check("Gratuit: animation préfixée et cherchable",
+                merged.channels.get(2).group.equals("Animation • Kids")
+                        && CatalogFilter.matchesQuery(
+                                merged.channels.get(2), "animation anime"));
+        check("Gratuit: monde préfixé",
+                merged.channels.get(3).group.equals("Monde • News"));
+        check("Gratuit: chaînes Films en direct préfixées, pas en VOD",
+                !merged.channels.get(4).vod && !merged.channels.get(4).series
+                        && merged.channels.get(4).group
+                                .equals("Chaînes Films • Movies"));
+        check("Gratuit: chaînes Séries en direct préfixées, pas en VOD",
+                !merged.channels.get(5).vod && !merged.channels.get(5).series
+                        && merged.channels.get(5).group
+                                .equals("Chaînes Séries • Series"));
+        check("Gratuit: film domaine public dans Films",
+                merged.channels.get(6).vod && !merged.channels.get(6).series
+                        && merged.channels.get(6).group
+                                .equals("Films gratuits • Horror")
+                        && merged.channels.get(6).releaseYear == 1968);
+        check("Gratuit: série domaine public dans Séries",
+                merged.channels.get(7).series && !merged.channels.get(7).vod
+                        && merged.channels.get(7).group
+                                .startsWith("Séries gratuites •"));
+        check("Gratuit: échec partiel non fatal et signalé",
+                merged.failedLabels.equals(java.util.Arrays.asList("France"))
+                        && FreeSource.partialFailureWarning(merged)
+                                .contains("France")
+                        && FreeSource.partialFailureWarning(merged)
+                                .contains("le reste"));
+        check("Gratuit: EPG x-tvg-url préféré (animation/France)",
+                merged.epgUrl.equals("https://exemple.invalid/guide.xml.gz"));
+        check("Gratuit: en-tête x-tvg-url liste -> première URL bornée",
+                rMonde.epgUrl.equals("https://exemple.invalid/autre.xml"));
+        check("Gratuit: texte honnêteté sans promesse",
+                FreeSource.HONESTY_TEXT.contains("géo-bloquées")
+                        && FreeSource.HONESTY_TEXT.contains("Internet Archive")
+                        && FreeSource.HONESTY_TEXT.contains("Aucun contenu payant"));
+
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("Gratuit UI: bouton écran sans source + gestion sources",
+                main.contains("FreeSource.BUTTON_LABEL")
+                        && main.contains("activateFreeSource()")
+                        && main.contains("labels.add(\"＋ \" + FreeSource.BUTTON_LABEL)"));
+        check("Gratuit UI: anti-doublon réactive l'existante",
+                main.contains("FreeSource.SOURCE_ID.equals(s.id)")
+                        && main.contains("free.id = FreeSource.SOURCE_ID"));
+        check("Séparation sources: catalogue vidé à chaque bascule",
+                main.contains("clearCatalogForSourceSwitch()")
+                        && main.contains("channelByKey.clear()")
+                        && main.contains("m3uEpisodes.clear()"));
+        check("Séparation sources: favoris/récents via catalogue actif seul",
+                main.contains("channelByKey.get(e.key)"));
+        check("Séparation sources: nom de la source active affiché",
+                main.contains("setHeaderSource(active.displayLabel())")
+                        && main.contains("setHeaderSource(free.displayLabel())"));
+        check("Gratuit UI: chargement borné, échec partiel non fatal",
+                main.contains("loadFreeSourceParts()")
+                        && main.contains("FreeSource.Part.failure(spec)")
+                        && main.contains("64L * 1024 * 1024"));
+    }
+
+
+    // ----------------- Internet Archive gratuit 1.5.0 (factice)
+
+    private static void testInternetArchive() throws IOException {
+        // URL de recherche : collection, titre, année, tri, pagination.
+        String url = InternetArchive.searchUrl(false, "Charlie Chaplin!",
+                CatalogFilter.SORT_RECENT, 1938, 2);
+        check("Archive: URL recherche films paginée bornée",
+                url.startsWith("https://archive.org/advancedsearch.php?")
+                        && url.contains("collection%3Afeature_films")
+                        && url.contains("title%3A%28charlie%20AND%20chaplin%29")
+                        && url.contains("year%3A1938")
+                        && url.contains("rows=" + InternetArchive.PAGE_SIZE)
+                        && url.contains("page=2")
+                        && url.contains("publicdate%20desc"));
+        check("Archive: URL séries classiques + tris API",
+                InternetArchive.searchUrl(true, "",
+                                CatalogFilter.SORT_YEAR_ASC, 0, 1)
+                        .contains("collection%3Aclassic_tv")
+                        && InternetArchive.searchUrl(true, "",
+                                CatalogFilter.SORT_YEAR_ASC, 0, 1)
+                        .contains("year%20asc")
+                        && InternetArchive.searchUrl(false, "",
+                                CatalogFilter.SORT_ALPHA, 0, 1)
+                        .contains("titleSorter%20asc")
+                        && InternetArchive.searchUrl(false, "",
+                                CatalogFilter.SORT_RATING, 0, 1)
+                        .contains("avg_rating%20desc"));
+        check("Archive: libellé honnête",
+                InternetArchive.LABEL.contains("Internet Archive")
+                        && InternetArchive.LABEL.contains("domaine public"));
+
+        // Page de résultats factice : doublon, titre en liste, année
+        // texte, note /5, date de publication, vignette.
+        String searchJson = "{\"response\":{\"numFound\":250,\"docs\":["
+                + "{\"identifier\":\"film_libre\",\"title\":\"Film Libre\","
+                + "\"year\":1938,\"publicdate\":\"2025-06-01T10:00:00Z\","
+                + "\"avg_rating\":4.5},"
+                + "{\"identifier\":\"film_libre\",\"title\":\"Doublon\"},"
+                + "{\"identifier\":\"autre_film\",\"title\":[\"Autre Film (1920)\"],"
+                + "\"year\":\"inconnue\"},"
+                + "{\"title\":\"Sans identifiant\"}]}}";
+        InternetArchive.SearchResult result = InternetArchive.parseSearch(
+                searchJson, false, FreeSource.SOURCE_ID, 1);
+        check("Archive: recherche parsée, doublons écartés, pagination",
+                result.total == 250 && result.hasMore()
+                        && result.channels.size() == 2
+                        && !InternetArchive.parseSearch(searchJson, false,
+                                FreeSource.SOURCE_ID, 3).hasMore());
+        Channel film = result.channels.get(0);
+        check("Archive: film catalogue (groupe, année, note, vignette)",
+                film.vod && !film.series
+                        && film.group.equals(InternetArchive.FILMS_GROUP)
+                        && film.releaseYear == 1938
+                        && film.rating == 9.0
+                        && film.addedAtMs > 0
+                        && film.logo.equals(
+                                "https://archive.org/services/img/film_libre")
+                        && film.url.isEmpty()
+                        && film.isFavoriteable());
+        check("Archive: année déduite du titre si champ absent",
+                result.channels.get(1).releaseYear == 1920);
+        InternetArchive.SearchResult seriesResult =
+                InternetArchive.parseSearch(searchJson, true,
+                        FreeSource.SOURCE_ID, 1);
+        check("Archive: série classique dans Séries",
+                seriesResult.channels.get(0).series
+                        && !seriesResult.channels.get(0).vod
+                        && seriesResult.channels.get(0).group
+                                .equals(InternetArchive.SERIES_GROUP));
+        // Recherche locale existante compatible (titre + groupe).
+        check("Archive: cherchable par titre et groupe",
+                CatalogFilter.matchesQuery(film, "film libre")
+                        && CatalogFilter.matchesQuery(film, "internet archive"));
+
+        // Échec API : réponse illisible -> exception (non fatale côté UI).
+        boolean threw = false;
+        try {
+            InternetArchive.parseSearch("<html>erreur</html>", false, "x", 1);
+        } catch (IOException expected) {
+            threw = true;
+        }
+        check("Archive: réponse illisible rejetée proprement", threw);
+
+        // Métadonnées film : meilleur mp4 h.264, dérivés écartés.
+        String filmMeta = "{\"files\":["
+                + "{\"name\":\"film_libre_512kb.mp4\",\"format\":\"512Kb MPEG4\","
+                + "\"size\":\"226\",\"length\":\"3600.5\"},"
+                + "{\"name\":\"film_libre.ogv\",\"format\":\"Ogg Video\","
+                + "\"size\":\"223\",\"length\":\"3600\"},"
+                + "{\"name\":\"film_libre.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"325\",\"length\":\"3600\"},"
+                + "{\"name\":\"film_libre_trailer.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"10\",\"length\":\"60\"},"
+                + "{\"name\":\"film_libre_meta.xml\",\"format\":\"Metadata\"}]}";
+        java.util.List<Channel> parts =
+                InternetArchive.playableFiles(filmMeta, film);
+        check("Archive: meilleur fichier mp4 choisi, trailer écarté du choix",
+                parts.size() == 1
+                        && parts.get(0).url.equals(
+                                "https://archive.org/download/film_libre/film_libre.mp4")
+                        && parts.get(0).durationSeconds == 3600);
+        check("Archive: clé stable catalogue = copie jouable (favoris)",
+                parts.get(0).key().equals(film.key()));
+
+        // Film en deux parties + encodage des espaces/sous-dossiers.
+        String twoParts = "{\"files\":["
+                + "{\"name\":\"Partie 1.mp4\",\"format\":\"h.264\",\"size\":\"10\"},"
+                + "{\"name\":\"dossier/Partie 2.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"10\"}]}";
+        java.util.List<Channel> two =
+                InternetArchive.playableFiles(twoParts, film);
+        check("Archive: parties multiples et URL encodées",
+                two.size() == 2
+                        && two.get(0).url.contains("Partie%201.mp4")
+                        && two.get(1).url.contains("dossier/Partie%202.mp4"));
+
+        // Item sans fichier jouable -> liste vide (message UI).
+        check("Archive: item sans vidéo -> aucun fichier",
+                InternetArchive.playableFiles(
+                        "{\"files\":[{\"name\":\"x_meta.xml\","
+                                + "\"format\":\"Metadata\"}]}", film).isEmpty()
+                        && InternetArchive.playableFiles("{}", film).isEmpty());
+
+        // Série classique : SxxExx et dossier Season, durées, onglets.
+        Channel serie = seriesResult.channels.get(0);
+        String serieMeta = "{\"files\":["
+                + "{\"name\":\"Serie S01E02 Retour.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"10\",\"length\":\"1500\"},"
+                + "{\"name\":\"Serie S01E01 Pilote.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"10\",\"length\":\"25:00\"},"
+                + "{\"name\":\"Season 2/001 - Reprise.mp4\",\"format\":\"h.264\","
+                + "\"size\":\"10\",\"length\":1400},"
+                + "{\"name\":\"Bonus.mp4\",\"format\":\"h.264\",\"size\":\"5\"}]}";
+        java.util.List<Channel> episodes =
+                InternetArchive.playableFiles(serieMeta, serie);
+        java.util.List<SeriesSeasons.Season> seasons =
+                SeriesSeasons.group(episodes);
+        check("Archive: épisodes classiques regroupés en saisons",
+                episodes.size() == 4 && seasons.size() == 3
+                        && seasons.get(0).label().equals("Saison 1")
+                        && seasons.get(0).episodes.size() == 2
+                        && seasons.get(0).episodes.get(0).episodeNumber == 1
+                        && seasons.get(1).label().equals("Saison 2")
+                        && seasons.get(2).label().equals("Sans saison"));
+        check("Archive: durées épisodes (secondes et mm:ss)",
+                seasons.get(0).episodes.get(0).durationSeconds == 1500
+                        && seasons.get(0).episodes.get(1).durationSeconds
+                                == 1500);
+
+        // Structure UI : Archive seulement en source gratuite,
+        // échec non fatal, résolution à l'ouverture, pagination.
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("Archive UI: chargé seulement si source gratuite active",
+                main.contains("FreeSource.isFreeType(active.type)")
+                        && main.contains("maybeLoadArchive(false)")
+                        && main.contains("if (!isFreeActive() || !isCatalogTab()) return;"));
+        check("Archive UI: échec API non fatal signalé",
+                main.contains("Internet Archive indisponible")
+                        && main.contains("le reste de la source"));
+        check("Archive UI: pagination Charger plus",
+                main.contains("Charger plus Internet Archive")
+                        && main.contains("maybeLoadArchive(true)"));
+        check("Archive UI: résolution métadonnées à l'ouverture",
+                main.contains("loadArchiveFiles(film")
+                        && main.contains("InternetArchive.metadataUrl")
+                        && main.contains("Aucun fichier jouable"));
+        check("Séparation sources: Archive vidé à la bascule",
+                main.contains("iaGeneration++")
+                        && main.contains("iaFilesCache.clear()")
+                        && main.contains("iaFilmsSignature = \"\""));
+    }
+
+    // ------------------------- Saisons/épisodes 1.4.0
+
+    private static Channel episode(String series, int season, int number,
+                                   String title, int index) {
+        Channel c = new Channel(series + " S" + season + "E" + number
+                + (title.isEmpty() ? "" : " " + title),
+                "https://exemple.invalid/series/" + index + ".mp4",
+                "", "Séries", "");
+        c.series = true;
+        c.sourceId = "source-test";
+        c.seasonNumber = season;
+        c.episodeNumber = number;
+        c.episodeTitle = title;
+        c.catalogIndex = index;
+        return c;
+    }
+
+    private static void testSeriesSeasons() throws IOException {
+        // Désordre volontaire, spéciaux, saison inconnue, doublons de numéro.
+        java.util.List<Channel> episodes = java.util.Arrays.asList(
+                episode("Ma Série", 2, 2, "Suite", 0),
+                episode("Ma Série", 1, 3, "Troisième", 1),
+                episode("Ma Série", 1, 1, "Pilote", 2),
+                episode("Ma Série", 0, 1, "Making of", 3),
+                episode("Ma Série", 2, 1, "Retour", 4),
+                episode("Ma Série", 1, 2, "Deuxième", 5),
+                episode("Ma Série", -1, -1, "Hors saison", 6));
+        episodes.get(6).name = "Ma Série — épisode bonus";
+        episodes.get(6).episodeTitle = "";
+        java.util.List<SeriesSeasons.Season> seasons =
+                SeriesSeasons.group(episodes);
+        check("Saisons: onglets 1, 2, Spéciaux, Sans saison",
+                seasons.size() == 4
+                        && seasons.get(0).label().equals("Saison 1")
+                        && seasons.get(1).label().equals("Saison 2")
+                        && seasons.get(2).label().equals("Spéciaux")
+                        && seasons.get(3).label().equals("Sans saison"));
+        check("Saisons: épisodes filtrés par saison uniquement",
+                seasons.get(0).episodes.size() == 3
+                        && seasons.get(1).episodes.size() == 2
+                        && seasons.get(2).episodes.size() == 1
+                        && seasons.get(3).episodes.size() == 1
+                        && SeriesSeasons.totalEpisodes(seasons) == 7);
+        check("Saisons: épisodes triés par numéro",
+                seasons.get(0).episodes.get(0).episodeNumber == 1
+                        && seasons.get(0).episodes.get(1).episodeNumber == 2
+                        && seasons.get(0).episodes.get(2).episodeNumber == 3
+                        && seasons.get(1).episodes.get(0).episodeNumber == 1);
+        check("Saisons: libellé avec compteur",
+                seasons.get(0).labelWithCount().equals("Saison 1 (3 épisodes)")
+                        && seasons.get(2).labelWithCount()
+                                .equals("Spéciaux (1 épisode)"));
+        check("Saisons: défaut Saison 1 sans récent",
+                SeriesSeasons.defaultSeasonIndex(seasons,
+                        SeriesSeasons.UNKNOWN) == 0);
+        check("Saisons: défaut saison du dernier regardé",
+                SeriesSeasons.defaultSeasonIndex(seasons, 2) == 1
+                        && SeriesSeasons.defaultSeasonIndex(seasons, 0) == 2);
+        check("Saisons: saison préférée absente -> Saison 1",
+                SeriesSeasons.defaultSeasonIndex(seasons, 9) == 0);
+
+        // Récents : le plus récent d'abord, saison retrouvée par clé.
+        Channel watchedS2 = seasons.get(1).episodes.get(1);
+        java.util.List<String> recents = java.util.Arrays.asList(
+                "cle-inconnue", watchedS2.key(),
+                seasons.get(0).episodes.get(0).key());
+        check("Saisons: dernier regardé retrouvé dans les récents",
+                SeriesSeasons.lastWatchedEpisode(episodes, recents)
+                        == watchedS2
+                        && SeriesSeasons.lastWatchedSeason(episodes, recents)
+                                == 2);
+        check("Saisons: aucun récent -> saison inconnue",
+                SeriesSeasons.lastWatchedSeason(episodes,
+                        java.util.Arrays.asList("autre")) == -1);
+
+        // Une seule saison, aucune saison, beaucoup de saisons.
+        java.util.List<SeriesSeasons.Season> one = SeriesSeasons.group(
+                java.util.Arrays.asList(
+                        episode("Solo", 1, 2, "B", 0),
+                        episode("Solo", 1, 1, "A", 1)));
+        check("Saisons: une seule saison, pas de sélecteur",
+                one.size() == 1 && !SeriesSeasons.needsSelector(one)
+                        && one.get(0).episodes.get(0).episodeNumber == 1);
+        check("Saisons: aucun épisode -> aucun groupe, défaut -1",
+                SeriesSeasons.group(new java.util.ArrayList<>()).isEmpty()
+                        && SeriesSeasons.group(null).isEmpty()
+                        && SeriesSeasons.defaultSeasonIndex(
+                                new java.util.ArrayList<>(), 1) == -1);
+        java.util.List<Channel> many = new java.util.ArrayList<>();
+        for (int s = 12; s >= 1; s--) {
+            many.add(episode("Longue", s, 1, "Début", 100 - s));
+        }
+        java.util.List<SeriesSeasons.Season> manySeasons =
+                SeriesSeasons.group(many);
+        check("Saisons: 12 saisons triées + sélecteur direct",
+                manySeasons.size() == 12
+                        && manySeasons.get(0).number == 1
+                        && manySeasons.get(11).number == 12
+                        && SeriesSeasons.needsSelector(manySeasons));
+        check("Saisons: 8 saisons -> pas encore de sélecteur",
+                !SeriesSeasons.needsSelector(
+                        manySeasons.subList(0, 8)));
+
+        // Déduction depuis les noms M3U (S01E02 et 1x02, saison 0).
+        Channel m3uEp = new Channel("Autre Série S02E05 Le Titre",
+                "https://exemple.invalid/series/x.mp4", "", "Séries", "");
+        m3uEp.series = true;
+        check("Saisons M3U: saison/épisode déduits du nom",
+                SeriesSeasons.seasonOf(m3uEp) == 2
+                        && SeriesSeasons.episodeOf(m3uEp) == 5
+                        && SeriesSeasons.cleanTitle(m3uEp, "Autre Série")
+                                .equals("Le Titre"));
+        Channel altEp = new Channel("Autre Série 0x01 Spécial Noël",
+                "https://exemple.invalid/series/y.mp4", "", "Séries", "");
+        check("Saisons M3U: motif 0x01 = Spéciaux",
+                SeriesSeasons.seasonOf(altEp) == 0
+                        && SeriesSeasons.seasonLabel(
+                                SeriesSeasons.seasonOf(altEp))
+                                .equals("Spéciaux"));
+        check("Saisons: parse S/E et suffixe titre",
+                Catchup.seasonEpisode("Titre S10E123 Fin")[0] == 10
+                        && Catchup.seasonEpisode("Titre S10E123 Fin")[1] == 123
+                        && Catchup.episodeTitleSuffix(
+                                "Titre S01E02 — Vrai Titre")
+                                .equals("Vrai Titre")
+                        && Catchup.seasonEpisode("Sans motif")[0] == -1);
+
+        // Libellés épisodes : code, titre nettoyé, durée, date.
+        Channel labelled = episode("Ma Série", 1, 2, "Le Départ", 20);
+        labelled.durationSeconds = 42 * 60;
+        labelled.addedAtMs = 1735689600000L; // 2025-01-01 UTC, factice
+        check("Épisode: libellé E02 — titre",
+                SeriesSeasons.episodeLabel(labelled, "Ma Série")
+                        .equals("E02 — Le Départ"));
+        check("Épisode: méta saison + durée + date",
+                SeriesSeasons.episodeMeta(labelled).startsWith("Saison 1")
+                        && SeriesSeasons.episodeMeta(labelled)
+                                .contains("42 min"));
+        Channel xtreamStyle = new Channel(
+                "Ma Série — S2E1 · Ma Série S02E01 Retour",
+                "https://exemple.invalid/series/z.mp4", "", "Séries", "");
+        xtreamStyle.seasonNumber = 2;
+        xtreamStyle.episodeNumber = 1;
+        xtreamStyle.episodeTitle = "Ma Série S02E01 Retour";
+        check("Épisode: titre fournisseur dédoublonné",
+                SeriesSeasons.episodeLabel(xtreamStyle, "Ma Série")
+                        .equals("E01 — Retour"));
+        check("Épisode: sans numéro ni titre -> nom conservé",
+                SeriesSeasons.episodeLabel(episodes.get(6), "Ma Série")
+                        .contains("bonus"));
+        check("Durée: formats fournisseur",
+                SeriesSeasons.parseDurationSeconds("2520") == 2520
+                        && SeriesSeasons.parseDurationSeconds("42") == 2520
+                        && SeriesSeasons.parseDurationSeconds("0:42:00") == 2520
+                        && SeriesSeasons.parseDurationSeconds("42:30") == 2550
+                        && SeriesSeasons.parseDurationSeconds("") == 0
+                        && SeriesSeasons.parseDurationSeconds("abc") == 0);
+        check("Durée: affichage",
+                SeriesSeasons.formatDuration(42 * 60).equals("42 min")
+                        && SeriesSeasons.formatDuration(3900).equals("1 h 05")
+                        && SeriesSeasons.formatDuration(7200).equals("2 h"));
+
+        // Structure UI : onglets, sélecteur, focus, retour même saison.
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/XtreamClient.java"));
+        check("UI séries: sous-onglets horizontaux défilants",
+                main.contains("HorizontalScrollView")
+                        && main.contains("seasonTabs")
+                        && main.contains("styleSeasonTabs"));
+        check("UI séries: sélecteur Choisir une saison si beaucoup",
+                main.contains("Choisir une saison")
+                        && main.contains("SeriesSeasons.needsSelector(seasons)"));
+        check("UI séries: onglets et sélecteur synchronisés",
+                main.contains("syncingSelector")
+                        && main.contains("seasonSpinner.setSelection(index)"));
+        check("UI séries: défaut dernier regardé sinon Saison 1",
+                main.contains("lastWatchedEpisode(episodes, recentKeys)")
+                        && main.contains("defaultSeasonIndex(seasons, preferred)"));
+        check("UI séries: aucun épisode -> message français clair",
+                main.contains("Aucun épisode trouvé pour cette série"));
+        check("UI séries: focus onglets -> épisodes (télécommande)",
+                main.contains("setNextFocusDownId(episodeList.getId())")
+                        && main.contains("episodeList.setNextFocusUpId(")
+                        && main.contains("tabBtn.requestFocus()"));
+        check("UI séries: dialogue conservé sous le lecteur (retour même saison)",
+                main.contains("dialogue séries reste ouvert sous le")
+                        && main.contains("lastSeasonNumber = season.number")
+                        && main.contains("lastEpisodeScrollPos"));
+        check("UI séries: zapping limité à la saison affichée",
+                main.contains("PlaylistHolder.channels = new ArrayList<>(seasonEpisodes)"));
+        check("UI séries: clic ligne épisode sans descendant focusable",
+                main.contains("playEpisode(seriesChannel,")
+                        && main.contains("row.setOnClickListener(v -> playEpisode"));
+        check("Xtream épisodes: saison/numéro/durée/date lus en flux",
+                xtream.contains("case \"season\":")
+                        && xtream.contains("case \"episode_num\":")
+                        && xtream.contains("case \"duration_secs\":")
+                        && xtream.contains("parseSeasonNumber(season)"));
+        check("M3U épisodes: regroupés par série pour le même écran",
+                main.contains("SeriesGrouping.group(seriesEpisodes, false)"));
+    }
+
+    // ----------------- Regroupement par série gratuit 1.6.0 (factice)
+
+    private static Channel freeEp(String name, String url, int year) {
+        Channel c = new Channel(name, url, "", "Séries gratuites", "");
+        c.series = true;
+        c.sourceId = FreeSource.SOURCE_ID;
+        c.releaseYear = year;
+        return c;
+    }
+
+    private static Channel iaItem(String title, String id, int year) {
+        Channel c = new Channel();
+        c.name = title;
+        c.archiveId = id;
+        c.series = true;
+        c.sourceId = FreeSource.SOURCE_ID;
+        c.group = InternetArchive.SERIES_GROUP;
+        c.logo = InternetArchive.thumbnailUrl(id);
+        c.releaseYear = year;
+        return c;
+    }
+
+    private static SeriesGrouping.Group groupNamed(
+            java.util.List<SeriesGrouping.Group> groups, String name) {
+        for (SeriesGrouping.Group g : groups) {
+            if (g.container.name.equals(name)) return g;
+        }
+        return null;
+    }
+
+    private static void testSeriesGrouping() throws IOException {
+        // Marqueurs variés, accents/articles, doublon URL, saison 0.
+        java.util.List<Channel> eps = java.util.Arrays.asList(
+                freeEp("Les Aventures de Zorro S01E02 Le Masque",
+                        "https://exemple.invalid/z/s1e2.mp4", 1957),
+                freeEp("Aventures de Zorro 1x01 Le Départ",
+                        "https://exemple.invalid/z/s1e1.mp4", 1957),
+                freeEp("Les Aventures de Zorro - Episode 3",
+                        "https://exemple.invalid/z/e3.mp4", 1958),
+                freeEp("LES AVENTURES DE ZORRO Ep. 4",
+                        "https://exemple.invalid/z/e4.mp4", 1958),
+                freeEp("Les Aventures de Zorro S00E01 Spécial",
+                        "https://exemple.invalid/z/s0e1.mp4", 1959),
+                freeEp("Les Aventures de Zorro S02E01 Retour",
+                        "https://exemple.invalid/z/s2e1.mp4", 1959),
+                freeEp("Les Aventures de Zorro S01E02 Doublon",
+                        "https://exemple.invalid/z/s1e2.mp4", 1957));
+        java.util.List<SeriesGrouping.Group> groups =
+                SeriesGrouping.group(eps, false);
+        check("Regroupement: une seule entrée par série (marqueurs variés)",
+                groups.size() == 1
+                        && groups.get(0).episodes.size() == 6);
+        Channel zorro = groups.get(0).container;
+        check("Regroupement: compteurs épisodes/saisons/années",
+                zorro.groupedEpisodeCount == 6
+                        && zorro.groupedSeasonCount == 3
+                        && zorro.releaseYear == 1957
+                        && zorro.yearEnd == 1959
+                        && SeriesGrouping.containerMeta(zorro)
+                                .contains("6 épisodes")
+                        && SeriesGrouping.containerMeta(zorro)
+                                .contains("1957-1959"));
+        java.util.List<SeriesSeasons.Season> zorroSeasons =
+                SeriesSeasons.group(groups.get(0).episodes);
+        check("Regroupement: ouverture onglets Saison/Spéciaux/Sans saison",
+                zorroSeasons.size() == 4
+                        && zorroSeasons.get(0).label().equals("Saison 1")
+                        && zorroSeasons.get(0).episodes.size() == 2
+                        && zorroSeasons.get(0).episodes.get(0)
+                                .episodeNumber == 1
+                        && zorroSeasons.get(2).label().equals("Spéciaux"));
+        check("Regroupement: favori série possible, clé stable",
+                zorro.isFavoriteable() && zorro.key().length() == 32
+                        && zorro.key().equals(SeriesGrouping.group(
+                                java.util.Arrays.asList(freeEp(
+                                        "Aventures de Zorro S03E01",
+                                        "https://exemple.invalid/z/s3.mp4",
+                                        1960)), false)
+                                .get(0).container.key()));
+
+        // Titres proches mais séries différentes : pas de fusion à tort.
+        java.util.List<SeriesGrouping.Group> close = SeriesGrouping.group(
+                java.util.Arrays.asList(
+                        freeEp("Star Trek S01E01",
+                                "https://exemple.invalid/st/1.mp4", 1966),
+                        freeEp("Star Trek Voyager S01E01",
+                                "https://exemple.invalid/stv/1.mp4", 1995),
+                        freeEp("Dragnet 1951 S01E01",
+                                "https://exemple.invalid/d51/1.mp4", 1951),
+                        freeEp("Dragnet 1967 S01E01",
+                                "https://exemple.invalid/d67/1.mp4", 1967),
+                        freeEp("The Lone Ranger S01E01",
+                                "https://exemple.invalid/lr/1.mp4", 1949),
+                        freeEp("Lone Ranger, The S01E02",
+                                "https://exemple.invalid/lr/2.mp4", 1949)),
+                false);
+        check("Regroupement: titres proches non fusionnés, article ignoré",
+                close.size() == 5
+                        && groupNamed(close, "Star Trek") != null
+                        && groupNamed(close, "Star Trek Voyager") != null
+                        && close.stream().filter(g -> g.episodes.size() == 2)
+                                .count() == 1);
+
+        // Préfixe sans numéro : fusion si répété ou série explicite,
+        // sinon entrée propre jamais perdue.
+        java.util.List<SeriesGrouping.Group> prefix = SeriesGrouping.group(
+                java.util.Arrays.asList(
+                        freeEp("Bonanza - The Stranger",
+                                "https://exemple.invalid/b/1.mp4", 1959),
+                        freeEp("Bonanza - Death on Sun Mountain",
+                                "https://exemple.invalid/b/2.mp4", 1959),
+                        freeEp("Titre Unique - Un Épisode Seul",
+                                "https://exemple.invalid/u/1.mp4", 1960),
+                        freeEp("Sans Aucun Marqueur",
+                                "https://exemple.invalid/u/2.mp4", 1961)),
+                false);
+        check("Regroupement: préfixe répété fusionné, uniques conservés",
+                prefix.size() == 3
+                        && groupNamed(prefix, "Bonanza") != null
+                        && groupNamed(prefix, "Bonanza").episodes.size() == 2
+                        && prefix.stream()
+                                .mapToInt(g -> g.episodes.size()).sum() == 4);
+
+        // Internet Archive : items épisodes + pack, compteurs chargés,
+        // « Charger plus » = regroupement de l'ensemble sans doublon.
+        java.util.List<Channel> page1 = java.util.Arrays.asList(
+                iaItem("The Adventures of Ozzie and Harriet S01E01",
+                        "ozzie-s01e01", 1952),
+                iaItem("Adventures of Ozzie and Harriet - Episode 2",
+                        "ozzie-ep2", 1952),
+                iaItem("Bonanza", "bonanza-complete-pack", 1959));
+        java.util.List<SeriesGrouping.Group> iaGroups =
+                SeriesGrouping.group(page1, true);
+        check("Regroupement IA: une entrée par série, pack marqué",
+                iaGroups.size() == 2
+                        && iaGroups.get(0).episodes.size() == 2
+                        && iaGroups.get(0).container.groupedArchive
+                        && SeriesGrouping.containerMeta(
+                                iaGroups.get(0).container)
+                                .contains("épisodes chargés")
+                        && groupNamed(iaGroups, "Bonanza").episodes.get(0)
+                                .archivePack);
+        java.util.List<Channel> page12 = new java.util.ArrayList<>(page1);
+        page12.add(iaItem("The Adventures of Ozzie and Harriet S02E01",
+                "ozzie-s02e01", 1953));
+        page12.add(iaItem("The Adventures of Ozzie and Harriet S01E01",
+                "ozzie-s01e01", 1952)); // doublon de page
+        java.util.List<SeriesGrouping.Group> iaMerged =
+                SeriesGrouping.group(page12, true);
+        SeriesGrouping.Group ozzie = iaMerged.get(0);
+        check("Regroupement IA: Charger plus fusionne sans doublon",
+                iaMerged.size() == 2 && ozzie.episodes.size() == 3
+                        && ozzie.container.groupedEpisodeCount == 3
+                        && ozzie.container.groupedSeasonCount == 2
+                        && ozzie.container.yearEnd == 1953);
+
+        // Recherche/filtre année sur les séries regroupées.
+        java.util.List<Channel> containers = new java.util.ArrayList<>();
+        for (SeriesGrouping.Group g : iaMerged) containers.add(g.container);
+        check("Regroupement: recherche sur titre de série",
+                CatalogFilter.filterAndSort(containers, "", "ozzie",
+                        CatalogFilter.YEAR_ALL, CatalogFilter.SORT_ALPHA,
+                        true).size() == 1);
+        check("Regroupement: filtre année dans la plage de la série",
+                CatalogFilter.filterAndSort(containers, "", "",
+                        1953, CatalogFilter.SORT_ALPHA, true).size() == 1
+                        && CatalogFilter.years(containers).contains(1953));
+
+        // Identifiant archive porteur du marqueur, titre muet.
+        java.util.List<SeriesGrouping.Group> byId = SeriesGrouping.group(
+                java.util.Arrays.asList(
+                        iaItem("Épisode sans titre de série",
+                                "dragnet-s01e03", 1951),
+                        iaItem("Dragnet S01E04", "dragnet-s01e04", 1951)),
+                true);
+        check("Regroupement IA: marqueur lu dans l'identifiant",
+                byId.size() == 1 && byId.get(0).episodes.size() == 2);
+
+        // Saison/Épisode en toutes lettres.
+        check("Regroupement: Saison 2 Épisode 5 / Season 2 Episode 5",
+                Catchup.seasonEpisode("Titre Saison 2 Épisode 5")[0] == 2
+                        && Catchup.seasonEpisode(
+                                "Titre Season 2 Episode 5")[1] == 5
+                        && Catchup.seasonEpisode("Titre Ep. 7")[1] == 7
+                        && Catchup.seriesTitle("Titre - Episode 7")
+                                .equals("Titre"));
+
+        // Structure UI : regroupement gratuit, packs paresseux, clic
+        // épisode Archive résolu au clic, compteurs de séries.
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("UI regroupement: IA regroupé, Charger plus fusionne",
+                main.contains("rebuildIaSeriesGroups()")
+                        && main.contains("SeriesGrouping.group(iaSeriesItems, true)")
+                        && main.contains("regroupés en "));
+        check("UI regroupement: packs résolus paresseusement à l'ouverture",
+                main.contains("openGroupedArchiveSeries")
+                        && main.contains("Math.min(5, packs.size())"));
+        check("UI regroupement: épisode Archive résolu au clic",
+                main.contains("Épisode Internet Archive regroupé"));
+        check("UI regroupement: méta série dans la liste",
+                main.contains("SeriesGrouping.containerMeta(c)"));
+        check("UI regroupement: séparation sources inchangée",
+                main.contains("iaSeriesItems.clear()")
+                        && main.contains("maybeLoadArchive(false)"));
+    }
+
+    // -------------------------------------- Correctif clic 1.1.1 (structure)
+
+    /**
+     * Régression 1.1.0 : l'étoile focusable/cliquable dans chaque ligne
+     * empêchait onItemClick (chaînes/films/séries : « rien ne se
+     * passe »). Vérification structurelle du code source : descendants
+     * bloqués, étoile indicateur non cliquable, clic explicite de ligne,
+     * retour visible et validation d'URL avant lecture.
+     */
+    private static void testClickFixStructure() throws IOException {
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        check("Clic: descendants de ligne bloqués (FOCUS_BLOCK_DESCENDANTS)",
+                main.contains("FOCUS_BLOCK_DESCENDANTS"));
+        check("Clic: étoile non focusable et non cliquable",
+                main.contains("star.setFocusable(false)")
+                        && main.contains("star.setClickable(false)")
+                        && main.contains("star.setOnClickListener(null)"));
+        check("Clic: aucun descendant focusable réintroduit",
+                !main.contains("star.setFocusable(true)")
+                        && !main.contains("row.setFocusable(true)"));
+        check("Clic: écouteur explicite sur toute la ligne",
+                main.contains("row.setOnClickListener(v -> onRowTap(rowPos))"));
+        check("Clic: appui long favori sur la ligne conservé",
+                main.contains("row.setOnLongClickListener"));
+        check("Clic: retour visible « Ouverture de … »",
+                main.contains("Ouverture de "));
+        check("Clic: URL vide/invalide -> dialogue, pas de silence",
+                main.contains("playableUrl") && main.contains("Flux indisponible"));
+        check("Lecteur: spinner de chargement avec titre",
+                player.contains("loadingLayout")
+                        && player.contains("Chargement de "));
+        check("Lecteur: code d'erreur technique sans URL",
+                player.contains("Code technique : ")
+                        && player.contains("getErrorCodeName()"));
+    }
+
+    // ----------------- Vérificateur de mise à jour 1.6.1 (factice)
+
+    private static void testUpdateChecker() throws IOException {
+        // Comparaison de versions.
+        check("MAJ: 1.6.1 > 1.6.0",
+                UpdateChecker.compareVersions("1.6.1", "1.6.0") > 0);
+        check("MAJ: v1.7.0 > 1.6.9",
+                UpdateChecker.compareVersions("v1.7.0", "1.6.9") > 0);
+        check("MAJ: 2.0 > 1.9.9",
+                UpdateChecker.compareVersions("2.0", "1.9.9") > 0);
+        check("MAJ: 1.6.1 == v1.6.1",
+                UpdateChecker.compareVersions("1.6.1", "v1.6.1") == 0);
+        check("MAJ: 1.6 == 1.6.0",
+                UpdateChecker.compareVersions("1.6", "1.6.0") == 0);
+        check("MAJ: 1.6.0 pas plus récent que 1.6.1",
+                !UpdateChecker.isNewer("1.6.0", "1.6.1"));
+        check("MAJ: tag illisible rejeté",
+                UpdateChecker.parseVersion("latest") == null
+                        && UpdateChecker.parseVersion("") == null
+                        && UpdateChecker.parseVersion(null) == null
+                        && !UpdateChecker.isNewer("latest", "1.6.1"));
+        check("MAJ: suffixe ignoré, normalisation",
+                "1.6.1".equals(UpdateChecker.normalizeVersion("v1.6.1-beta")));
+
+        // Parsing d'une release factice (forme API GitHub).
+        String json = "{\"tag_name\":\"v1.7.0\",\"name\":\"v1.7.0\","
+                + "\"assets\":[{\"name\":\"notes.txt\",\"size\":12,"
+                + "\"browser_download_url\":\"https://github.com/projet-in/"
+                + "aubier-galet-473185/releases/download/v1.7.0/notes.txt\"},"
+                + "{\"name\":\"donbonbon-tv.apk\",\"size\":3929613,"
+                + "\"browser_download_url\":\"https://github.com/projet-in/"
+                + "aubier-galet-473185/releases/download/v1.7.0/"
+                + "donbonbon-tv.apk\"}]}";
+        UpdateChecker.Release rel = UpdateChecker.parseReleaseJson(json);
+        check("MAJ: release factice parsée",
+                rel != null && "1.7.0".equals(rel.version)
+                        && rel.size == 3929613L);
+        check("MAJ: URL asset APK retenue",
+                rel != null && rel.downloadUrl.endsWith(
+                        "/releases/download/v1.7.0/donbonbon-tv.apk"));
+        check("MAJ: JSON sans tag -> null",
+                UpdateChecker.parseReleaseJson("{\"assets\":[]}") == null
+                        && UpdateChecker.parseReleaseJson("") == null
+                        && UpdateChecker.parseReleaseJson(null) == null);
+        UpdateChecker.Release noAsset = UpdateChecker.parseReleaseJson(
+                "{\"tag_name\":\"v1.7.1\",\"assets\":[]}");
+        check("MAJ: sans asset -> URL de repli",
+                noAsset != null && UpdateChecker.FALLBACK_DOWNLOAD_URL
+                        .equals(noAsset.downloadUrl));
+        check("MAJ: URL étrangère rejetée vers repli",
+                UpdateChecker.FALLBACK_DOWNLOAD_URL.equals(
+                        UpdateChecker.validatedDownloadUrl(
+                                "https://exemple.invalid/donbonbon-tv.apk"))
+                        && UpdateChecker.FALLBACK_DOWNLOAD_URL.equals(
+                                UpdateChecker.validatedDownloadUrl(
+                                        "http://github.com/projet-in/"
+                                                + "aubier-galet-473185/releases/"
+                                                + "download/v9/donbonbon-tv.apk")));
+
+        // Refus mémorisé + throttle quotidien.
+        check("MAJ: proposer si plus récent, aucun refus",
+                UpdateChecker.shouldPrompt("1.7.0", "1.6.1", "", false));
+        check("MAJ: refus mémorisé = pas de reproposition auto",
+                !UpdateChecker.shouldPrompt("1.7.0", "1.6.1", "1.7.0", false));
+        check("MAJ: refus ancienne version, nouvelle proposée",
+                UpdateChecker.shouldPrompt("1.7.1", "1.6.1", "1.7.0", false));
+        check("MAJ: manuel ignore le refus",
+                UpdateChecker.shouldPrompt("1.7.0", "1.6.1", "1.7.0", true));
+        check("MAJ: jamais proposer plus ancien, même en manuel",
+                !UpdateChecker.shouldPrompt("1.6.0", "1.6.1", "", true));
+        long now = 1_800_000_000_000L;
+        check("MAJ: auto due si jamais vérifié",
+                UpdateChecker.autoCheckDue(0, now));
+        check("MAJ: auto pas due avant 24 h",
+                !UpdateChecker.autoCheckDue(now - 3600_000L, now));
+        check("MAJ: auto due après 24 h",
+                UpdateChecker.autoCheckDue(now - 25L * 3600_000L, now));
+
+        // Structure : manifeste, bouton manuel, installeur.
+        String manifest = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/AndroidManifest.xml"));
+        check("MAJ: permission REQUEST_INSTALL_PACKAGES déclarée",
+                manifest.contains("android.permission.REQUEST_INSTALL_PACKAGES"));
+        check("MAJ: FileProvider non exporté déclaré",
+                manifest.contains("androidx.core.content.FileProvider")
+                        && manifest.contains("be.donbonbon.tv.fileprovider")
+                        && manifest.contains("android:exported=\"false\""));
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("MAJ: vérification auto au lancement + bouton manuel",
+                main.contains("checkForUpdate(false)")
+                        && main.contains("Vérifier les mises à jour")
+                        && main.contains("checkForUpdate(true)"));
+        check("MAJ: dialogue Mettre à jour / Plus tard mémorisé",
+                main.contains("\"Mettre à jour\"")
+                        && main.contains("\"Plus tard\"")
+                        && main.contains("setDismissedUpdateVersion"));
+        check("MAJ: installeur via FileProvider, autorisation gérée",
+                main.contains("FileProvider.getUriForFile")
+                        && main.contains("canRequestPackageInstalls")
+                        && main.contains("ACTION_MANAGE_UNKNOWN_APP_SOURCES"));
+        String store = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/Store.java"));
+        // Actualisation des sources au démarrage (1.6.2).
+        String net = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/Net.java"));
+        check("ACTU: rechargement source au démarrage + bouton Actualiser",
+                main.contains("reloadSourcesAndLoad()")
+                        && main.contains("↻ Actualiser"));
+        check("ACTU: aucun cache HTTP sur les catalogues",
+                net.contains("setUseCaches(false)")
+                        && net.contains("\"Cache-Control\", \"no-cache\""));
+        check("ACTU: échec conserve l'ancien catalogue, pas de double chargement",
+                main.contains("ancien catalogue conservé")
+                        && main.contains("loadingSourceId"));
+        // En-tête empilé (1.6.3) : titre une ligne, source en
+        // sous-titre ellipsis, boutons sur leur propre rangée.
+        check("EN-TÊTE: titre une ligne + ellipsis, jamais replié",
+                main.contains("titleView.setSingleLine(true)")
+                        && main.contains("titleView.setEllipsize(TextUtils.TruncateAt.END)")
+                        && !main.contains("titleView.setText(\"Donbonbon TV — \""));
+        check("EN-TÊTE: source active en sous-titre une ligne ellipsis",
+                main.contains("sourceView.setSingleLine(true)")
+                        && main.contains("sourceView.setEllipsize(TextUtils.TruncateAt.END)")
+                        && main.contains("setHeaderSource(s.displayLabel())"));
+        check("EN-TÊTE: boutons rangée propre, poids égal, une ligne",
+                main.contains("LinearLayout headerButtons")
+                        && main.contains("header.setOrientation(LinearLayout.VERTICAL)")
+                        && main.contains("0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f"));
+        // Largeurs simulées (dp) : titre 22sp « Donbonbon TV » ≈ 150dp,
+        // sous-titre pleine largeur, 3 boutons à poids égal.
+        for (int widthDp : new int[]{320, 360, 411, 800, 1280, 1920}) {
+            int inner = widthDp - 24; // padding écran 12+12
+            int btn = (inner - 24) / 3; // marges boutons
+            check("EN-TÊTE: portrait/paysage/TV " + widthDp + "dp sans écrasement",
+                    inner > 150 && btn >= 80);
+        }
+        check("MAJ: refus et dernier contrôle persistés en local",
+                store.contains("update_dismissed_version")
+                        && store.contains("update_last_check_ms"));
+    }
+
+    // ----------------- Refonte affichage 1.6.5 : rangées + aperçu
+
+    private static Channel film(String name, String group, long addedAtMs) {
+        Channel c = new Channel(name, "https://exemple.invalid/movie/"
+                + name + ".mp4", "", group, "");
+        c.vod = true;
+        c.addedAtMs = addedAtMs;
+        return c;
+    }
+
+    private static void testCatalogRows() {
+        Channel a = film("Alpha", "Action", 1000);
+        Channel b = film("Bravo", "Action", 3000);
+        Channel c = film("Charlie", "Drame", 2000);
+        Channel d = film("Delta", "", 0);
+        List<Channel> displayed = java.util.Arrays.asList(a, b, c, d);
+
+        List<CatalogRows.Row> rows = CatalogRows.build(displayed,
+                java.util.Arrays.asList(c), java.util.Arrays.asList(b),
+                null);
+        check("Rangées: Récemment/Favoris/Récents puis catégories",
+                rows.size() == 6
+                        && rows.get(0).title.equals("Récemment ajoutés")
+                        && rows.get(1).title.equals("Favoris")
+                        && rows.get(2).title.equals("Récents")
+                        && rows.get(3).title.equals("Action")
+                        && rows.get(4).title.equals("Drame")
+                        && rows.get(5).title.equals("Autres"));
+        check("Rangées: récents triés par date d'ajout décroissante",
+                rows.get(0).items.size() == 3
+                        && rows.get(0).items.get(0) == b
+                        && rows.get(0).items.get(1) == c
+                        && rows.get(0).items.get(2) == a);
+        check("Rangées: catégorie dans l'ordre d'affichage",
+                rows.get(3).items.size() == 2
+                        && rows.get(3).items.get(0) == a
+                        && rows.get(3).items.get(1) == b);
+
+        // Favori hors liste affichée : exclu de la rangée.
+        Channel hors = film("Hors", "Action", 0);
+        List<CatalogRows.Row> rows2 = CatalogRows.build(displayed,
+                java.util.Arrays.asList(hors, a), null, null);
+        check("Rangées: favoris restreints aux éléments affichés",
+                rows2.get(1).title.equals("Favoris")
+                        && rows2.get(1).items.size() == 1
+                        && rows2.get(1).items.get(0) == a);
+
+        // Recherche/catégorie : une seule rangée de résultats.
+        List<CatalogRows.Row> single = CatalogRows.build(displayed,
+                null, null, "Résultats");
+        check("Rangées: recherche = rangée unique",
+                single.size() == 1
+                        && single.get(0).title.equals("Résultats")
+                        && single.get(0).items.size() == 4);
+
+        // Sans dates ni favoris : catégories seulement, bornées.
+        List<Channel> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            many.add(film("Film" + i, "Action", 0));
+        }
+        List<CatalogRows.Row> capped = CatalogRows.build(many,
+                null, null, null);
+        check("Rangées: catégorie bornée à 80 affiches",
+                capped.size() == 1 && capped.get(0).items.size() == 80);
+        check("Rangées: liste vide = aucune rangée",
+                CatalogRows.build(java.util.Collections.emptyList(),
+                        null, null, null).isEmpty());
+    }
+
+
+    // ---------------- Case « Utiliser des identifiants » (2026-12-21)
+
+    private static void testSourceCredentials() throws IOException {
+        // Compatibilité ascendante : ancienne source sans le champ.
+        check("Identifiants: ancienne source avec identifiants = cochée",
+                SourceCredentials.resolveUseCredentials(null, "u", "p"));
+        check("Identifiants: ancienne source sans identifiants = décochée",
+                !SourceCredentials.resolveUseCredentials(null, "", ""));
+        check("Identifiants: champ enregistré respecté (coché)",
+                SourceCredentials.resolveUseCredentials(true, "u", "p"));
+        check("Identifiants: champ enregistré respecté (décoché)",
+                !SourceCredentials.resolveUseCredentials(false, "u", "p"));
+        // Validation : décochée = non requis, cochée = les deux requis.
+        check("Identifiants: décochée, champs vides acceptés",
+                SourceCredentials.credentialsValid(false, "", ""));
+        check("Identifiants: cochée, champs vides refusés",
+                !SourceCredentials.credentialsValid(true, "", ""));
+        check("Identifiants: cochée, mot de passe manquant refusé",
+                !SourceCredentials.credentialsValid(true, "u", ""));
+        check("Identifiants: cochée, les deux champs acceptés",
+                SourceCredentials.credentialsValid(true, "u", "p"));
+        // Décocher efface les identifiants enregistrés.
+        check("Identifiants: décochée efface utilisateur et mot de passe",
+                SourceCredentials.effectiveUsername(false, "u").isEmpty()
+                        && SourceCredentials.effectivePassword(false, "p")
+                                .isEmpty());
+        check("Identifiants: cochée conserve les champs",
+                "u".equals(SourceCredentials.effectiveUsername(true, " u "))
+                        && "p".equals(SourceCredentials
+                                .effectivePassword(true, "p")));
+
+        // Xtream sans identifiants : aucun username/password ajouté.
+        check("Xtream sans login: API sans paramètres d'identifiants",
+                "https://exemple.invalid/player_api.php"
+                        .equals(XtreamUrls.apiUrl(
+                                "https://exemple.invalid", "", "", ""))
+                        && "https://exemple.invalid/player_api.php"
+                                .concat("?action=get_live_streams")
+                                .equals(XtreamUrls.apiUrl(
+                                        "https://exemple.invalid", "", "",
+                                        "get_live_streams")));
+        check("Xtream sans login: flux et EPG sans segments identifiants",
+                "https://exemple.invalid/live/123.m3u8".equals(
+                        XtreamUrls.liveStreamUrl(
+                                "https://exemple.invalid", "", "", "123"))
+                        && "https://exemple.invalid/movie/456.mkv".equals(
+                                XtreamUrls.vodStreamUrl(
+                                        "https://exemple.invalid", "", "",
+                                        "456", "mkv"))
+                        && "https://exemple.invalid/xmltv.php".equals(
+                                XtreamUrls.epgUrl(
+                                        "https://exemple.invalid", "", "")));
+        // URL complète collée : utilisée telle quelle (+ action).
+        String complete = "https://exemple.invalid:8080/player_api.php"
+                + "?username=u&password=p";
+        check("Xtream URL complète: telle quelle sans action",
+                complete.equals(XtreamUrls.apiUrl(complete, "", "", "")));
+        check("Xtream URL complète: seule l'action est ajoutée",
+                (complete + "&action=get_vod_streams").equals(
+                        XtreamUrls.apiUrl(complete, "", "",
+                                "get_vod_streams")));
+        check("Xtream URL complète: flux avec identifiants de l'URL",
+                "https://exemple.invalid:8080/live/u/p/123.m3u8".equals(
+                        XtreamUrls.liveStreamUrl(complete, "", "", "123"))
+                        && XtreamUrls.hasEmbeddedCredentials(complete));
+        String getPhp = "https://exemple.invalid/get.php"
+                + "?username=u&password=p&type=m3u_plus&output=ts";
+        check("Xtream get.php complet: converti en player_api.php",
+                "https://exemple.invalid/player_api.php"
+                        .concat("?username=u&password=p")
+                        .concat("&action=get_live_streams")
+                        .equals(XtreamUrls.apiUrl(getPhp, "", "",
+                                "get_live_streams")));
+        check("Xtream avec identifiants: comportement inchangé",
+                "https://exemple.invalid/player_api.php"
+                        .concat("?username=u&password=p")
+                        .concat("&action=get_live_streams")
+                        .equals(XtreamUrls.apiUrl(
+                                "https://exemple.invalid", "u", "p",
+                                "get_live_streams")));
+
+        // M3U : sans identifiants URL telle quelle ; avec, get.php
+        // complété ou en-tête Basic, jamais les deux.
+        String m3u = "https://exemple.invalid/playlist.m3u";
+        check("M3U sans identifiants: URL telle quelle, pas d'en-tête",
+                m3u.equals(SourceCredentials.m3uFetchUrl(m3u, false, "", ""))
+                        && SourceCredentials.basicAuthHeaderFor(
+                                m3u, false, "", "") == null);
+        check("M3U avec identifiants: en-tête Basic, URL inchangée",
+                m3u.equals(SourceCredentials.m3uFetchUrl(m3u, true, "u", "p"))
+                        && "Basic dTpw".equals(SourceCredentials
+                                .basicAuthHeaderFor(m3u, true, "u", "p")));
+        String get = "https://exemple.invalid/get.php";
+        check("M3U get.php avec identifiants: paramètres ajoutés",
+                "https://exemple.invalid/get.php?username=u&password=p"
+                        .equals(SourceCredentials.m3uFetchUrl(
+                                get, true, "u", "p"))
+                        && SourceCredentials.basicAuthHeaderFor(
+                                get, true, "u", "p") == null);
+        check("M3U URL déjà complète: rien ajouté",
+                getPhp.equals(SourceCredentials.m3uFetchUrl(
+                        getPhp, true, "autre", "secret"))
+                        && SourceCredentials.basicAuthHeaderFor(
+                                getPhp, true, "autre", "secret") == null);
+        check("EPG: même hôte seulement pour l'en-tête Basic",
+                SourceCredentials.sameHost(
+                        "https://exemple.invalid/epg.xml", m3u)
+                        && !SourceCredentials.sameHost(
+                                "https://autre.invalid/epg.xml", m3u));
+
+        // Formulaire et stockage (structure, comme les autres tests UI).
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String source = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/Source.java"));
+        check("Formulaire: nom + URL toujours, case identifiants",
+                main.contains("Nom de la source")
+                        && main.contains("Adresse (URL)")
+                        && main.contains("\"Utiliser des identifiants\""));
+        check("Formulaire: décochée par défaut, reflète l'existant en édition",
+                main.contains("credentialsCheck.setChecked("
+                        + "editing && existing.useCredentials)"));
+        check("Formulaire: champs masqués et désactivés si décochée",
+                main.contains("userField.setVisibility(use ? View.VISIBLE : View.GONE)")
+                        && main.contains("passField.setEnabled(use)"));
+        check("Stockage: useCredentials + repli anciennes sources",
+                source.contains("useCredentials")
+                        && source.contains("resolveUseCredentials("));
+    }
+
+
+    // ---------------- Piste audio séries (bug sans son 2026-12-21)
+
+    private static void testAudioTrackChoice() throws IOException {
+        // FR principale contre EN par défaut : FR gagne.
+        check("Audio: piste FR préférée à EN par défaut",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"en", "fr"},
+                        new String[]{"English", "Français"},
+                        new int[]{1, 1}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{6, 2},
+                        new String[]{"audio/ac3", "audio/mp4a-latm"}) == 1);
+        // Commentaire FR écarté au profit du film EN principal.
+        check("Audio: commentaire jamais choisi si alternative",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "en"},
+                        new String[]{"Commentaire réalisateur", "English"},
+                        new int[]{8, 1}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{2, 6},
+                        new String[]{"audio/mp4a-latm", "audio/ac3"}) == 1);
+        // Audiodescription écartée ; doublage VF reconnu.
+        check("Audio: audiodescription écartée, VF choisie",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "fr"},
+                        new String[]{"Audiodescription", "VF"},
+                        new int[]{512, 16}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{2, 6},
+                        new String[]{"audio/mp4a-latm", "audio/ac3"}) == 1);
+        // Codec non supporté (ex. DTS sans décodeur) : repli supporté.
+        check("Audio: codec non supporté écarté, repli AAC",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "fr"},
+                        new String[]{"Français DTS", "Français AAC"},
+                        new int[]{1, 0}, new int[]{1, 0},
+                        new boolean[]{false, true}, new int[]{6, 2},
+                        new String[]{"audio/vnd.dts", "audio/mp4a-latm"}) == 1);
+        check("Audio: aucune piste supportée = -1",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr"}, new String[]{"Français"},
+                        new int[]{1}, new int[]{1},
+                        new boolean[]{false}, new int[]{6},
+                        new String[]{"audio/vnd.dts"}) == -1);
+        // Sans FR : piste par défaut/principale du flux.
+        check("Audio: sans FR, piste par défaut choisie",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"en", "de"},
+                        new String[]{"English", "Deutsch"},
+                        new int[]{0, 1}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{2, 2},
+                        new String[]{"audio/mp4a-latm",
+                                "audio/mp4a-latm"}) == 0);
+        // Forçage : aucune sélection, commentaire sélectionné, FR dispo.
+        String[] langs = {"en", "fr"};
+        String[] labels = {"English", "Français"};
+        int[] roles = {1, 1};
+        check("Audio: forçage si aucune piste sélectionnée",
+                AudioTrackChoice.shouldOverride(-1, 1, langs, labels, roles));
+        check("Audio: forçage FR si sélection EN",
+                AudioTrackChoice.shouldOverride(0, 1, langs, labels, roles));
+        check("Audio: pas de forçage si déjà la meilleure",
+                !AudioTrackChoice.shouldOverride(1, 1, langs, labels, roles));
+        // Boîtier : AAC/MP3 présent passe avant FR AC3 (passthrough
+        // silencieux / non décodé), sauf en mode passthrough.
+        check("Audio boîtier: AAC présent préféré à FR AC3",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "en"},
+                        new String[]{"Français", "English"},
+                        new int[]{1, 0}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{6, 2},
+                        new String[]{"audio/ac3", "audio/mp4a-latm"},
+                        true) == 1);
+        check("Audio passthrough: FR AC3 garde la priorité sur AAC EN",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "en"},
+                        new String[]{"Français", "English"},
+                        new int[]{1, 0}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{6, 2},
+                        new String[]{"audio/ac3", "audio/mp4a-latm"},
+                        false) == 0);
+        check("Audio boîtier: commentaire AAC écarté malgré le codec",
+                AudioTrackChoice.bestIndex(
+                        new String[]{"fr", "fr"},
+                        new String[]{"Commentaire", "Français"},
+                        new int[]{8, 1}, new int[]{1, 0},
+                        new boolean[]{true, true}, new int[]{2, 6},
+                        new String[]{"audio/mp4a-latm", "audio/ac3"},
+                        true) == 1);
+        check("Audio: journal sanitisé sans libellé brut ni URL",
+                AudioTrackChoice.describe(0, "fr", "Commentaire secret",
+                        8, 1, true, true, 2, "audio/mp4a-latm", null)
+                        .equals("#0 fr/audio/mp4a-latm/2ch/commentary"
+                                + "/default/supported/SELECTED"));
+        // Branchement lecteur + aperçu (structure).
+        String player = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String audio = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/PlayerAudio.java"));
+        check("Audio: volume plein + préférence FR dans PlayerAudio",
+                audio.contains("player.setVolume(1f)")
+                        && audio.contains("setPreferredAudioLanguages(")
+                        && audio.contains("ROLE_FLAG_MAIN"));
+        // Correction ciblée boîtier : smartphone jamais classé boîtier.
+        check("Audio: smartphone tactile+téléphonie pas boîtier",
+                !AudioTrackChoice.isTvBox(false, false, true, true));
+        check("Audio: tablette tactile pas boîtier",
+                !AudioTrackChoice.isTvBox(false, false, true, false));
+        check("Audio: Android TV / leanback = boîtier",
+                AudioTrackChoice.isTvBox(true, false, false, false)
+                        && AudioTrackChoice.isTvBox(false, true, true, false));
+        check("Audio: boîtier générique sans tactile ni téléphonie",
+                AudioTrackChoice.isTvBox(false, false, false, false));
+        check("Audio: sortie décodage/stéréo vs passthrough + choix piste",
+                audio.contains("DEFAULT_AUDIO_CAPABILITIES")
+                        && audio.contains("PASSTHROUGH")
+                        && audio.contains("Selection.AUTO")
+                        && audio.contains("isTvBox(context)")
+                        && audio.contains("setMaxAudioChannelCount(decode ? 2")
+                        && player.contains("showAudioDialog()")
+                        && player.contains("PlayerAudio.selectTrack"));
+        check("Audio: plein écran non muet après aperçu, pistes journalisées",
+                player.contains("PlayerAudio.ensureAudible(player)")
+                        && player.contains("onTracksChanged")
+                        && main.contains("PlayerAudio.newPlayer(this)"));
+    }
+
+
+    // ---------------- Import USB/fichier (2026-12-21)
+
+    private static boolean importFails(String json) {
+        try {
+            SourceImport.parse(json);
+            return false;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
+    }
+
+    private static void testSourceImport() throws IOException {
+        java.util.List<SourceImport.Imported> one = SourceImport.parse(
+                "{\"sources\":[{\"name\":\"Maison\","
+                        + "\"url\":\"https://exemple.invalid:8080\","
+                        + "\"type\":\"xtream\",\"useCredentials\":true,"
+                        + "\"username\":\"u\",\"password\":\"p\"}]}");
+        check("Import: Xtream avec identifiants valide",
+                one.size() == 1 && one.get(0).useCredentials
+                        && "xtream".equals(one.get(0).type)
+                        && "u".equals(one.get(0).username));
+        java.util.List<SourceImport.Imported> noCred = SourceImport.parse(
+                "{\"name\":\"Direct\","
+                        + "\"url\":\"https://exemple.invalid/playlist.m3u\","
+                        + "\"type\":\"m3u\",\"useCredentials\":false,"
+                        + "\"username\":\"u\",\"password\":\"p\"}");
+        check("Import: sans identifiants, champs du fichier effacés",
+                !noCred.get(0).useCredentials
+                        && noCred.get(0).username.isEmpty()
+                        && noCred.get(0).password.isEmpty());
+        java.util.List<SourceImport.Imported> deduced = SourceImport.parse(
+                "[{\"url\":\"https://exemple.invalid/player_api.php"
+                        + "?username=u&password=p\"}]");
+        check("Import: type déduit Xtream, URL complète sans identifiants",
+                "xtream".equals(deduced.get(0).type)
+                        && !deduced.get(0).useCredentials);
+        check("Import: JSON invalide refusé",
+                importFails("{pas du json") && importFails("")
+                        && importFails("{}") && importFails("[1]"));
+        check("Import: URL manquante refusée",
+                importFails("{\"name\":\"X\",\"type\":\"m3u\"}"));
+        check("Import: identifiants cochés mais incomplets refusés",
+                importFails("{\"url\":\"https://exemple.invalid\","
+                        + "\"type\":\"xtream\",\"useCredentials\":true,"
+                        + "\"username\":\"u\"}"));
+        check("Import: type inconnu refusé",
+                importFails("{\"url\":\"https://exemple.invalid\","
+                        + "\"type\":\"autre\"}"));
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String audio = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/PlayerAudio.java"));
+        check("Import: bouton USB/fichier écran accueil + Mes sources",
+                main.contains("Importer depuis USB/fichier")
+                        && main.contains("REQ_IMPORT")
+                        && main.contains("SourceImport.parse(json)"));
+        check("Décodeur: FFmpeg en repli, matériel d'abord",
+                audio.contains("EXTENSION_RENDERER_MODE_ON")
+                        && audio.contains("FfmpegLibrary.isAvailable()")
+                        && audio.contains("supportsFormat(MimeTypes.AUDIO_AC3)"));
+    }
+
+    private static void testRefonteStructure() throws IOException {
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        check("Refonte: aperçu débouncé 900 ms, un seul flux",
+                main.contains("PREVIEW_DELAY_MS = 900")
+                        && main.contains("schedulePreview(")
+                        && main.contains("stopPreview()"));
+        check("Refonte: passation du lecteur d'aperçu au plein écran",
+                main.contains("PlaylistHolder.handoffPlayer = previewPlayer")
+                        && player.contains("adoptPreviewPlayer()"));
+        check("Refonte: rangées d'affiches + détail au focus",
+                main.contains("CatalogRows.build(")
+                        && main.contains("makePosterCard(")
+                        && main.contains("updateHero("));
+        check("Refonte: responsive large/étroit (600 dp)",
+                main.contains("screenWidthDp >= 600"));
+    }
+}

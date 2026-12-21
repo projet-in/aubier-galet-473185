@@ -1,0 +1,172 @@
+package be.donbonbon.tv;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.Closeable;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.PushbackInputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.zip.GZIPInputStream;
+
+/**
+ * Client HTTP minimal, orienté flux.
+ *
+ * <p>L'app ne contacte que les adresses choisies par l'utilisateur
+ * (playlist, serveur Xtream, EPG, logos, flux vidéo), les playlists
+ * publiques de la source gratuite, et depuis la 1.6.1 l'API publique
+ * GitHub pour la vérification de mise à jour (voir UpdateChecker).
+ *
+ * <p>Correctif 1.0.1 : les grosses réponses (EPG XMLTV, playlist M3U,
+ * catalogues Xtream) ne sont plus jamais accumulées entièrement en
+ * mémoire. {@link #open(String)} rend un flux à parser au fil de l'eau ;
+ * {@link #getText(String, int)} ne sert plus qu'aux petites réponses et
+ * échoue proprement au-delà de sa borne au lieu de tronquer en silence.
+ */
+public final class Net {
+
+    private Net() {}
+
+    /** Réponse HTTP en flux : à fermer après usage (try-with-resources). */
+    public static final class Response implements Closeable {
+        private final HttpURLConnection conn;
+        public final InputStream stream;
+
+        private Response(HttpURLConnection conn, InputStream stream) {
+            this.conn = conn;
+            this.stream = stream;
+        }
+
+        @Override
+        public void close() {
+            try {
+                stream.close();
+            } catch (Exception ignored) {
+            }
+            conn.disconnect();
+        }
+    }
+
+    /**
+     * Ouvre une connexion et rend le flux de la réponse, décompressé si
+     * nécessaire : en-tête {@code Content-Encoding: gzip}, URL se
+     * terminant par {@code .gz}, ou octets magiques gzip en tête du flux
+     * (beaucoup de fournisseurs servent un XMLTV gzippé sans en-tête).
+     */
+    public static Response open(String url) throws Exception {
+        return open(url, null);
+    }
+
+    /**
+     * Comme {@link #open(String)}, avec un en-tête
+     * {@code Authorization} optionnel (playlist M3U protégée par
+     * identifiants, case « Utiliser des identifiants » cochée).
+     * L'en-tête n'est envoyé qu'à l'URL demandée ici.
+     */
+    public static Response open(String url, String authorization)
+            throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        if (authorization != null && !authorization.isEmpty()) {
+            conn.setRequestProperty("Authorization", authorization);
+        }
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(60000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "DonbonbonTV/1.6.3");
+        // Actualisation au démarrage (1.6.2) : jamais de catalogue en cache HTTP.
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Cache-Control", "no-cache");
+        conn.setRequestProperty("Pragma", "no-cache");
+        conn.setRequestProperty("Accept-Encoding", "gzip");
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            conn.disconnect();
+            throw new IOException("HTTP " + code);
+        }
+        InputStream in = new BufferedInputStream(conn.getInputStream(), 32768);
+        String encoding = conn.getContentEncoding();
+        boolean gzip = encoding != null
+                && encoding.toLowerCase(Locale.ROOT).contains("gzip");
+        if (!gzip) {
+            String path = conn.getURL().getPath();
+            gzip = path != null && path.toLowerCase(Locale.ROOT).endsWith(".gz");
+        }
+        if (!gzip) {
+            // Détection par octets magiques (1f 8b), sans consommer le flux.
+            PushbackInputStream peek = new PushbackInputStream(in, 2);
+            int b1 = peek.read();
+            int b2 = b1 == -1 ? -1 : peek.read();
+            if (b2 != -1) peek.unread(b2);
+            if (b1 != -1) peek.unread(b1);
+            gzip = b1 == 0x1f && b2 == 0x8b;
+            in = peek;
+        }
+        if (gzip) {
+            in = new BufferedInputStream(new GZIPInputStream(in, 32768), 32768);
+        }
+        return new Response(conn, in);
+    }
+
+    /**
+     * Lit une <b>petite</b> réponse texte (authentification Xtream…).
+     * Échoue proprement si la réponse dépasse {@code maxChars} caractères
+     * au lieu d'allouer sans borne : c'est l'accumulation illimitée qui
+     * provoquait l'OutOfMemoryError de la 1.0.0 sur les gros EPG.
+     */
+    public static String getText(String url, int maxChars) throws Exception {
+        try (Response response = open(url);
+             BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(response.stream, StandardCharsets.UTF_8), 8192)) {
+            StringBuilder sb = new StringBuilder(Math.min(maxChars, 8192));
+            char[] buf = new char[8192];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                if (sb.length() + n > maxChars) {
+                    throw new IOException("Réponse trop volumineuse (plus de "
+                            + maxChars + " caractères).");
+                }
+                sb.append(buf, 0, n);
+            }
+            return sb.toString();
+        }
+    }
+
+    /**
+     * Flux borné en octets (après décompression) : lève une
+     * {@link IOException} claire au-delà de la borne au lieu de laisser
+     * la mémoire exploser. À placer autour des flux parsés en streaming
+     * quand on veut un plafond dur sur le volume lu.
+     */
+    public static InputStream bounded(InputStream in, long maxBytes) {
+        return new FilterInputStream(in) {
+            private long total = 0;
+
+            @Override
+            public int read() throws IOException {
+                int b = super.read();
+                if (b != -1) count(1);
+                return b;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, len);
+                if (n > 0) count(n);
+                return n;
+            }
+
+            private void count(int n) throws IOException {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IOException("Flux trop volumineux (plus de "
+                            + (maxBytes / (1024 * 1024)) + " Mio lus).");
+                }
+            }
+        };
+    }
+}

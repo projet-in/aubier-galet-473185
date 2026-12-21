@@ -1,0 +1,82 @@
+package be.donbonbon.tv;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * Stockage local chiffré des données sensibles (sources, identifiants Xtream).
+ * Clé AES-GCM générée et conservée dans Android Keystore : elle ne quitte
+ * jamais l'appareil. Aucune donnée n'est envoyée à un serveur propre à l'app.
+ */
+public final class CryptoStore {
+
+    private static final String KEY_ALIAS = "donbonbon_tv_key";
+    private static final String PREFS = "donbonbon_secure";
+
+    private final SharedPreferences prefs;
+
+    public CryptoStore(Context ctx) {
+        prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private SecretKey getOrCreateKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+        }
+        KeyGenerator gen = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return gen.generateKey();
+    }
+
+    public void putEncrypted(String key, String plain) {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+            byte[] iv = cipher.getIV();
+            byte[] enc = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+            String stored = Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
+                    + Base64.encodeToString(enc, Base64.NO_WRAP);
+            prefs.edit().putString(key, stored).apply();
+        } catch (Exception e) {
+            // Ne jamais journaliser le contenu ; échec silencieux côté stockage.
+        }
+    }
+
+    public String getEncrypted(String key, String fallback) {
+        String stored = prefs.getString(key, null);
+        if (stored == null) return fallback;
+        try {
+            String[] parts = stored.split(":", 2);
+            byte[] iv = Base64.decode(parts[0], Base64.NO_WRAP);
+            byte[] enc = Base64.decode(parts[1], Base64.NO_WRAP);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
+            return new String(cipher.doFinal(enc), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    public void remove(String key) {
+        prefs.edit().remove(key).apply();
+    }
+}

@@ -1,0 +1,345 @@
+package be.donbonbon.tv;
+
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Tri, filtre année et recherche des catalogues Films/Séries.
+ * Classe pure, testable hors Android, sans accès réseau ni identifiant.
+ */
+public final class CatalogFilter {
+
+    public static final String SORT_RECENT = "recent";
+    public static final String SORT_YEAR_DESC = "year_desc";
+    public static final String SORT_YEAR_ASC = "year_asc";
+    public static final String SORT_ALPHA = "alpha";
+    public static final String SORT_RATING = "rating";
+
+    /** Filtre année : toutes. */
+    public static final int YEAR_ALL = 0;
+    /** Filtre année : sans année connue. */
+    public static final int YEAR_NONE = -1;
+
+    private static final Pattern PAREN_YEAR =
+            Pattern.compile("\\((?:19|20)\\d{2}\\)");
+    private static final Pattern STANDALONE_YEAR =
+            Pattern.compile("(?<!\\d)(?:19|20)\\d{2}(?!\\d)");
+    private static final Pattern DATE_YMD = Pattern.compile(
+            "(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})");
+    private static final Pattern DATE_DMY = Pattern.compile(
+            "(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{4})");
+
+    private CatalogFilter() {}
+
+    /** Minuscules, sans accents, ponctuation réduite à des espaces. */
+    public static String normalize(String value) {
+        if (value == null) return "";
+        String decomposed = Normalizer.normalize(value, Normalizer.Form.NFD);
+        StringBuilder out = new StringBuilder(decomposed.length());
+        boolean lastSpace = true;
+        for (int i = 0; i < decomposed.length(); i++) {
+            char ch = decomposed.charAt(i);
+            int type = Character.getType(ch);
+            if (type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK
+                    || type == Character.ENCLOSING_MARK) {
+                continue;
+            }
+            ch = Character.toLowerCase(ch);
+            if (Character.isLetterOrDigit(ch)) {
+                out.append(ch);
+                lastSpace = false;
+            } else if (!lastSpace) {
+                out.append(' ');
+                lastSpace = true;
+            }
+        }
+        return out.toString().trim();
+    }
+
+    /** Tous les mots de la recherche doivent être présents. */
+    public static boolean matchesQuery(Channel channel, String query) {
+        String normalizedQuery = normalize(query);
+        if (normalizedQuery.isEmpty()) return true;
+        String haystack = " " + channel.searchText() + " ";
+        for (String token : normalizedQuery.split(" ")) {
+            if (!token.isEmpty() && !haystack.contains(token)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Filtre catégorie + année + recherche, puis trie une copie.
+     * {@code recentUsesReverseOrder} sert aux playlists M3U, qui ne
+     * fournissent pas de date d'ajout : les dernières entrées de la
+     * playlist sont alors présentées en premier, sans inventer de date.
+     */
+    public static List<Channel> filterAndSort(List<Channel> source,
+                                              String category,
+                                              String query,
+                                              int yearFilter,
+                                              String sort,
+                                              boolean recentUsesReverseOrder) {
+        List<Channel> out = new ArrayList<>();
+        if (source != null) {
+            for (Channel c : source) {
+                if (category != null && !category.isEmpty()
+                        && !category.equals(c.group == null ? "" : c.group.trim())) {
+                    continue;
+                }
+                if (yearFilter == YEAR_NONE && c.releaseYear > 0) continue;
+                if (yearFilter > 0 && !yearInRange(c, yearFilter)) continue;
+                if (!matchesQuery(c, query)) continue;
+                out.add(c);
+            }
+        }
+        out.sort(comparator(sort, recentUsesReverseOrder));
+        return out;
+    }
+
+    /** Année dans la plage connue (séries regroupées : début-fin). */
+    public static boolean yearInRange(Channel c, int year) {
+        if (c == null || c.releaseYear <= 0) return false;
+        int end = Math.max(c.releaseYear, c.yearEnd);
+        return year >= c.releaseYear && year <= end;
+    }
+
+    public static Comparator<Channel> comparator(String sort,
+                                                 boolean recentUsesReverseOrder) {
+        String mode = sort == null ? SORT_RECENT : sort;
+        return (a, b) -> {
+            int result;
+            switch (mode) {
+                case SORT_YEAR_DESC:
+                    result = compareKnownIntDesc(a.releaseYear, b.releaseYear);
+                    break;
+                case SORT_YEAR_ASC:
+                    result = compareKnownIntAsc(a.releaseYear, b.releaseYear);
+                    break;
+                case SORT_ALPHA:
+                    result = normalize(a.name).compareTo(normalize(b.name));
+                    break;
+                case SORT_RATING:
+                    result = compareKnownDoubleDesc(a.rating, b.rating);
+                    break;
+                case SORT_RECENT:
+                default:
+                    result = compareRecent(a, b, recentUsesReverseOrder);
+                    break;
+            }
+            if (result != 0) return result;
+            // Ordre stable et déterministe à égalité.
+            result = Integer.compare(a.catalogIndex, b.catalogIndex);
+            if (result != 0) return result;
+            return normalize(a.name).compareTo(normalize(b.name));
+        };
+    }
+
+    private static int compareRecent(Channel a, Channel b,
+                                     boolean reverseOrder) {
+        boolean aKnown = a.addedAtMs > 0;
+        boolean bKnown = b.addedAtMs > 0;
+        if (aKnown && bKnown) return Long.compare(b.addedAtMs, a.addedAtMs);
+        if (aKnown != bKnown) return aKnown ? -1 : 1;
+        if (reverseOrder) {
+            return Integer.compare(b.catalogIndex, a.catalogIndex);
+        }
+        return Integer.compare(a.catalogIndex, b.catalogIndex);
+    }
+
+    private static int compareKnownIntDesc(int a, int b) {
+        if (a > 0 && b > 0) return Integer.compare(b, a);
+        if ((a > 0) != (b > 0)) return a > 0 ? -1 : 1;
+        return 0;
+    }
+
+    private static int compareKnownIntAsc(int a, int b) {
+        if (a > 0 && b > 0) return Integer.compare(a, b);
+        if ((a > 0) != (b > 0)) return a > 0 ? -1 : 1;
+        return 0;
+    }
+
+    private static int compareKnownDoubleDesc(double a, double b) {
+        if (a >= 0 && b >= 0) return Double.compare(b, a);
+        if ((a >= 0) != (b >= 0)) return a >= 0 ? -1 : 1;
+        return 0;
+    }
+
+    /** Années présentes, décroissantes. */
+    public static List<Integer> years(List<Channel> source) {
+        TreeSet<Integer> values = new TreeSet<>((a, b) -> Integer.compare(b, a));
+        if (source != null) {
+            for (Channel c : source) {
+                if (c.releaseYear >= 1900 && c.releaseYear <= 2099) {
+                    int end = Math.max(c.releaseYear, c.yearEnd);
+                    // Plage d'une série regroupée : années proposées,
+                    // bornées pour ne pas inonder le sélecteur.
+                    for (int y = c.releaseYear;
+                            y <= Math.min(end, c.releaseYear + 60)
+                                    && y <= 2099; y++) {
+                        values.add(y);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(values);
+    }
+
+    public static boolean hasUnknownYear(List<Channel> source) {
+        if (source == null) return false;
+        for (Channel c : source) if (c.releaseYear <= 0) return true;
+        return false;
+    }
+
+    /**
+     * Année depuis un champ fournisseur ou un titre. Une année entre
+     * parenthèses dans le titre est préférée ; sinon la dernière année
+     * autonome plausible est retenue.
+     */
+    public static int extractYear(String... values) {
+        if (values == null) return 0;
+        for (String value : values) {
+            int year = extractYearFromOne(value);
+            if (year > 0) return year;
+        }
+        return 0;
+    }
+
+    private static int extractYearFromOne(String value) {
+        if (value == null) return 0;
+        String text = value.trim();
+        if (text.isEmpty()) return 0;
+        if (text.matches("(?:19|20)\\d{2}")) return Integer.parseInt(text);
+
+        int found = 0;
+        Matcher paren = PAREN_YEAR.matcher(text);
+        while (paren.find()) {
+            found = Integer.parseInt(
+                    text.substring(paren.start() + 1, paren.end() - 1));
+        }
+        if (found > 0) return found;
+
+        Matcher matcher = STANDALONE_YEAR.matcher(text);
+        while (matcher.find()) {
+            int year = Integer.parseInt(matcher.group());
+            // Évite de prendre une résolution/qualité collée au titre
+            // quand elle est explicitement suivie de p/i (ex. 2024p n'est
+            // pas une année plausible de sortie dans ce contexte).
+            int after = matcher.end();
+            if (after < text.length()) {
+                char next = Character.toLowerCase(text.charAt(after));
+                if (next == 'p' || next == 'i') continue;
+            }
+            found = year;
+        }
+        return found;
+    }
+
+    /**
+     * Date fournisseur en millisecondes : epoch secondes/millisecondes,
+     * ISO « 2026-12-19 10:30:00 », ou date européenne. 0 si inconnue.
+     * Les dates sans fuseau sont interprétées en UTC pour le seul tri.
+     */
+    public static long parseDateMs(String value) {
+        if (value == null) return 0;
+        String text = value.trim();
+        if (text.isEmpty() || "0".equals(text) || "null".equalsIgnoreCase(text)) {
+            return 0;
+        }
+        try {
+            if (text.matches("\\d{9,13}")) {
+                long n = Long.parseLong(text);
+                long ms = n > 10_000_000_000L ? n : n * 1000L;
+                return plausibleDateMs(ms) ? ms : 0;
+            }
+            if (text.matches("\\d+\\.\\d+")) {
+                double seconds = Double.parseDouble(text);
+                long ms = Math.round(seconds * 1000.0);
+                return plausibleDateMs(ms) ? ms : 0;
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+
+        Matcher ymd = DATE_YMD.matcher(text);
+        if (ymd.find()) {
+            long ms = utcMs(Integer.parseInt(ymd.group(1)),
+                    Integer.parseInt(ymd.group(2)),
+                    Integer.parseInt(ymd.group(3)), timePart(text, ymd.end()));
+            return plausibleDateMs(ms) ? ms : 0;
+        }
+        Matcher dmy = DATE_DMY.matcher(text);
+        if (dmy.find()) {
+            long ms = utcMs(Integer.parseInt(dmy.group(3)),
+                    Integer.parseInt(dmy.group(2)),
+                    Integer.parseInt(dmy.group(1)), timePart(text, dmy.end()));
+            return plausibleDateMs(ms) ? ms : 0;
+        }
+        return 0;
+    }
+
+    private static int[] timePart(String text, int from) {
+        int[] hms = {0, 0, 0};
+        if (from >= text.length()) return hms;
+        Matcher m = Pattern.compile("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
+                .matcher(text.substring(from));
+        if (m.find()) {
+            hms[0] = Math.min(23, Integer.parseInt(m.group(1)));
+            hms[1] = Math.min(59, Integer.parseInt(m.group(2)));
+            hms[2] = m.group(3) == null ? 0
+                    : Math.min(59, Integer.parseInt(m.group(3)));
+        }
+        return hms;
+    }
+
+    private static long utcMs(int year, int month, int day, int[] hms) {
+        if (year < 1900 || year > 2099 || month < 1 || month > 12
+                || day < 1 || day > 31) return 0;
+        java.util.Calendar cal = java.util.Calendar.getInstance(
+                java.util.TimeZone.getTimeZone("UTC"), Locale.ROOT);
+        cal.setLenient(false);
+        cal.clear();
+        cal.set(year, month - 1, day, hms[0], hms[1], hms[2]);
+        try {
+            return cal.getTimeInMillis();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static boolean plausibleDateMs(long ms) {
+        // 1990 à 2100 : écarte les valeurs parasites des panneaux.
+        return ms >= 631152000000L && ms <= 4102444800000L;
+    }
+
+    /**
+     * Note normalisée sur 10. {@code rating5} est prioritaire quand le
+     * fournisseur le donne ; sinon une note <= 5 est lue comme /5 et
+     * une note > 5 comme /10. -1 si inconnue.
+     */
+    public static double parseRating(String rating, String rating5) {
+        double five = parseDouble(rating5);
+        if (five >= 0 && five <= 5) return five * 2.0;
+        double value = parseDouble(rating);
+        if (value < 0) return -1;
+        if (value <= 5) return value * 2.0;
+        if (value <= 10) return value;
+        if (value <= 100) return value / 10.0;
+        return -1;
+    }
+
+    private static double parseDouble(String value) {
+        if (value == null) return -1;
+        try {
+            return Double.parseDouble(value.trim().replace(',', '.'));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+}

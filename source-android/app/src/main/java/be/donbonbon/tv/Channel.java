@@ -1,0 +1,127 @@
+package be.donbonbon.tv;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+
+/** Une chaîne live, un film, une série ou un épisode.
+ *  L'URL peut contenir des identifiants (Xtream) : ne jamais la
+ *  journaliser ni l'afficher. */
+public class Channel {
+    public String name = "";
+    public String url = "";
+    public String altUrl = "";      // ex. variante .ts si .m3u8 échoue
+    public String logo = "";
+    public String group = "";
+    public String tvgId = "";
+    public boolean vod = false;     // film
+    public boolean series = false;  // série (conteneur d'épisodes) ou épisode
+    public String sourceId = "";
+    // Xtream / replay
+    public String streamId = "";        // id Xtream live/film/épisode
+    public String seriesId = "";        // id Xtream de la série
+    public String categoryId = "";      // catégorie Xtream
+    public int archiveDays = 0;         // tv_archive_duration (jours), 0 = pas de replay
+    // M3U catchup
+    public String catchupType = "";     // ex. "default", "append", "shift"
+    public String catchupSource = "";   // gabarit d'URL catchup-source
+    public int catchupDays = 0;         // catchup-days / tvg-rec
+    // Métadonnées catalogue Films/Séries (1.2.0)
+    public long addedAtMs = 0;          // date d'ajout fournisseur, 0 = inconnue
+    public int releaseYear = 0;         // année de sortie, 0 = inconnue
+    public double rating = -1;          // note normalisée /10, -1 = inconnue
+    public int catalogIndex = 0;        // ordre stable dans la source
+    // Épisodes de série (1.4.0) : -1 = inconnu, saison 0 = spéciaux
+    public int seasonNumber = -1;
+    public int episodeNumber = -1;
+    public String episodeTitle = "";    // titre propre, si la source le donne
+    public int durationSeconds = 0;     // durée épisode, 0 = inconnue
+    // Internet Archive (1.5.0, source gratuite uniquement) :
+    // identifiant archive.org de l'item ; l'URL de lecture du
+    // catalogue est résolue à l'ouverture (métadonnées), streamId
+    // porte alors le nom du fichier pour les épisodes/parties.
+    public String archiveId = "";
+    // Séries gratuites regroupées (1.6.0) : conteneur d'une série
+    // reconstruite depuis ses épisodes/items (M3U domaine public et
+    // Internet Archive classic_tv). groupKey = clé normalisée du
+    // titre de série (identité favori stable), compteurs connus ou
+    // chargés, plage d'années. groupedArchive = compteurs « chargés »
+    // (pagination API : le total réel peut dépasser le chargé).
+    public String groupKey = "";
+    public int groupedEpisodeCount = 0;
+    public int groupedSeasonCount = 0;
+    public int yearEnd = 0;
+    public boolean groupedSeries = false;
+    public boolean groupedArchive = false;
+    /** Item Internet Archive sans marqueur d'épisode : peut contenir
+     *  plusieurs fichiers épisodes, résolus paresseusement à l'ouverture. */
+    public boolean archivePack = false;
+
+    private String cachedKey;
+    private String searchText;
+
+    public Channel() {}
+
+    public Channel(String name, String url, String logo, String group, String tvgId) {
+        this.name = name == null ? "" : name;
+        this.url = url == null ? "" : url;
+        this.logo = logo == null ? "" : logo;
+        this.group = group == null ? "" : group;
+        this.tvgId = tvgId == null ? "" : tvgId;
+    }
+
+    /** Replay disponible sur cette chaîne (Xtream archive ou M3U catchup) ? */
+    public boolean hasReplay() {
+        return archiveDays > 0
+                || (catchupSource != null && !catchupSource.isEmpty())
+                || catchupDays > 0;
+    }
+
+    public int replayDays() {
+        return Math.max(archiveDays, catchupDays);
+    }
+
+    /** Texte de recherche pré-calculé une fois (listes fluides). */
+    public String searchText() {
+        if (searchText == null) {
+            searchText = CatalogFilter.normalize(name + " " + group
+                    + (releaseYear > 0 ? " " + releaseYear : ""));
+        }
+        return searchText;
+    }
+
+    /** Clé stable et non réversible (hash) pour favoris/récents :
+     *  ne contient pas l'URL en clair. Mise en cache (optimisation 1.1.0 :
+     *  avant, le hash était recalculé à chaque ligne affichée). */
+    /** Favori possible : flux direct, ou item Internet Archive
+     *  dont l'URL sera résolue à l'ouverture. */
+    public boolean isFavoriteable() {
+        return !url.isEmpty() || !archiveId.isEmpty() || groupedSeries;
+    }
+
+    public String key() {
+        if (cachedKey != null) return cachedKey;
+        // Internet Archive : identité stable avant et après résolution
+        // de l'URL (catalogue, copie jouable, favoris, récents).
+        String identity = groupedSeries && !groupKey.isEmpty()
+                ? "group:" + groupKey
+                : !archiveId.isEmpty()
+                ? "ia:" + archiveId
+                        + (streamId.isEmpty() ? "" : "|" + streamId)
+                : !url.isEmpty() ? url
+                : (!seriesId.isEmpty() ? "series:" + seriesId : name);
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] h = md.digest((sourceId + "|" + identity)
+                    .getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16 && i < h.length; i++) {
+                sb.append(String.format("%02x", h[i]));
+            }
+            cachedKey = sb.toString();
+        } catch (Exception e) {
+            cachedKey = Integer.toHexString((sourceId + identity).hashCode());
+        }
+        return cachedKey;
+    }
+}

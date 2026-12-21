@@ -1,0 +1,4226 @@
+package be.donbonbon.tv;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.SSLException;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.PlayerView;
+
+/**
+ * Donbonbon TV — lecteur IPTV pour les sources légales de l'utilisateur.
+ * Aucune publicité, aucun tracking, aucun backend : les données saisies
+ * restent sur l'appareil (stockage local chiffré) et le réseau ne va que
+ * vers les serveurs choisis par l'utilisateur.
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_FILE = 42;
+    private static final int REQ_IMPORT = 43;
+    /** Rendu borné des listes (optimisation gros catalogues). */
+    private static final int PAGE_SIZE = 500;
+    private static final int BG = 0xFF101418;
+    private static final int PANEL = 0xFF1A222C;
+    private static final int ACCENT = 0xFFFF8A3D;
+    private static final int TEXT = 0xFFF5F7FA;
+    private static final int MUTED = 0xFFB8C2CC;
+
+    private Store store;
+    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private final LruCache<String, Bitmap> logoCache = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount();
+        }
+    };
+
+    private List<Source> sources = new ArrayList<>();
+    private Source active;
+    private List<Channel> live = new ArrayList<>();
+    private List<Channel> vod = new ArrayList<>();
+    private List<Channel> series = new ArrayList<>();
+    /** Épisodes regroupés par série (clé = clé du conteneur, 1.6.0). */
+    private final Map<String, List<Channel>> m3uEpisodes = new HashMap<>();
+    /** Conteneurs séries M3U (domaine public gratuit ou personnel). */
+    private List<Channel> m3uSeriesContainers = new ArrayList<>();
+    /** Items Internet Archive classic_tv chargés (avant regroupement). */
+    private final List<Channel> iaSeriesItems = new ArrayList<>();
+    private final Set<String> iaGroupKeys = new HashSet<>();
+    private Map<String, String> liveCategories = new HashMap<>();
+    private Map<String, String> vodCategories = new HashMap<>();
+    private Map<String, String> seriesCategories = new HashMap<>();
+    /** Catégorie films/séries Xtream déjà chargée (null = rien, "" = toutes). */
+    private String loadedVodCategory = null;
+    private String loadedSeriesCategory = null;
+    private boolean vodCatalogComplete = false;
+    private boolean seriesCatalogComplete = false;
+    private boolean vodCatalogLoading = false;
+    private boolean seriesCatalogLoading = false;
+    // Internet Archive (1.5.0, source gratuite uniquement) : pages
+    // bornées chargées à la demande dans Films/Séries, signature
+    // recherche+tri+année pour ne recharger que si elle change,
+    // génération pour ignorer les réponses d'une source quittée.
+    private int iaFilmsPage = 0;
+    private int iaFilmsTotal = -1;
+    private String iaFilmsSignature = "";
+    private boolean iaFilmsLoading = false;
+    private int iaSeriesPage = 0;
+    private int iaSeriesTotal = -1;
+    private String iaSeriesSignature = "";
+    private boolean iaSeriesLoading = false;
+    private int iaGeneration = 0;
+    private int lastFilteredTotal = 0;
+    /** Épisodes/parties Internet Archive déjà résolus, par item. */
+    private final Map<String, List<Channel>> iaFilesCache = new HashMap<>();
+    private final Map<String, Channel> channelByKey = new HashMap<>();
+    private Epg epg;
+    private String tab = "direct"; // direct | films | series | replay | favoris | recents
+    private Button replayTabButton;
+    private Button moreButton;
+    private int displayLimit = PAGE_SIZE;
+    private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService logoIo =
+            Executors.newFixedThreadPool(2);
+    private final Set<String> logoFailures = java.util.Collections
+            .synchronizedSet(new HashSet<>());
+    private String category = "";
+    private String query = "";
+    private String sortFilms = CatalogFilter.SORT_RECENT;
+    private String sortSeries = CatalogFilter.SORT_RECENT;
+    private int yearFilms = CatalogFilter.YEAR_ALL;
+    private int yearSeries = CatalogFilter.YEAR_ALL;
+    private boolean updatingCatalogControls = false;
+    private final List<Integer> yearOptionValues = new ArrayList<>();
+
+    private TextView titleView;
+    private TextView sourceView;
+    private TextView statusView;
+    private ProgressBar progress;
+    private ListView listView;
+    private Spinner categorySpinner;
+    private EditText searchField;
+    private Button clearSearchButton;
+    private LinearLayout catalogFiltersLayout;
+    private Spinner sortSpinner;
+    private Spinner yearSpinner;
+    private TextView resultCountView;
+    private LinearLayout emptyLayout;
+    private LinearLayout mainLayout;
+    private final List<Button> tabButtons = new ArrayList<>();
+    private ChannelAdapter adapter;
+    private List<Channel> displayed = new ArrayList<>();
+
+    // Refonte affichage (1.6.5 personnel / 1.7.2 store) : aperçu
+    // vidéo Direct (liste à gauche, aperçu à droite ; aperçu en
+    // haut sur écran étroit) et rangées d'affiches Films/Séries.
+    private static final long PREVIEW_DELAY_MS = 900;
+    private LinearLayout directLayout;
+    private LinearLayout previewPanel;
+    private PlayerView previewView;
+    private TextView previewTitle;
+    private TextView previewMeta;
+    private TextView previewStatus;
+    private ImageView previewLogo;
+    private ExoPlayer previewPlayer;
+    private Player.Listener previewListener;
+    private final Handler previewHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingPreview;
+    private Channel previewChannel;
+    private String previewStartedKey = "";
+    private String previewFailedKey = "";
+    private boolean previewTriedAlt;
+    private int directSelectedPos = -1;
+    private Boolean lastWideLayout;
+    private LinearLayout catalogLayout;
+    private ScrollView catalogScroll;
+    private LinearLayout catalogRowsLayout;
+    private ImageView heroPoster;
+    private TextView heroTitle;
+    private TextView heroMeta;
+    private String catalogFocusedKey = "";
+    private boolean focusCatalogOnNextBuild;
+    private boolean activityResumed;
+
+    private String pendingM3uContent = "";
+    private TextView pendingM3uLabel;
+
+    // Écran séries 1.4.0 : dernière saison/position ouverte, pour
+    // revenir à la même saison après lecture si le dialogue se rouvre.
+    // Vérificateur de mise à jour GitHub (1.6.1).
+    private boolean updateChecking = false;
+    private volatile boolean updateDownloadCancelled = false;
+    /** APK téléchargé en attente d'autorisation d'installation. */
+    private File pendingUpdateApk;
+
+    private String lastSeriesKey = "";
+    private int lastSeasonNumber = SeriesSeasons.UNKNOWN;
+    private int lastEpisodeScrollPos = 0;
+    private int lastEpisodeScrollTop = 0;
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        store = new Store(this);
+        sortFilms = store.catalogSort("films");
+        sortSeries = store.catalogSort("series");
+        yearFilms = store.catalogYear("films");
+        yearSeries = store.catalogYear("series");
+        buildUi();
+        reloadSourcesAndLoad();
+        // Vérification de mise à jour discrète (1.6.1) : au plus une
+        // fois par jour, échec silencieux, jamais de harcèlement.
+        checkForUpdate(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        refreshList();
+        // Retour des réglages « installer des apps inconnues » :
+        // si l'autorisation vient d'être accordée, lancer l'installeur.
+        if (pendingUpdateApk != null && canInstallPackages()) {
+            File apk = pendingUpdateApk;
+            pendingUpdateApk = null;
+            launchUpdateInstaller(apk);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        // Une seule connexion flux à la fois : l'aperçu s'arrête dès
+        // que l'écran n'est plus au premier plan (plein écran,
+        // dialogue système, autre app). Il repart au retour via
+        // refreshList() dans onResume(), après le délai anti-rebond.
+        stopPreview();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopPreview();
+        if (previewPlayer != null) {
+            previewPlayer.release();
+            previewPlayer = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Rotation sans recréation (configChanges du manifeste) :
+        // basculer liste/aperçu côte à côte ou empilés.
+        lastWideLayout = null;
+        refreshList();
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private Button makeButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(TEXT);
+        b.setBackgroundColor(PANEL);
+        b.setAllCaps(false);
+        b.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private EditText makeField(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUTED);
+        e.setTextColor(TEXT);
+        e.setBackgroundColor(PANEL);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setSingleLine(true);
+        if (password) {
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        } else {
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    private TextView makeLabel(String text, float size, int color) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setPadding(0, dp(6), 0, dp(2));
+        return t;
+    }
+
+    /** Sous-titre d'en-tête : source active, une ligne, ellipsis. */
+    private void setHeaderSource(String label) {
+        if (sourceView != null) sourceView.setText(label == null ? "" : label);
+    }
+
+    private void buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+
+        mainLayout = new LinearLayout(this);
+        mainLayout.setOrientation(LinearLayout.VERTICAL);
+        mainLayout.setPadding(dp(12), dp(10), dp(12), dp(8));
+
+        // En-tête empilé (1.6.3) : titre une ligne, source active en
+        // sous-titre une ligne avec ellipsis, boutons sur leur propre
+        // rangée. Avant, titre et boutons partageaient une rangée et
+        // le titre se repliait mot à mot en colonne sur téléphone.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        titleView = makeLabel("Donbonbon TV", 22, TEXT);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        header.addView(titleView);
+        sourceView = makeLabel("", 14, MUTED);
+        sourceView.setSingleLine(true);
+        sourceView.setEllipsize(TextUtils.TruncateAt.END);
+        sourceView.setPadding(0, 0, 0, dp(2));
+        sourceView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        header.addView(sourceView);
+        LinearLayout headerButtons = new LinearLayout(this);
+        headerButtons.setOrientation(LinearLayout.HORIZONTAL);
+        Button refreshBtn = makeButton("↻ Actualiser");
+        refreshBtn.setOnClickListener(v -> loadActiveSource());
+        headerButtons.addView(refreshBtn);
+        Button sourcesBtn = makeButton("Sources");
+        sourcesBtn.setOnClickListener(v -> showSourcesDialog());
+        headerButtons.addView(sourcesBtn);
+        Button privacyBtn = makeButton("Confidentialité");
+        privacyBtn.setOnClickListener(v -> showPrivacyDialog());
+        headerButtons.addView(privacyBtn);
+        for (int i = 0; i < headerButtons.getChildCount(); i++) {
+            Button b = (Button) headerButtons.getChildAt(i);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setTextSize(14);
+            b.setPadding(dp(6), dp(8), dp(6), dp(8));
+            b.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        header.addView(headerButtons);
+        mainLayout.addView(header);
+
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchField = makeField("Rechercher une chaîne…", false);
+        searchField.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchField.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        searchField.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                final String q = s.toString().trim();
+                if (clearSearchButton != null) {
+                    clearSearchButton.setVisibility(
+                            q.isEmpty() ? View.GONE : View.VISIBLE);
+                }
+                // Recherche locale débouncée ; sur Films/Séries elle
+                // déclenche au besoin le catalogue complet (borné, en
+                // flux), puis réutilise le cache mémoire.
+                searchHandler.removeCallbacksAndMessages(null);
+                searchHandler.postDelayed(() -> {
+                    query = q;
+                    displayLimit = PAGE_SIZE;
+                    // Films/Séries : catalogue complet Xtream, ou
+                    // recherche Internet Archive si source gratuite
+                    // (y compris recherche effacée = retour au
+                    // catalogue classique paginé).
+                    if (isCatalogTab()) ensureCatalogLoaded();
+                    refreshList();
+                }, 250);
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        searchRow.addView(searchField);
+        clearSearchButton = makeButton("Effacer");
+        clearSearchButton.setVisibility(View.GONE);
+        clearSearchButton.setOnClickListener(v -> {
+            searchField.setText("");
+            query = "";
+            displayLimit = PAGE_SIZE;
+            if (isCatalogTab()) ensureCatalogLoaded();
+            refreshList();
+        });
+        searchRow.addView(clearSearchButton);
+        mainLayout.addView(searchRow);
+
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] tabDefs = {{"direct", "Direct"}, {"films", "Films"},
+                {"series", "Séries"}, {"replay", "Replay"},
+                {"favoris", "Favoris"}, {"recents", "Récents"}};
+        for (String[] def : tabDefs) {
+            Button b = makeButton(def[1]);
+            b.setTag(def[0]);
+            b.setOnClickListener(v -> {
+                stopPreview();
+                tab = def[0];
+                category = "";
+                catalogFocusedKey = "";
+                focusCatalogOnNextBuild = isCatalogTab();
+                displayLimit = PAGE_SIZE;
+                updateTabStyles();
+                refreshCategories();
+                updateCatalogControls();
+                refreshList();
+                // Films/séries : catalogue complet borné à la demande,
+                // pour tri/année/recherche sur tout le catalogue.
+                ensureCatalogLoaded();
+            });
+            if ("replay".equals(def[0])) {
+                replayTabButton = b;
+                b.setVisibility(View.GONE); // seulement si la source le propose
+            }
+            tabButtons.add(b);
+            tabs.addView(b);
+        }
+        mainLayout.addView(tabs);
+        updateTabStyles();
+
+        categorySpinner = new Spinner(this);
+        categorySpinner.setBackgroundColor(PANEL);
+        categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                String sel = String.valueOf(parent.getItemAtPosition(pos));
+                category = "Toutes les catégories".equals(sel) ? "" : sel;
+                displayLimit = PAGE_SIZE;
+                ensureCatalogLoaded();
+                refreshList();
+            }
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        mainLayout.addView(categorySpinner);
+
+        catalogFiltersLayout = new LinearLayout(this);
+        catalogFiltersLayout.setOrientation(LinearLayout.HORIZONTAL);
+        catalogFiltersLayout.setGravity(Gravity.CENTER_VERTICAL);
+        sortSpinner = new Spinner(this);
+        sortSpinner.setBackgroundColor(PANEL);
+        sortSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        sortSpinner.setContentDescription("Tri des films et séries");
+        sortSpinner.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sortSpinner.setAdapter(makeSpinnerAdapter(java.util.Arrays.asList(
+                "Tri : Derniers ajouts",
+                "Tri : Année récente",
+                "Tri : Année ancienne",
+                "Tri : A → Z",
+                "Tri : Note")));
+        sortSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view,
+                                       int pos, long id) {
+                if (updatingCatalogControls || !isCatalogTab()) return;
+                setCurrentSort(sortValueAt(pos));
+                displayLimit = PAGE_SIZE;
+                ensureCatalogLoaded();
+                refreshList();
+            }
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        catalogFiltersLayout.addView(sortSpinner);
+        yearSpinner = new Spinner(this);
+        yearSpinner.setBackgroundColor(PANEL);
+        yearSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        yearSpinner.setContentDescription("Filtre par année");
+        yearSpinner.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        yearSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view,
+                                       int pos, long id) {
+                if (updatingCatalogControls || !isCatalogTab()
+                        || pos < 0 || pos >= yearOptionValues.size()) return;
+                setCurrentYear(yearOptionValues.get(pos));
+                displayLimit = PAGE_SIZE;
+                ensureCatalogLoaded();
+                refreshList();
+            }
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        catalogFiltersLayout.addView(yearSpinner);
+        catalogFiltersLayout.setVisibility(View.GONE);
+        mainLayout.addView(catalogFiltersLayout);
+
+        progress = new ProgressBar(this);
+        progress.setVisibility(View.GONE);
+        mainLayout.addView(progress);
+
+        statusView = makeLabel("", 13, MUTED);
+        mainLayout.addView(statusView);
+        resultCountView = makeLabel("", 13, MUTED);
+        mainLayout.addView(resultCountView);
+
+        adapter = new ChannelAdapter();
+        listView = new ListView(this);
+        listView.setAdapter(adapter);
+        listView.setDivider(new ColorDrawable(0xFF242E3A));
+        listView.setDividerHeight(1);
+        // Focus D-pad bien visible sur la ligne sélectionnée.
+        GradientDrawable selector = new GradientDrawable();
+        selector.setColor(0x33FF8A3D);
+        selector.setStroke(dp(2), ACCENT);
+        listView.setSelector(selector);
+        listView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Validation D-pad/télécommande (OK) = plein écran.
+        listView.setOnItemClickListener((parent, view, pos, id) -> playAt(pos));
+        // Sélection stable (D-pad) = aperçu débouncé, sans zapping
+        // sauvage : un seul flux, démarré après PREVIEW_DELAY_MS.
+        listView.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> parent, View view,
+                                       int pos, long id) {
+                directSelectedPos = pos;
+                if ("direct".equals(tab) && pos >= 0
+                        && pos < displayed.size()) {
+                    schedulePreview(displayed.get(pos), PREVIEW_DELAY_MS);
+                }
+            }
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        listView.setOnItemLongClickListener((parent, view, pos, id) -> {
+            if (pos < displayed.size()
+                    && displayed.get(pos).isFavoriteable()) {
+                store.toggleFavorite(displayed.get(pos));
+                refreshList();
+                Toast.makeText(this, "Favoris mis à jour", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        });
+
+        // Aperçu Direct : vidéo + titre + programme en cours.
+        // Clic/OK sur l'aperçu = plein écran sur la même chaîne.
+        previewPanel = new LinearLayout(this);
+        previewPanel.setOrientation(LinearLayout.VERTICAL);
+        previewPanel.setBackgroundColor(PANEL);
+        previewPanel.setPadding(dp(10), dp(10), dp(10), dp(10));
+        previewPanel.setFocusable(true);
+        previewPanel.setContentDescription(
+                "Aperçu de la chaîne sélectionnée, valider pour le plein écran");
+        previewPanel.setOnFocusChangeListener((v, hasFocus) -> {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(PANEL);
+            bg.setStroke(hasFocus ? dp(3) : 0, ACCENT);
+            bg.setCornerRadius(dp(8));
+            previewPanel.setBackground(bg);
+        });
+        previewPanel.setOnClickListener(v -> {
+            if (previewChannel != null) {
+                int pos = displayed.indexOf(previewChannel);
+                if (pos >= 0) playAt(pos);
+            }
+        });
+        previewView = new PlayerView(this);
+        previewView.setUseController(false);
+        previewView.setFocusable(false);
+        previewView.setClickable(false);
+        previewView.setBackgroundColor(0xFF000000);
+        previewView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
+        previewPanel.addView(previewView);
+        LinearLayout previewInfo = new LinearLayout(this);
+        previewInfo.setOrientation(LinearLayout.HORIZONTAL);
+        previewInfo.setGravity(Gravity.CENTER_VERTICAL);
+        previewInfo.setPadding(0, dp(8), 0, 0);
+        previewLogo = new ImageView(this);
+        previewLogo.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(40)));
+        previewLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        previewLogo.setFocusable(false);
+        previewLogo.setClickable(false);
+        previewInfo.addView(previewLogo);
+        LinearLayout previewTexts = new LinearLayout(this);
+        previewTexts.setOrientation(LinearLayout.VERTICAL);
+        previewTexts.setPadding(dp(10), 0, 0, 0);
+        previewTexts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        previewTitle = makeLabel("Sélectionne une chaîne", 18, TEXT);
+        previewTitle.setMaxLines(1);
+        previewTitle.setEllipsize(TextUtils.TruncateAt.END);
+        previewTexts.addView(previewTitle);
+        previewMeta = makeLabel("", 13, MUTED);
+        previewMeta.setMaxLines(2);
+        previewMeta.setEllipsize(TextUtils.TruncateAt.END);
+        previewTexts.addView(previewMeta);
+        previewStatus = makeLabel("", 12, ACCENT);
+        previewStatus.setMaxLines(2);
+        previewStatus.setEllipsize(TextUtils.TruncateAt.END);
+        previewTexts.addView(previewStatus);
+        previewInfo.addView(previewTexts);
+        previewPanel.addView(previewInfo);
+
+        directLayout = new LinearLayout(this);
+        directLayout.setOrientation(LinearLayout.HORIZONTAL);
+        directLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        directLayout.addView(listView);
+        directLayout.addView(previewPanel);
+        mainLayout.addView(directLayout);
+
+        // Films/Séries façon Netflix : grande affiche + détail de
+        // l'élément au focus en haut, rangées horizontales dessous.
+        catalogLayout = new LinearLayout(this);
+        catalogLayout.setOrientation(LinearLayout.VERTICAL);
+        catalogLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        catalogLayout.setVisibility(View.GONE);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setPadding(dp(6), dp(6), dp(6), dp(6));
+        heroPoster = new ImageView(this);
+        heroPoster.setLayoutParams(new LinearLayout.LayoutParams(dp(92), dp(138)));
+        heroPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        heroPoster.setBackgroundColor(PANEL);
+        heroPoster.setFocusable(false);
+        heroPoster.setClickable(false);
+        hero.addView(heroPoster);
+        LinearLayout heroTexts = new LinearLayout(this);
+        heroTexts.setOrientation(LinearLayout.VERTICAL);
+        heroTexts.setPadding(dp(12), 0, 0, 0);
+        heroTexts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        heroTitle = makeLabel("", 20, TEXT);
+        heroTitle.setMaxLines(2);
+        heroTitle.setEllipsize(TextUtils.TruncateAt.END);
+        heroTexts.addView(heroTitle);
+        heroMeta = makeLabel("", 13, MUTED);
+        heroMeta.setMaxLines(5);
+        heroMeta.setEllipsize(TextUtils.TruncateAt.END);
+        heroTexts.addView(heroMeta);
+        hero.addView(heroTexts);
+        catalogLayout.addView(hero);
+        catalogScroll = new ScrollView(this);
+        catalogScroll.setFocusable(false);
+        catalogScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        catalogRowsLayout = new LinearLayout(this);
+        catalogRowsLayout.setOrientation(LinearLayout.VERTICAL);
+        catalogRowsLayout.setPadding(0, dp(4), 0, dp(12));
+        catalogScroll.addView(catalogRowsLayout);
+        catalogLayout.addView(catalogScroll);
+        mainLayout.addView(catalogLayout);
+        moreButton = makeButton("Afficher plus");
+        moreButton.setVisibility(View.GONE);
+        moreButton.setOnClickListener(v -> {
+            if (displayed.size() < lastFilteredTotal) {
+                displayLimit += PAGE_SIZE;
+                refreshList();
+            } else {
+                // Tout le chargé est affiché : page Internet Archive
+                // suivante (source gratuite, Films/Séries).
+                maybeLoadArchive(true);
+            }
+        });
+        mainLayout.addView(moreButton);
+        root.addView(mainLayout);
+
+        // Écran d'accueil sans source
+        emptyLayout = new LinearLayout(this);
+        emptyLayout.setOrientation(LinearLayout.VERTICAL);
+        emptyLayout.setGravity(Gravity.CENTER);
+        emptyLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
+        TextView welcome = makeLabel("Donbonbon TV", 28, TEXT);
+        welcome.setGravity(Gravity.CENTER);
+        emptyLayout.addView(welcome);
+        TextView sub = makeLabel("Commence en un toucher avec la source "
+                + "gratuite, ou ajoute ta propre source légale :\n"
+                + "playlist M3U ou accès Xtream Codes.\n"
+                + "Sans publicité et sans tracking.", 15, MUTED);
+        sub.setGravity(Gravity.CENTER);
+        emptyLayout.addView(sub);
+        Button freeBtn = makeButton(FreeSource.BUTTON_LABEL);
+        freeBtn.setTextColor(0xFF101418);
+        freeBtn.setBackgroundColor(ACCENT);
+        freeBtn.setOnClickListener(v -> activateFreeSource());
+        emptyLayout.addView(freeBtn);
+        TextView freeNote = makeLabel(FreeSource.HONESTY_TEXT, 13, MUTED);
+        freeNote.setGravity(Gravity.CENTER);
+        emptyLayout.addView(freeNote);
+        Button addBtn = makeButton("Ajouter une source");
+        addBtn.setOnClickListener(v -> showAddSourceDialog());
+        emptyLayout.addView(addBtn);
+        Button importBtn = makeButton("Importer depuis USB/fichier");
+        importBtn.setOnClickListener(v -> showImportSourcePicker());
+        emptyLayout.addView(importBtn);
+        Button privacyBtn2 = makeButton("Confidentialité : qui voit mes données ?");
+        privacyBtn2.setOnClickListener(v -> showPrivacyDialog());
+        emptyLayout.addView(privacyBtn2);
+        emptyLayout.setVisibility(View.GONE);
+        root.addView(emptyLayout);
+
+        setContentView(root);
+    }
+
+    private void updateTabStyles() {
+        for (Button b : tabButtons) {
+            boolean selected = tab.equals(b.getTag());
+            b.setBackgroundColor(selected ? ACCENT : PANEL);
+            b.setTextColor(selected ? 0xFF101418 : TEXT);
+        }
+    }
+
+    private boolean isCatalogTab() {
+        return "films".equals(tab) || "series".equals(tab);
+    }
+
+    private String currentSort() {
+        return "series".equals(tab) ? sortSeries : sortFilms;
+    }
+
+    private void setCurrentSort(String sort) {
+        if ("series".equals(tab)) sortSeries = sort;
+        else sortFilms = sort;
+        store.setCatalogSort(tab, sort);
+    }
+
+    private int currentYear() {
+        return "series".equals(tab) ? yearSeries : yearFilms;
+    }
+
+    private void setCurrentYear(int year) {
+        if ("series".equals(tab)) yearSeries = year;
+        else yearFilms = year;
+        store.setCatalogYear(tab, year);
+    }
+
+    private String sortValueAt(int pos) {
+        switch (pos) {
+            case 1: return CatalogFilter.SORT_YEAR_DESC;
+            case 2: return CatalogFilter.SORT_YEAR_ASC;
+            case 3: return CatalogFilter.SORT_ALPHA;
+            case 4: return CatalogFilter.SORT_RATING;
+            default: return CatalogFilter.SORT_RECENT;
+        }
+    }
+
+    private int sortPosition(String sort) {
+        if (CatalogFilter.SORT_YEAR_DESC.equals(sort)) return 1;
+        if (CatalogFilter.SORT_YEAR_ASC.equals(sort)) return 2;
+        if (CatalogFilter.SORT_ALPHA.equals(sort)) return 3;
+        if (CatalogFilter.SORT_RATING.equals(sort)) return 4;
+        return 0;
+    }
+
+    private ArrayAdapter<String> makeSpinnerAdapter(List<String> items) {
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, items) {
+            @Override
+            public View getView(int pos, View convertView, ViewGroup parent) {
+                TextView t = (TextView) super.getView(pos, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return t;
+            }
+
+            @Override
+            public View getDropDownView(int pos, View convertView,
+                                        ViewGroup parent) {
+                TextView t = (TextView) super.getDropDownView(
+                        pos, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setBackgroundColor(PANEL);
+                t.setPadding(dp(12), dp(12), dp(12), dp(12));
+                return t;
+            }
+        };
+        adapter.setDropDownViewResource(
+                android.R.layout.simple_spinner_dropdown_item);
+        return adapter;
+    }
+
+    /** Contrôles Films/Séries : tri, année, libellé de recherche. */
+    private void updateCatalogControls() {
+        if (catalogFiltersLayout == null) return;
+        boolean catalog = isCatalogTab();
+        catalogFiltersLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
+        if (searchField != null) {
+            searchField.setHint("films".equals(tab)
+                    ? "Rechercher un film…"
+                    : "series".equals(tab) ? "Rechercher une série…"
+                    : "Rechercher une chaîne…");
+        }
+        if (!catalog) return;
+        updatingCatalogControls = true;
+        try {
+            sortSpinner.setSelection(sortPosition(currentSort()));
+            refreshYearOptions();
+        } finally {
+            updatingCatalogControls = false;
+        }
+    }
+
+    private void refreshYearOptions() {
+        if (yearSpinner == null || !isCatalogTab()) return;
+        List<Channel> catalog = "films".equals(tab) ? vod : series;
+        List<String> labels = new ArrayList<>();
+        yearOptionValues.clear();
+        labels.add("Année : Toutes");
+        yearOptionValues.add(CatalogFilter.YEAR_ALL);
+        for (int year : CatalogFilter.years(catalog)) {
+            labels.add("Année : " + year);
+            yearOptionValues.add(year);
+        }
+        if (CatalogFilter.hasUnknownYear(catalog)) {
+            labels.add("Année : Sans année");
+            yearOptionValues.add(CatalogFilter.YEAR_NONE);
+        }
+        boolean wasUpdating = updatingCatalogControls;
+        updatingCatalogControls = true;
+        try {
+            yearSpinner.setAdapter(makeSpinnerAdapter(labels));
+            int selected = yearOptionValues.indexOf(currentYear());
+            boolean complete = "films".equals(tab)
+                    ? vodCatalogComplete : seriesCatalogComplete;
+            if (selected < 0 && complete) {
+                // Année mémorisée absente de ce catalogue : revenir à
+                // toutes les années plutôt qu'à une liste vide surprise.
+                setCurrentYear(CatalogFilter.YEAR_ALL);
+                selected = 0;
+            }
+            yearSpinner.setSelection(Math.max(0, selected));
+        } finally {
+            updatingCatalogControls = wasUpdating;
+        }
+    }
+
+    /** Charge une fois le catalogue complet borné de l'onglet courant. */
+    private void ensureCatalogLoaded() {
+        if (active != null && FreeSource.isFreeType(active.type)
+                && isCatalogTab()) {
+            // Source gratuite : catalogue Internet Archive paginé,
+            // rechargé seulement si recherche/tri/année changent.
+            maybeLoadArchive(false);
+            return;
+        }
+        if ("films".equals(tab)) maybeLoadVod("");
+        else if ("series".equals(tab)) maybeLoadSeries("");
+    }
+
+    private boolean isFreeActive() {
+        return active != null && FreeSource.isFreeType(active.type);
+    }
+
+    /** Signature recherche+tri+année du catalogue Internet Archive. */
+    private String archiveSignature(boolean seriesTab) {
+        int year = seriesTab ? yearSeries : yearFilms;
+        String sort = seriesTab ? sortSeries : sortFilms;
+        return CatalogFilter.normalize(query) + "|" + sort + "|"
+                + (year > 0 ? year : 0);
+    }
+
+    private int archiveLoadedCount(boolean seriesTab) {
+        if (seriesTab) return iaSeriesItems.size();
+        int count = 0;
+        for (Channel c : vod) {
+            if (!c.archiveId.isEmpty()) count++;
+        }
+        return count;
+    }
+
+    /** Nombre de séries Internet Archive regroupées affichées. */
+    private int iaGroupedSeriesCount() {
+        int count = 0;
+        for (Channel c : series) if (c.groupedArchive) count++;
+        return count;
+    }
+
+    /**
+     * Regroupe par série les items Internet Archive chargés (1.6.0) :
+     * une entrée par série dans l'onglet Séries, épisodes/items
+     * fusionnés, « Charger plus » ré-applique le regroupement à
+     * l'ensemble chargé sans doublon d'entrée. Les séries M3U
+     * gratuites restent à côté, toujours séparées du personnel.
+     */
+    private void rebuildIaSeriesGroups() {
+        for (String key : iaGroupKeys) m3uEpisodes.remove(key);
+        iaGroupKeys.clear();
+        List<Channel> rebuilt = new ArrayList<>(m3uSeriesContainers);
+        for (SeriesGrouping.Group group
+                : SeriesGrouping.group(iaSeriesItems, true)) {
+            rebuilt.add(group.container);
+            m3uEpisodes.put(group.container.key(), group.episodes);
+            iaGroupKeys.add(group.container.key());
+        }
+        series = rebuilt;
+    }
+
+    private boolean archiveHasMore(boolean seriesTab) {
+        int total = seriesTab ? iaSeriesTotal : iaFilmsTotal;
+        return total > archiveLoadedCount(seriesTab);
+    }
+
+    /**
+     * Catalogue Internet Archive (source gratuite uniquement) :
+     * première page ou page suivante, recherche par titre, tri et
+     * année via l'API publique archive.org. Échec non fatal : le
+     * reste de la source gratuite (playlists, domaine public) reste
+     * affiché, message français. Jamais chargé pour une source
+     * personnelle : séparation stricte gratuit / personnel.
+     */
+    private void maybeLoadArchive(boolean nextPage) {
+        if (!isFreeActive() || !isCatalogTab()) return;
+        final boolean seriesTab = "series".equals(tab);
+        final String signature = archiveSignature(seriesTab);
+        if (seriesTab ? iaSeriesLoading : iaFilmsLoading) return;
+        if (!nextPage && signature.equals(
+                seriesTab ? iaSeriesSignature : iaFilmsSignature)) {
+            return;
+        }
+        if (nextPage && !archiveHasMore(seriesTab)) return;
+        final Source source = active;
+        final int generation = iaGeneration;
+        final int page = nextPage
+                ? (seriesTab ? iaSeriesPage : iaFilmsPage) + 1 : 1;
+        final String searchQuery = query;
+        final String sort = seriesTab ? sortSeries : sortFilms;
+        final int year = seriesTab ? yearSeries : yearFilms;
+        if (seriesTab) iaSeriesLoading = true;
+        else iaFilmsLoading = true;
+        setLoading(true, "Chargement " + InternetArchive.LABEL + "…");
+        io.execute(() -> {
+            try {
+                String json = Net.getText(InternetArchive.searchUrl(
+                        seriesTab, searchQuery, sort,
+                        year > 0 ? year : 0, page), 4_000_000);
+                InternetArchive.SearchResult result =
+                        InternetArchive.parseSearch(
+                                json, seriesTab, source.id, page);
+                runOnUiThread(() -> {
+                    if (seriesTab) iaSeriesLoading = false;
+                    else iaFilmsLoading = false;
+                    if (!isFreeActive() || generation != iaGeneration
+                            || !source.id.equals(active.id)) return;
+                    int indexBase = 1_000_000 + (page - 1)
+                            * InternetArchive.PAGE_SIZE;
+                    int added = 0;
+                    if (seriesTab) {
+                        // Items bruts conservés, regroupés par série
+                        // à l'affichage (1.6.0) ; page suivante =
+                        // fusion dans les séries existantes.
+                        if (page == 1) iaSeriesItems.clear();
+                        Set<String> present = new HashSet<>();
+                        for (Channel c : iaSeriesItems) {
+                            present.add(c.archiveId);
+                        }
+                        for (Channel c : result.channels) {
+                            if (!present.add(c.archiveId)) continue;
+                            c.catalogIndex = indexBase + added++;
+                            iaSeriesItems.add(c);
+                        }
+                        rebuildIaSeriesGroups();
+                    } else {
+                        if (page == 1) {
+                            vod.removeIf(c -> !c.archiveId.isEmpty());
+                        }
+                        Set<String> present = new HashSet<>();
+                        for (Channel c : vod) {
+                            if (!c.archiveId.isEmpty()) {
+                                present.add(c.archiveId);
+                            }
+                        }
+                        for (Channel c : result.channels) {
+                            if (!present.add(c.archiveId)) continue;
+                            c.catalogIndex = indexBase + added++;
+                            vod.add(c);
+                        }
+                    }
+                    if (seriesTab) {
+                        iaSeriesPage = page;
+                        iaSeriesTotal = result.total;
+                        iaSeriesSignature = signature;
+                    } else {
+                        iaFilmsPage = page;
+                        iaFilmsTotal = result.total;
+                        iaFilmsSignature = signature;
+                    }
+                    rebuildChannelIndex();
+                    setLoading(false, InternetArchive.LABEL + " : "
+                            + archiveLoadedCount(seriesTab) + " / "
+                            + result.total + " chargé(s)"
+                            + (seriesTab
+                                    ? ", regroupés en "
+                                            + iaGroupedSeriesCount()
+                                            + " série(s)"
+                                    : "")
+                            + (result.hasMore()
+                                    ? " — « Charger plus » pour la suite"
+                                    : ""));
+                    refreshCategories();
+                    updateCatalogControls();
+                    refreshList();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (seriesTab) iaSeriesLoading = false;
+                    else iaFilmsLoading = false;
+                    if (!isFreeActive() || generation != iaGeneration
+                            || !source.id.equals(active.id)) return;
+                    // Signature mémorisée : pas de réessai en boucle,
+                    // un changement de recherche/tri/année réessaiera.
+                    if (seriesTab) iaSeriesSignature = signature;
+                    else iaFilmsSignature = signature;
+                    setLoading(false, "Internet Archive indisponible "
+                            + "pour le moment — le reste de la source "
+                            + "gratuite reste affiché.");
+                    refreshList();
+                });
+            }
+        });
+    }
+
+    private void setLoading(boolean loading, String status) {
+        runOnUiThread(() -> {
+            progress.setVisibility(loading ? View.VISIBLE : View.GONE);
+            if (status != null) statusView.setText(status);
+        });
+    }
+
+    // ------------------------------------------------------------- Sources
+
+    private void reloadSourcesAndLoad() {
+        sources = store.sources();
+        active = null;
+        String activeId = store.activeSourceId();
+        for (Source s : sources) if (s.id.equals(activeId)) active = s;
+        if (active == null && !sources.isEmpty()) active = sources.get(0);
+        if (active == null) {
+            emptyLayout.setVisibility(View.VISIBLE);
+            mainLayout.setVisibility(View.GONE);
+            return;
+        }
+        emptyLayout.setVisibility(View.GONE);
+        mainLayout.setVisibility(View.VISIBLE);
+        setHeaderSource(active.displayLabel());
+        loadActiveSource();
+    }
+
+    /**
+     * Séparation stricte des sources (demande de David) : basculer de
+     * source remplace entièrement le catalogue affiché. On vide
+     * immédiatement chaînes/films/séries/épisodes/EPG/index et la
+     * recherche, avant même le chargement, pour qu'aucune entrée de
+     * l'ancienne source (personnelle ou gratuite) ne reste visible ni
+     * cliquable dans la nouvelle. Favoris/récents sont résolus
+     * uniquement contre le catalogue de la source active
+     * (channelByKey reconstruit à chaque chargement) : ils
+     * n'injectent jamais le catalogue de l'autre source.
+     */
+    private void clearCatalogForSourceSwitch() {
+        live = new ArrayList<>();
+        vod = new ArrayList<>();
+        series = new ArrayList<>();
+        m3uSeriesContainers = new ArrayList<>();
+        iaSeriesItems.clear();
+        iaGroupKeys.clear();
+        m3uEpisodes.clear();
+        liveCategories = new HashMap<>();
+        vodCategories = new HashMap<>();
+        seriesCategories = new HashMap<>();
+        channelByKey.clear();
+        epg = null;
+        category = "";
+        query = "";
+        if (searchField != null) searchField.setText("");
+        displayLimit = PAGE_SIZE;
+        vodCatalogComplete = false;
+        seriesCatalogComplete = false;
+        vodCatalogLoading = false;
+        seriesCatalogLoading = false;
+        // Internet Archive ne survit jamais à une bascule de source.
+        iaGeneration++;
+        iaFilmsPage = 0;
+        iaFilmsTotal = -1;
+        iaFilmsSignature = "";
+        iaFilmsLoading = false;
+        iaSeriesPage = 0;
+        iaSeriesTotal = -1;
+        iaSeriesSignature = "";
+        iaSeriesLoading = false;
+        iaFilesCache.clear();
+        loadedVodCategory = null;
+        loadedSeriesCategory = null;
+        updateReplayTabVisibility();
+        refreshCategories();
+        updateCatalogControls();
+        refreshList();
+    }
+
+    private String loadingSourceId = null;
+
+    private void loadActiveSource() {
+        stopPreview();
+        if (active == null) return;
+        if (active.id.equals(loadingSourceId)) return; // déjà en cours
+        loadingSourceId = active.id;
+        final Source source = active;
+        final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
+                || !series.isEmpty();
+        setLoading(true, hadCatalog ? "Actualisation de la source…"
+                : "Chargement de la source…");
+        io.execute(() -> {
+            try {
+                List<Channel> newLive = new ArrayList<>();
+                List<Channel> newVod = new ArrayList<>();
+                List<Channel> newSeries = new ArrayList<>();
+                Map<String, List<Channel>> newEpisodes = new HashMap<>();
+                Map<String, String> newLiveCats = new HashMap<>();
+                Map<String, String> newVodCats = new HashMap<>();
+                Map<String, String> newSeriesCats = new HashMap<>();
+                String warning = "";
+                String discoveredEpgUrl = "";
+                if (FreeSource.isFreeType(source.type)) {
+                    // Source gratuite fusionnée, relue à chaque chargement
+                    // (auto-mise à jour amont), échec partiel non fatal.
+                    FreeSource.MergeResult merged = loadFreeSourceParts();
+                    discoveredEpgUrl = merged.epgUrl;
+                    M3uParser.Result r = new M3uParser.Result();
+                    r.channels.addAll(merged.channels);
+                    r.truncated = merged.truncated;
+                    warning = splitM3u(r, source, newLive, newVod,
+                            newSeries, newEpisodes);
+                    String partial = FreeSource.partialFailureWarning(merged);
+                    if (!partial.isEmpty()) {
+                        warning = warning.isEmpty() ? partial
+                                : warning + " " + partial;
+                    }
+                } else if ("xtream".equals(source.type)) {
+                    XtreamClient.Result r = XtreamClient.load(source);
+                    newLive = r.live;
+                    newLiveCats = r.liveCategories;
+                    newVodCats = r.vodCategories;
+                    newSeriesCats = r.seriesCategories;
+                    warning = r.warning == null ? "" : r.warning;
+                } else if (source.m3uContent != null
+                        && !source.m3uContent.trim().isEmpty()) {
+                    // Contenu collé/fichier déjà sur l'appareil (borné à la
+                    // saisie) : parsing ligne par ligne, plafonné.
+                    M3uParser.Result r = M3uParser.parse(
+                            new java.io.StringReader(source.m3uContent));
+                    discoveredEpgUrl = r.epgUrl;
+                    warning = splitM3u(r, source, newLive, newVod,
+                            newSeries, newEpisodes);
+                } else {
+                    // Playlist distante : flux parsé au fil de l'eau,
+                    // jamais chargé entièrement en mémoire (correctif 1.0.1).
+                    // Sans identifiants : URL telle quelle. Avec :
+                    // get.php complété ou en-tête Basic (SourceCredentials).
+                    String fetchUrl = SourceCredentials.m3uFetchUrl(
+                            source.m3uUrl, source.useCredentials,
+                            source.username, source.password);
+                    String fetchAuth = SourceCredentials.basicAuthHeaderFor(
+                            source.m3uUrl, source.useCredentials,
+                            source.username, source.password);
+                    try (Net.Response response = Net.open(fetchUrl, fetchAuth)) {
+                        M3uParser.Result r = M3uParser.parse(
+                                Net.bounded(response.stream, 512L * 1024 * 1024));
+                        discoveredEpgUrl = r.epgUrl;
+                        warning = splitM3u(r, source, newLive, newVod,
+                                newSeries, newEpisodes);
+                    }
+                }
+                final List<Channel> loadedLive = newLive;
+                final List<Channel> loadedVod = newVod;
+                final List<Channel> loadedSeries = newSeries;
+                final Map<String, List<Channel>> loadedEpisodes = newEpisodes;
+                final Map<String, String> loadedLiveCats = newLiveCats;
+                final Map<String, String> loadedVodCats = newVodCats;
+                final Map<String, String> loadedSeriesCats = newSeriesCats;
+                final String loadWarning = warning;
+                final String loadDiscoveredEpgUrl = discoveredEpgUrl;
+                // Chaînes affichées d'abord : l'EPG, même énorme ou en
+                // échec, ne doit ni retarder ni empêcher leur utilisation.
+                runOnUiThread(() -> {
+                    if (source.id.equals(loadingSourceId)) loadingSourceId = null;
+                    if (active == null || !source.id.equals(active.id)) return;
+                    live = loadedLive;
+                    vod = loadedVod;
+                    series = loadedSeries;
+                    m3uSeriesContainers = "xtream".equals(source.type)
+                            ? new ArrayList<>() : loadedSeries;
+                    m3uEpisodes.clear();
+                    m3uEpisodes.putAll(loadedEpisodes);
+                    liveCategories = loadedLiveCats;
+                    vodCategories = loadedVodCats;
+                    seriesCategories = loadedSeriesCats;
+                    loadedVodCategory = "xtream".equals(source.type) ? null : "";
+                    loadedSeriesCategory = "xtream".equals(source.type) ? null : "";
+                    vodCatalogComplete = !"xtream".equals(source.type);
+                    seriesCatalogComplete = !"xtream".equals(source.type);
+                    vodCatalogLoading = false;
+                    seriesCatalogLoading = false;
+                    rebuildChannelIndex();
+                    updateReplayTabVisibility();
+                    epg = null;
+                    setLoading(false, live.size() + " chaîne(s)"
+                            + (vod.isEmpty() ? "" : ", " + vod.size() + " film(s)")
+                            + (series.isEmpty() ? "" : ", " + series.size() + " série(s)")
+                            + (loadWarning.isEmpty() ? "" : " — " + loadWarning));
+                    refreshCategories();
+                    updateCatalogControls();
+                    refreshList();
+                    ensureCatalogLoaded();
+                });
+                loadEpg(source, loadedLive, loadedVod, loadWarning,
+                        loadDiscoveredEpgUrl);
+            } catch (OutOfMemoryError e) {
+                if (source.id.equals(loadingSourceId)) loadingSourceId = null;
+                // Filet de sécurité : une source démesurée ne doit plus
+                // fermer l'app (crash 1.0.0), message clair à la place.
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    showErrorDialog("Source trop volumineuse",
+                            "Cette source est trop volumineuse pour la mémoire "
+                                    + "de l'appareil. Essaie une playlist plus "
+                                    + "légère ou désactive le guide des "
+                                    + "programmes (EPG) de cette source.");
+                });
+            } catch (Exception e) {
+                if (source.id.equals(loadingSourceId)) loadingSourceId = null;
+                runOnUiThread(() -> {
+                    setLoading(false, hadCatalog
+                            ? "Actualisation impossible — ancien catalogue conservé."
+                            : "");
+                    showErrorDialog("Impossible de charger la source",
+                            friendlyError(e) + (hadCatalog
+                                    ? "\n\nL’ancien catalogue reste affiché."
+                                    : ""));
+                });
+            }
+        });
+    }
+
+
+    /**
+     * Répartit une playlist M3U parsée en direct / films / séries.
+     * Les épisodes de série sont regroupés par série (1.6.0,
+     * SeriesGrouping) ; sans motif reconnaissable, chaque épisode
+     * reste une entrée propre, sans rien inventer.
+     */
+    private String splitM3u(M3uParser.Result r, Source source,
+                            List<Channel> outLive, List<Channel> outVod,
+                            List<Channel> outSeries,
+                            Map<String, List<Channel>> outEpisodes) {
+        List<Channel> seriesEpisodes = new ArrayList<>();
+        for (Channel c : r.channels) {
+            c.sourceId = source.id;
+            if (c.series) {
+                seriesEpisodes.add(c);
+            } else if (c.vod) {
+                outVod.add(c);
+            } else {
+                outLive.add(c);
+            }
+        }
+        // Regroupement par série (1.6.0) : titre normalisé, marqueurs
+        // S01E02 / 1x02 / Episode 5 / Ep. 5, préfixes répétés ;
+        // épisode sans série identifiable = entrée propre, jamais
+        // regroupé en vrac sous son groupe d'origine.
+        for (SeriesGrouping.Group group
+                : SeriesGrouping.group(seriesEpisodes, false)) {
+            outSeries.add(group.container);
+            outEpisodes.put(group.container.key(), group.episodes);
+        }
+        return r.truncated
+                ? "Playlist très volumineuse : seules les "
+                        + M3uParser.MAX_CHANNELS
+                        + " premières entrées sont chargées."
+                : "";
+    }
+
+    /** Index clé -> chaîne pour favoris/récents en O(1) (optimisation). */
+    private void rebuildChannelIndex() {
+        channelByKey.clear();
+        for (Channel c : live) channelByKey.put(c.key(), c);
+        for (Channel c : vod) channelByKey.put(c.key(), c);
+        for (Channel c : series) channelByKey.put(c.key(), c);
+        for (List<Channel> episodes : m3uEpisodes.values()) {
+            for (Channel c : episodes) channelByKey.put(c.key(), c);
+        }
+    }
+
+    /** Onglet Replay visible seulement si la source le propose réellement. */
+    private void updateReplayTabVisibility() {
+        boolean any = false;
+        for (Channel c : live) {
+            if (c.hasReplay()) { any = true; break; }
+        }
+        if (replayTabButton != null) {
+            replayTabButton.setVisibility(any ? View.VISIBLE : View.GONE);
+        }
+        if (!any && "replay".equals(tab)) tab = "direct";
+    }
+
+    private String categoryIdFor(Map<String, String> cats, String categoryName) {
+        if (categoryName == null || categoryName.isEmpty()) return "";
+        for (Map.Entry<String, String> e : cats.entrySet()) {
+            if (categoryName.equals(e.getValue())) return e.getKey();
+        }
+        return "";
+    }
+
+    /**
+     * Catalogue films complet (borné, lu en flux), chargé une fois à la
+     * demande puis gardé en cache mémoire : tri, filtre année et
+     * recherche portent ainsi sur tout le catalogue, pas seulement sur
+     * une catégorie. Les catégories filtrent ensuite localement.
+     */
+    private void maybeLoadVod(String categoryId) {
+        if (active == null || !"xtream".equals(active.type)) return;
+        if (vodCatalogComplete || vodCatalogLoading) return;
+        final Source source = active;
+        vodCatalogLoading = true;
+        setLoading(true, "Chargement du catalogue films complet…");
+        io.execute(() -> {
+            try {
+                List<Channel> films = XtreamClient.loadVod(
+                        source, vodCategories, "");
+                runOnUiThread(() -> {
+                    vodCatalogLoading = false;
+                    if (active == null || !source.id.equals(active.id)) return;
+                    vod = films;
+                    loadedVodCategory = "";
+                    vodCatalogComplete = true;
+                    rebuildChannelIndex();
+                    setLoading(false, films.size()
+                            + " film(s) dans le catalogue");
+                    updateCatalogControls();
+                    refreshList();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    vodCatalogLoading = false;
+                    setLoading(false, "");
+                    showErrorDialog("Films non chargés",
+                            "Le fournisseur n'a pas renvoyé le catalogue "
+                                    + "films complet (ou il est trop "
+                                    + "volumineux). Le direct reste "
+                                    + "utilisable ; réessaie en rouvrant "
+                                    + "l'onglet Films.");
+                    refreshList();
+                });
+            }
+        });
+    }
+
+    /** Catalogue séries complet borné, même principe que les films. */
+    private void maybeLoadSeries(String categoryId) {
+        if (active == null || !"xtream".equals(active.type)) return;
+        if (seriesCatalogComplete || seriesCatalogLoading) return;
+        final Source source = active;
+        seriesCatalogLoading = true;
+        setLoading(true, "Chargement du catalogue séries complet…");
+        io.execute(() -> {
+            try {
+                List<Channel> loaded = XtreamClient.loadSeries(
+                        source, seriesCategories, "");
+                runOnUiThread(() -> {
+                    seriesCatalogLoading = false;
+                    if (active == null || !source.id.equals(active.id)) return;
+                    series = loaded;
+                    loadedSeriesCategory = "";
+                    seriesCatalogComplete = true;
+                    setLoading(false, loaded.size()
+                            + " série(s) dans le catalogue");
+                    updateCatalogControls();
+                    refreshList();
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    seriesCatalogLoading = false;
+                    setLoading(false, "");
+                    showErrorDialog("Séries non chargées",
+                            "Le fournisseur n'a pas renvoyé le catalogue "
+                                    + "séries complet (ou il est trop "
+                                    + "volumineux). Le direct reste "
+                                    + "utilisable ; réessaie en rouvrant "
+                                    + "l'onglet Séries.");
+                    refreshList();
+                });
+            }
+        });
+    }
+
+    /**
+     * Fichiers jouables d'un item Internet Archive (épisodes d'une
+     * série classique ou parties d'un film), résolus via les
+     * métadonnées publiques archive.org, puis mis en cache mémoire.
+     * Réponse bornée ; échec = message français, jamais fatal.
+     */
+    private void loadArchiveFiles(Channel container,
+                                  java.util.function.Consumer<List<Channel>> onOk) {
+        loadArchiveFiles(container, onOk, null);
+    }
+
+    private void loadArchiveFiles(Channel container,
+                                  java.util.function.Consumer<List<Channel>> onOk,
+                                  Runnable onError) {
+        List<Channel> cached = iaFilesCache.get(container.archiveId);
+        if (cached != null) {
+            onOk.accept(cached);
+            return;
+        }
+        final Source source = active;
+        final int generation = iaGeneration;
+        setLoading(true, "Ouverture " + InternetArchive.LABEL + "…");
+        io.execute(() -> {
+            try {
+                String json = Net.getText(
+                        InternetArchive.metadataUrl(container.archiveId),
+                        16_000_000);
+                List<Channel> files =
+                        InternetArchive.playableFiles(json, container);
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    if (active == null || source == null
+                            || !source.id.equals(active.id)
+                            || generation != iaGeneration) return;
+                    iaFilesCache.put(container.archiveId, files);
+                    for (Channel f : files) {
+                        channelByKey.put(f.key(), f);
+                    }
+                    onOk.accept(files);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    if (onError != null) {
+                        onError.run();
+                        return;
+                    }
+                    showErrorDialog("Internet Archive indisponible",
+                            "Impossible de charger « " + container.name
+                                    + " » depuis Internet Archive pour "
+                                    + "le moment. Réessaie plus tard ; "
+                                    + "le reste de la source gratuite "
+                                    + "reste utilisable.");
+                });
+            }
+        });
+    }
+
+    /** Film Internet Archive : meilleur fichier, ou choix des parties. */
+    private void playArchiveFilm(Channel film) {
+        Toast.makeText(this, "Ouverture de " + film.name + "…",
+                Toast.LENGTH_SHORT).show();
+        loadArchiveFiles(film, files -> {
+            if (files.isEmpty()) {
+                showErrorDialog("Aucun fichier jouable",
+                        "« " + film.name + " » n'a pas de fichier vidéo "
+                                + "jouable sur Internet Archive. Essaie "
+                                + "un autre film du catalogue.");
+                return;
+            }
+            if (files.size() > 1) {
+                // Film en plusieurs parties : même écran que les
+                // épisodes, zapping limité aux parties.
+                showEpisodePicker(film, files);
+                return;
+            }
+            Channel playable = files.get(0);
+            PlaylistHolder.channels = new ArrayList<>(
+                    java.util.Collections.singletonList(playable));
+            PlaylistHolder.index = 0;
+            store.addRecent(playable);
+            startActivity(new Intent(this, PlayerActivity.class));
+        });
+    }
+
+    /**
+     * Série Internet Archive regroupée : les items « pack » (sans
+     * marqueur d'épisode, pouvant contenir plusieurs fichiers) sont
+     * résolus paresseusement à l'ouverture, bornés à 5 items, puis
+     * fusionnés avec les épisodes déjà connus. Les autres épisodes
+     * restent des placeholders résolus au clic : aucune rafale de
+     * requêtes métadonnées dans la liste.
+     */
+    private void openGroupedArchiveSeries(Channel container,
+                                          List<Channel> episodes) {
+        List<Channel> packs = new ArrayList<>();
+        for (Channel ep : episodes) if (ep.archivePack) packs.add(ep);
+        if (packs.isEmpty()) {
+            showEpisodePicker(container, episodes);
+            return;
+        }
+        Toast.makeText(this, "Ouverture de " + container.name + "…",
+                Toast.LENGTH_SHORT).show();
+        resolveArchivePacks(container, new ArrayList<>(episodes),
+                packs.subList(0, Math.min(5, packs.size())), 0);
+    }
+
+    private void resolveArchivePacks(Channel container,
+                                     List<Channel> episodes,
+                                     List<Channel> packs, int index) {
+        if (index >= packs.size()) {
+            // Compteurs à jour après expansion des packs.
+            container.groupedEpisodeCount = episodes.size();
+            Set<Integer> seasons = new HashSet<>();
+            for (Channel ep : episodes) {
+                int season = SeriesSeasons.seasonOf(ep);
+                if (season >= 0) seasons.add(season);
+            }
+            container.groupedSeasonCount = seasons.size();
+            m3uEpisodes.put(container.key(), episodes);
+            rebuildChannelIndex();
+            showEpisodePicker(container, episodes);
+            return;
+        }
+        Channel pack = packs.get(index);
+        loadArchiveFiles(pack, files -> {
+            if (!files.isEmpty()) {
+                episodes.remove(pack);
+                Set<String> present = new HashSet<>();
+                for (Channel ep : episodes) {
+                    present.add(ep.archiveId + "|" + ep.streamId
+                            + "|" + ep.url);
+                }
+                for (Channel file : files) {
+                    String identity = file.archiveId + "|" + file.streamId
+                            + "|" + file.url;
+                    if (present.add(identity)) episodes.add(file);
+                }
+            }
+            resolveArchivePacks(container, episodes, packs, index + 1);
+        }, () -> resolveArchivePacks(container, episodes, packs, index + 1));
+    }
+
+    /** Épisodes d'une série : regroupés localement, Xtream à la demande. */
+    private void showSeriesDialog(Channel seriesChannel) {
+        stopPreview();
+        if (seriesChannel.groupedSeries) {
+            List<Channel> grouped = m3uEpisodes.get(seriesChannel.key());
+            if (grouped == null) grouped = new ArrayList<>();
+            if (seriesChannel.groupedArchive) {
+                openGroupedArchiveSeries(seriesChannel, grouped);
+            } else {
+                showEpisodePicker(seriesChannel, grouped);
+            }
+            return;
+        }
+        if (!seriesChannel.archiveId.isEmpty()) {
+            // Série classique Internet Archive : épisodes = fichiers
+            // vidéo de l'item, onglets Saison quand les noms les
+            // indiquent, sinon « Sans saison ».
+            Toast.makeText(this, "Ouverture de " + seriesChannel.name + "…",
+                    Toast.LENGTH_SHORT).show();
+            loadArchiveFiles(seriesChannel, episodes -> {
+                if (episodes.isEmpty()) {
+                    showErrorDialog("Aucun fichier jouable",
+                            "« " + seriesChannel.name + " » n'a pas de "
+                                    + "fichier vidéo jouable sur "
+                                    + "Internet Archive. Essaie une "
+                                    + "autre série du catalogue.");
+                    return;
+                }
+                showEpisodePicker(seriesChannel, episodes);
+            });
+            return;
+        }
+        List<Channel> local = m3uEpisodes.get(seriesChannel.key());
+        if (local == null) local = m3uEpisodes.get(seriesChannel.name);
+        if (local != null && !local.isEmpty()) {
+            showEpisodePicker(seriesChannel, local);
+            return;
+        }
+        if (active == null || !"xtream".equals(active.type)
+                || seriesChannel.seriesId.isEmpty()) {
+            showEpisodePicker(seriesChannel, new ArrayList<>());
+            return;
+        }
+        final Source source = active;
+        setLoading(true, "Chargement des épisodes…");
+        io.execute(() -> {
+            try {
+                List<Channel> episodes =
+                        XtreamClient.loadSeriesEpisodes(source, seriesChannel);
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    showEpisodePicker(seriesChannel, episodes);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    showErrorDialog("Épisodes non chargés",
+                            "Impossible de charger les épisodes de cette "
+                                    + "série depuis le fournisseur.");
+                });
+            }
+        });
+    }
+
+    /**
+     * Écran séries 1.4.0 : sous-onglets horizontaux défilants
+     * « Saison 1 », « Saison 2 », … (sélectionnée en évidence), en
+     * dessous uniquement les épisodes de la saison choisie, triés par
+     * numéro. Au-delà de 8 saisons, un sélecteur « Choisir une
+     * saison » permet de sauter directement ; onglets et sélecteur
+     * restent synchronisés. Saison par défaut : celle du dernier
+     * épisode regardé (récents), sinon Saison 1. Le dialogue reste
+     * ouvert sous le lecteur : au retour, même série, même saison,
+     * même position de défilement.
+     */
+    private void showEpisodePicker(Channel seriesChannel,
+                                   List<Channel> episodes) {
+        List<SeriesSeasons.Season> seasons = SeriesSeasons.group(episodes);
+        int total = SeriesSeasons.totalEpisodes(seasons);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(14), dp(10), dp(14), dp(6));
+
+        TextView summary = makeLabel("", 14, MUTED);
+        root.addView(summary);
+
+        if (seasons.isEmpty()) {
+            summary.setText("Aucun épisode trouvé pour cette série "
+                    + "dans la source.");
+            new AlertDialog.Builder(this)
+                    .setTitle(seriesChannel.name)
+                    .setView(root)
+                    .setNegativeButton("Fermer", null)
+                    .show();
+            return;
+        }
+
+        // Saison par défaut : dernier épisode regardé, sinon Saison 1.
+        List<String> recentKeys = new ArrayList<>();
+        for (Store.Entry e : store.recents()) recentKeys.add(e.key);
+        Channel lastWatched =
+                SeriesSeasons.lastWatchedEpisode(episodes, recentKeys);
+        int preferred = lastWatched == null
+                ? SeriesSeasons.UNKNOWN
+                : SeriesSeasons.seasonOf(lastWatched);
+        String seriesKey = seriesChannel.key();
+        if (preferred == SeriesSeasons.UNKNOWN
+                && seriesKey.equals(lastSeriesKey)) {
+            preferred = lastSeasonNumber;
+        }
+        final int[] selected = {
+                SeriesSeasons.defaultSeasonIndex(seasons, preferred)};
+        final List<Channel> currentEpisodes = new ArrayList<>(
+                seasons.get(selected[0]).episodes);
+        final boolean[] syncingSelector = {false};
+        final BaseAdapter[] episodeAdapterRef = {null};
+        final ListView[] episodeListRef = {null};
+
+        // Sélecteur direct si beaucoup de saisons.
+        Spinner seasonSpinner = null;
+        if (SeriesSeasons.needsSelector(seasons)) {
+            LinearLayout selectorRow = new LinearLayout(this);
+            selectorRow.setOrientation(LinearLayout.HORIZONTAL);
+            selectorRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView selectorLabel = makeLabel("Choisir une saison", 14, TEXT);
+            selectorRow.addView(selectorLabel);
+            seasonSpinner = new Spinner(this);
+            seasonSpinner.setId(View.generateViewId());
+            seasonSpinner.setBackgroundColor(PANEL);
+            seasonSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+            seasonSpinner.setContentDescription("Choisir une saison");
+            seasonSpinner.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            List<String> spinnerLabels = new ArrayList<>();
+            for (SeriesSeasons.Season s : seasons) {
+                spinnerLabels.add(s.labelWithCount());
+            }
+            seasonSpinner.setAdapter(makeSpinnerAdapter(spinnerLabels));
+            selectorRow.addView(seasonSpinner);
+            root.addView(selectorRow);
+        }
+        final Spinner seasonSpinnerRef = seasonSpinner;
+
+        // Sous-onglets de saisons (un seul discret si une seule saison).
+        HorizontalScrollView tabsScroll = new HorizontalScrollView(this);
+        tabsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabsRow = new LinearLayout(this);
+        tabsRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabsRow.setGravity(Gravity.CENTER_VERTICAL);
+        tabsScroll.addView(tabsRow);
+        root.addView(tabsScroll);
+        final List<Button> seasonTabs = new ArrayList<>();
+        if (seasons.size() == 1) {
+            TextView only = makeLabel(seasons.get(0).labelWithCount(),
+                    15, ACCENT);
+            only.setPadding(dp(6), dp(8), dp(6), dp(8));
+            tabsRow.addView(only);
+        } else {
+            for (int i = 0; i < seasons.size(); i++) {
+                SeriesSeasons.Season season = seasons.get(i);
+                Button tabBtn = makeButton(season.label());
+                tabBtn.setId(View.generateViewId());
+                tabBtn.setMinHeight(dp(48));
+                tabBtn.setContentDescription(season.labelWithCount());
+                final int index = i;
+                tabBtn.setOnClickListener(v -> selectSeason(index,
+                        seasons, selected, currentEpisodes, seasonTabs,
+                        seasonSpinnerRef, summary, syncingSelector,
+                        seriesChannel, episodeAdapterRef[0], episodeListRef[0]));
+                tabBtn.setOnFocusChangeListener((v, hasFocus) ->
+                        styleSeasonTabs(seasonTabs, selected[0]));
+                seasonTabs.add(tabBtn);
+                tabsRow.addView(tabBtn);
+            }
+        }
+
+        // Épisodes de la saison sélectionnée uniquement.
+        ListView episodeList = new ListView(this);
+        episodeList.setId(View.generateViewId());
+        episodeList.setBackgroundColor(BG);
+        episodeList.setDivider(new ColorDrawable(0xFF242E3A));
+        episodeList.setDividerHeight(1);
+        episodeList.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(400)));
+        BaseAdapter episodeAdapter = new BaseAdapter() {
+            public int getCount() { return currentEpisodes.size(); }
+            public Object getItem(int pos) { return currentEpisodes.get(pos); }
+            public long getItemId(int pos) { return pos; }
+
+            public View getView(int pos, View convertView, ViewGroup parent) {
+                Channel ep = currentEpisodes.get(pos);
+                LinearLayout row;
+                TextView name;
+                TextView sub;
+                TextView star;
+                if (convertView instanceof LinearLayout) {
+                    row = (LinearLayout) convertView;
+                    LinearLayout texts = (LinearLayout) row.getChildAt(0);
+                    name = (TextView) texts.getChildAt(0);
+                    sub = (TextView) texts.getChildAt(1);
+                    star = (TextView) row.getChildAt(1);
+                } else {
+                    row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    LinearLayout texts = new LinearLayout(MainActivity.this);
+                    texts.setOrientation(LinearLayout.VERTICAL);
+                    texts.setLayoutParams(new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    name = new TextView(MainActivity.this);
+                    name.setTextSize(16);
+                    name.setTextColor(TEXT);
+                    name.setMaxLines(2);
+                    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    texts.addView(name);
+                    sub = new TextView(MainActivity.this);
+                    sub.setTextSize(12);
+                    sub.setTextColor(MUTED);
+                    sub.setMaxLines(1);
+                    texts.addView(sub);
+                    row.addView(texts);
+                    star = new TextView(MainActivity.this);
+                    star.setTextSize(22);
+                    star.setPadding(dp(8), dp(8), dp(8), dp(8));
+                    row.addView(star);
+                }
+                name.setText(SeriesSeasons.episodeLabel(
+                        ep, seriesChannel.name));
+                String meta = SeriesSeasons.episodeMeta(ep);
+                sub.setText(meta);
+                sub.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
+                boolean fav = ep.isFavoriteable() && store.isFavorite(ep);
+                star.setText(fav ? "★" : "☆");
+                star.setTextColor(fav ? ACCENT : MUTED);
+                // Même correctif clic que la liste principale : aucun
+                // descendant focusable/cliquable, clic explicite de
+                // ligne + clic D-pad, anti-double dans playEpisode.
+                row.setDescendantFocusability(
+                        ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                row.setFocusable(false);
+                name.setFocusable(false);
+                name.setClickable(false);
+                sub.setFocusable(false);
+                sub.setClickable(false);
+                star.setFocusable(false);
+                star.setClickable(false);
+                star.setOnClickListener(null);
+                final int rowPos = pos;
+                row.setOnClickListener(v -> playEpisode(seriesChannel,
+                        seasons.get(selected[0]), currentEpisodes,
+                        rowPos, episodeList));
+                row.setOnLongClickListener(v -> {
+                    if (rowPos < currentEpisodes.size()
+                            && currentEpisodes.get(rowPos).isFavoriteable()) {
+                        store.toggleFavorite(currentEpisodes.get(rowPos));
+                        notifyDataSetChanged();
+                        Toast.makeText(MainActivity.this,
+                                "Favoris mis à jour",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                });
+                return row;
+            }
+        };
+        episodeAdapterRef[0] = episodeAdapter;
+        episodeListRef[0] = episodeList;
+        episodeList.setAdapter(episodeAdapter);
+        episodeList.setOnItemClickListener((parent, view, pos, id) ->
+                playEpisode(seriesChannel, seasons.get(selected[0]),
+                        currentEpisodes, pos, episodeList));
+        episodeList.setOnItemLongClickListener((parent, view, pos, id) -> {
+            if (pos < currentEpisodes.size()
+                    && currentEpisodes.get(pos).isFavoriteable()) {
+                store.toggleFavorite(currentEpisodes.get(pos));
+                episodeAdapter.notifyDataSetChanged();
+                Toast.makeText(this, "Favoris mis à jour",
+                        Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        });
+        root.addView(episodeList);
+
+        // Navigation télécommande : sélecteur → onglets → épisodes,
+        // et retour vers l'onglet sélectionné depuis la liste.
+        if (!seasonTabs.isEmpty()) {
+            for (Button tabBtn : seasonTabs) {
+                tabBtn.setNextFocusDownId(episodeList.getId());
+            }
+            episodeList.setNextFocusUpId(
+                    seasonTabs.get(selected[0]).getId());
+            if (seasonSpinnerRef != null) {
+                seasonSpinnerRef.setNextFocusDownId(
+                        seasonTabs.get(selected[0]).getId());
+            }
+        }
+
+        if (seasonSpinnerRef != null) {
+            seasonSpinnerRef.setOnItemSelectedListener(
+                    new AdapterView.OnItemSelectedListener() {
+                        public void onItemSelected(AdapterView<?> parent,
+                                                   View view, int pos,
+                                                   long id) {
+                            if (syncingSelector[0]
+                                    || pos == selected[0]) return;
+                            selectSeason(pos, seasons, selected,
+                                    currentEpisodes, seasonTabs,
+                                    seasonSpinnerRef, summary,
+                                    syncingSelector, seriesChannel,
+                                    episodeAdapter, episodeList);
+                            scrollTabIntoView(tabsScroll, seasonTabs, pos);
+                        }
+
+                        public void onNothingSelected(AdapterView<?> parent) {}
+                    });
+        }
+
+        // État initial synchronisé (onglets, sélecteur, résumé).
+        styleSeasonTabs(seasonTabs, selected[0]);
+        if (seasonSpinnerRef != null) {
+            syncingSelector[0] = true;
+            seasonSpinnerRef.setSelection(selected[0]);
+            syncingSelector[0] = false;
+        }
+        updateSeasonSummary(summary, seasons, selected[0], total);
+        lastSeriesKey = seriesKey;
+        lastSeasonNumber = seasons.get(selected[0]).number;
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(seriesChannel.name + " (" + total + " épisode"
+                        + (total > 1 ? "s" : "") + ")")
+                .setView(root)
+                .setNegativeButton("Fermer", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            // Focus initial : onglet de la saison ouverte (TV), sinon
+            // la liste des épisodes ; défilement sur le dernier
+            // épisode regardé ou la position mémorisée.
+            if (!seasonTabs.isEmpty()) {
+                Button tabBtn = seasonTabs.get(selected[0]);
+                tabBtn.requestFocus();
+                scrollTabIntoView(tabsScroll, seasonTabs, selected[0]);
+            } else {
+                episodeList.requestFocus();
+            }
+            int scrollPos = -1;
+            if (lastWatched != null
+                    && SeriesSeasons.seasonOf(lastWatched)
+                            == seasons.get(selected[0]).number) {
+                scrollPos = currentEpisodes.indexOf(lastWatched);
+            } else if (seriesKey.equals(lastSeriesKey)
+                    && lastSeasonNumber == seasons.get(selected[0]).number) {
+                scrollPos = Math.min(lastEpisodeScrollPos,
+                        Math.max(0, currentEpisodes.size() - 1));
+                episodeList.setSelectionFromTop(scrollPos,
+                        lastEpisodeScrollTop);
+                return;
+            }
+            if (scrollPos > 0) episodeList.setSelection(scrollPos);
+        });
+        dialog.show();
+    }
+
+    /** Bascule de saison : onglets, sélecteur, résumé et épisodes. */
+    private void selectSeason(int index, List<SeriesSeasons.Season> seasons,
+                              int[] selected, List<Channel> currentEpisodes,
+                              List<Button> seasonTabs, Spinner seasonSpinner,
+                              TextView summary, boolean[] syncingSelector,
+                              Channel seriesChannel,
+                              BaseAdapter episodeAdapter,
+                              ListView episodeList) {
+        if (index < 0 || index >= seasons.size()) return;
+        selected[0] = index;
+        currentEpisodes.clear();
+        currentEpisodes.addAll(seasons.get(index).episodes);
+        styleSeasonTabs(seasonTabs, index);
+        if (seasonSpinner != null
+                && seasonSpinner.getSelectedItemPosition() != index) {
+            syncingSelector[0] = true;
+            seasonSpinner.setSelection(index);
+            syncingSelector[0] = false;
+        }
+        updateSeasonSummary(summary, seasons, index,
+                SeriesSeasons.totalEpisodes(seasons));
+        lastSeriesKey = seriesChannel.key();
+        lastSeasonNumber = seasons.get(index).number;
+        lastEpisodeScrollPos = 0;
+        lastEpisodeScrollTop = 0;
+        if (episodeAdapter != null) episodeAdapter.notifyDataSetChanged();
+        if (episodeList != null) episodeList.setSelection(0);
+    }
+
+    private void updateSeasonSummary(TextView summary,
+                                     List<SeriesSeasons.Season> seasons,
+                                     int selectedIndex, int total) {
+        SeriesSeasons.Season season = seasons.get(selectedIndex);
+        summary.setText(seasons.size() + " saison"
+                + (seasons.size() > 1 ? "s" : "") + "  •  " + total
+                + " épisode" + (total > 1 ? "s" : "") + "  •  "
+                + season.labelWithCount());
+    }
+
+    /** Onglet sélectionné en évidence, focus télécommande visible. */
+    private void styleSeasonTabs(List<Button> seasonTabs, int selectedIndex) {
+        for (int i = 0; i < seasonTabs.size(); i++) {
+            Button tabBtn = seasonTabs.get(i);
+            boolean isSelected = i == selectedIndex;
+            boolean focused = tabBtn.hasFocus();
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(8));
+            bg.setColor(isSelected ? ACCENT : PANEL);
+            bg.setStroke(dp(focused ? 3 : 1),
+                    focused ? TEXT : (isSelected ? ACCENT : 0xFF242E3A));
+            tabBtn.setBackground(bg);
+            tabBtn.setTextColor(isSelected ? 0xFF101418 : TEXT);
+        }
+    }
+
+    private void scrollTabIntoView(HorizontalScrollView tabsScroll,
+                                   List<Button> seasonTabs, int index) {
+        if (index < 0 || index >= seasonTabs.size()) return;
+        Button tabBtn = seasonTabs.get(index);
+        tabsScroll.post(() -> tabsScroll.smoothScrollTo(
+                Math.max(0, tabBtn.getLeft() - dp(12)), 0));
+    }
+
+    /**
+     * Lecture d'un épisode : le dialogue séries reste ouvert sous le
+     * lecteur (pas de dismiss), donc le retour retrouve la même
+     * série, la même saison et la même position. Zapping du lecteur
+     * limité aux épisodes de la saison affichée.
+     */
+    private void playEpisode(Channel seriesChannel,
+                             SeriesSeasons.Season season,
+                             List<Channel> seasonEpisodes, int pos,
+                             ListView episodeList) {
+        if (pos < 0 || pos >= seasonEpisodes.size()) return;
+        Channel ep = seasonEpisodes.get(pos);
+        if (alreadyOpening("episode:" + ep.key())) return;
+        if (!ep.archiveId.isEmpty() && ep.url.isEmpty()) {
+            // Épisode Internet Archive regroupé : fichier résolu au
+            // clic seulement (métadonnées de cet item), puis lecture.
+            Toast.makeText(this, "Ouverture de "
+                    + SeriesSeasons.episodeLabel(ep, seriesChannel.name)
+                    + "…", Toast.LENGTH_SHORT).show();
+            loadArchiveFiles(ep, files -> {
+                if (files.isEmpty()) {
+                    showErrorDialog("Aucun fichier jouable",
+                            "« " + ep.name + " » n'a pas de fichier "
+                                    + "vidéo jouable sur Internet "
+                                    + "Archive. Essaie un autre épisode.");
+                    return;
+                }
+                Channel chosen = null;
+                for (Channel file : files) {
+                    if (SeriesSeasons.seasonOf(file)
+                                    == SeriesSeasons.seasonOf(ep)
+                            && SeriesSeasons.episodeOf(file)
+                                    == SeriesSeasons.episodeOf(ep)
+                            && SeriesSeasons.episodeOf(ep) > 0) {
+                        chosen = file;
+                        break;
+                    }
+                }
+                if (chosen == null && files.size() == 1) {
+                    chosen = files.get(0);
+                }
+                if (chosen == null) {
+                    // Item multi-fichiers sans correspondance claire :
+                    // choix des parties/épisodes de cet item.
+                    showEpisodePicker(seriesChannel, files);
+                    return;
+                }
+                lastSeriesKey = seriesChannel.key();
+                lastSeasonNumber = season.number;
+                PlaylistHolder.channels = new ArrayList<>(
+                        java.util.Collections.singletonList(chosen));
+                PlaylistHolder.index = 0;
+                store.addRecent(chosen);
+                startActivity(new Intent(this, PlayerActivity.class));
+            });
+            return;
+        }
+        if (!playableUrl(ep.url)) {
+            showErrorDialog("Flux indisponible",
+                    "Cet épisode n'a pas de lien de lecture "
+                            + "utilisable dans ta source.");
+            return;
+        }
+        lastSeriesKey = seriesChannel.key();
+        lastSeasonNumber = season.number;
+        lastEpisodeScrollPos = episodeList.getFirstVisiblePosition();
+        View first = episodeList.getChildAt(0);
+        lastEpisodeScrollTop = first == null ? 0 : first.getTop();
+        Toast.makeText(this, "Ouverture de "
+                + SeriesSeasons.episodeLabel(ep, seriesChannel.name) + "…",
+                Toast.LENGTH_SHORT).show();
+        PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
+        PlaylistHolder.index = pos;
+        store.addRecent(ep);
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    /**
+     * Replay d'une chaîne : programmes passés du fournisseur Xtream
+     * (get_simple_data_table), sinon EPG XMLTV déjà chargé, sinon
+     * créneaux génériques pour le catchup M3U. Message clair si le
+     * fournisseur ne propose rien.
+     */
+    private void showReplayDialog(Channel channel) {
+        stopPreview();
+        if (!channel.hasReplay()) {
+            showErrorDialog("Replay",
+                    "Le replay n'est pas proposé pour cette chaîne "
+                            + "par ta source.");
+            return;
+        }
+        if (active != null && "xtream".equals(active.type)
+                && channel.archiveDays > 0) {
+            final Source source = active;
+            setLoading(true, "Chargement du replay…");
+            io.execute(() -> {
+                List<XtreamClient.ReplayItem> items = new ArrayList<>();
+                try {
+                    items = XtreamClient.loadReplayListings(source, channel);
+                } catch (Throwable ignored) {
+                    items = new ArrayList<>();
+                }
+                final List<XtreamClient.ReplayItem> loaded = items;
+                runOnUiThread(() -> {
+                    setLoading(false, "");
+                    if (!loaded.isEmpty()) {
+                        showReplayPickerXtream(source, channel, loaded);
+                    } else {
+                        showReplayFromEpgOrSlots(channel);
+                    }
+                });
+            });
+            return;
+        }
+        showReplayFromEpgOrSlots(channel);
+    }
+
+    private void showReplayPickerXtream(Source source, Channel channel,
+                                        List<XtreamClient.ReplayItem> items) {
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                "EEE dd/MM HH:mm", java.util.Locale.FRENCH);
+        String[] labels = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            XtreamClient.ReplayItem item = items.get(i);
+            labels[i] = fmt.format(new java.util.Date(item.startMs))
+                    + " — " + item.title;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Replay — " + channel.name)
+                .setItems(labels, (dialog, which) -> {
+                    XtreamClient.ReplayItem item = items.get(which);
+                    int durationMin = (int) Math.max(1,
+                            (item.stopMs - item.startMs) / 60000);
+                    Channel replay = copyForReplay(channel,
+                            item.title + " (replay)");
+                    replay.url = XtreamUrls.timeshiftUrl(source.server,
+                            source.username, source.password,
+                            durationMin, item.startMs, channel.streamId);
+                    playSingle(replay);
+                })
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+    private void showReplayFromEpgOrSlots(Channel channel) {
+        List<Epg.Programme> past = epg == null
+                ? new ArrayList<>()
+                : epg.pastProgrammes(channel.tvgId, channel.replayDays());
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                "EEE dd/MM HH:mm", java.util.Locale.FRENCH);
+        if (!past.isEmpty()) {
+            String[] labels = new String[past.size()];
+            for (int i = 0; i < past.size(); i++) {
+                labels[i] = fmt.format(new java.util.Date(past.get(i).start))
+                        + " — " + past.get(i).title;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Replay — " + channel.name)
+                    .setItems(labels, (dialog, which) -> {
+                        Epg.Programme p = past.get(which);
+                        long duration = p.stop > p.start
+                                ? p.stop - p.start : 3600000;
+                        playCatchup(channel, p.title + " (replay)",
+                                p.start, duration);
+                    })
+                    .setNegativeButton("Fermer", null)
+                    .show();
+            return;
+        }
+        // Pas d'EPG exploitable : créneaux génériques si gabarit M3U.
+        if (channel.catchupSource != null && !channel.catchupSource.isEmpty()
+                || channel.catchupDays > 0) {
+            String[] labels = {"Il y a 1 heure (2 h de lecture)",
+                    "Il y a 3 heures (2 h de lecture)",
+                    "Il y a 6 heures (2 h de lecture)",
+                    "Il y a 12 heures (2 h de lecture)",
+                    "Il y a 24 heures (2 h de lecture)"};
+            long[] offsetsH = {1, 3, 6, 12, 24};
+            new AlertDialog.Builder(this)
+                    .setTitle("Replay — " + channel.name)
+                    .setItems(labels, (dialog, which) -> {
+                        long start = System.currentTimeMillis()
+                                - offsetsH[which] * 3600000L;
+                        playCatchup(channel, channel.name + " (replay)",
+                                start, 2L * 3600000);
+                    })
+                    .setNegativeButton("Fermer", null)
+                    .show();
+            return;
+        }
+        showErrorDialog("Replay",
+                "Aucun programme passé n'est proposé pour cette chaîne "
+                        + "par ta source (guide absent ou archive vide).");
+    }
+
+    private void playCatchup(Channel channel, String title,
+                             long startMs, long durationMs) {
+        String url = "";
+        if (active != null && "xtream".equals(active.type)
+                && channel.archiveDays > 0) {
+            url = XtreamUrls.timeshiftUrl(active.server, active.username,
+                    active.password,
+                    (int) Math.max(1, durationMs / 60000),
+                    startMs, channel.streamId);
+        } else {
+            url = Catchup.catchupUrl(channel, startMs, durationMs,
+                    System.currentTimeMillis());
+        }
+        if (url == null || url.isEmpty()) {
+            showErrorDialog("Replay",
+                    "Le replay n'est pas disponible pour cette chaîne "
+                            + "avec ta source.");
+            return;
+        }
+        Channel replay = copyForReplay(channel, title);
+        replay.url = url;
+        playSingle(replay);
+    }
+
+    private Channel copyForReplay(Channel channel, String title) {
+        Channel replay = new Channel();
+        replay.name = title;
+        replay.logo = channel.logo;
+        replay.group = channel.group;
+        replay.tvgId = channel.tvgId;
+        replay.sourceId = channel.sourceId;
+        replay.vod = true;
+        return replay;
+    }
+
+    private void playSingle(Channel channel) {
+        if (!playableUrl(channel.url)) {
+            showErrorDialog("Flux indisponible",
+                    "Aucun lien de lecture utilisable pour « "
+                            + channel.name + " » avec ta source.");
+            return;
+        }
+        if (alreadyOpening("single:" + channel.name)) return;
+        Toast.makeText(this, "Ouverture de " + channel.name + "…",
+                Toast.LENGTH_SHORT).show();
+        List<Channel> single = new ArrayList<>();
+        single.add(channel);
+        PlaylistHolder.channels = single;
+        PlaylistHolder.index = 0;
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    /**
+     * EPG best-effort et non fatal : parsing en flux borné, uniquement
+     * pour les tvg-id des chaînes chargées. Tout échec (réseau, taille,
+     * format, mémoire) laisse les chaînes utilisables, avec un message
+     * clair dans la barre de statut.
+     */
+    private void loadEpg(Source source, List<Channel> loadedLive,
+                         List<Channel> loadedVod, String loadWarning,
+                         String discoveredEpgUrl) {
+        String epgUrl = null;
+        String epgAuth = null;
+        if ("xtream".equals(source.type) && source.xtreamEpg) {
+            epgUrl = XtreamUrls.epgUrl(source.server, source.username, source.password);
+        } else if (source.epgUrl != null && !source.epgUrl.trim().isEmpty()) {
+            epgUrl = source.epgUrl.trim();
+            // Identifiants M3U envoyés au guide seulement si c'est le
+            // même hôte que la playlist saisie (jamais à un tiers).
+            if (SourceCredentials.sameHost(epgUrl, source.m3uUrl)) {
+                epgAuth = SourceCredentials.basicAuthHeaderFor(
+                        epgUrl, source.useCredentials,
+                        source.username, source.password);
+            }
+        } else if (discoveredEpgUrl != null
+                && !discoveredEpgUrl.trim().isEmpty()) {
+            // Guide déclaré dans l'en-tête M3U (#EXTM3U x-tvg-url),
+            // notamment pour la source gratuite fusionnée.
+            epgUrl = discoveredEpgUrl.trim();
+        }
+        if (epgUrl == null) return;
+
+        Set<String> wantedIds = new LinkedHashSet<>();
+        for (Channel c : loadedLive) {
+            if (c.tvgId != null && !c.tvgId.trim().isEmpty()) {
+                wantedIds.add(c.tvgId.trim());
+            }
+        }
+        String baseStatus = loadedLive.size() + " chaîne(s)"
+                + (loadedVod.isEmpty() ? "" : ", " + loadedVod.size() + " film(s)")
+                + (loadWarning.isEmpty() ? "" : " — " + loadWarning);
+        if (wantedIds.isEmpty()) {
+            // Aucun tvg-id : le guide ne pourrait rien afficher, inutile
+            // de télécharger un XMLTV potentiellement énorme.
+            runOnUiThread(() -> {
+                if (active != null && source.id.equals(active.id)) {
+                    statusView.setText(baseStatus
+                            + " — guide des programmes non chargé "
+                            + "(aucun identifiant de chaîne dans la source)");
+                }
+            });
+            return;
+        }
+        try (Net.Response response = Net.open(epgUrl, epgAuth)) {
+            Epg loadedEpg = Epg.parse(
+                    Net.bounded(response.stream, 1024L * 1024 * 1024),
+                    wantedIds, System.currentTimeMillis());
+            runOnUiThread(() -> {
+                if (active == null || !source.id.equals(active.id)) return;
+                epg = loadedEpg;
+                statusView.setText(baseStatus + (!loadedEpg.isEmpty()
+                        ? ", guide des programmes chargé"
+                                + (loadedEpg.truncated
+                                        ? " (guide très volumineux, lecture partielle)"
+                                        : "")
+                        : " — guide des programmes vide ou illisible, "
+                                + "les chaînes restent utilisables"));
+                refreshList();
+            });
+        } catch (Throwable t) {
+            // Exception, OutOfMemoryError… : jamais fatal pour les chaînes.
+            runOnUiThread(() -> {
+                if (active == null || !source.id.equals(active.id)) return;
+                epg = null;
+                statusView.setText(baseStatus
+                        + " — guide des programmes non chargé "
+                        + "(trop volumineux ou illisible), "
+                        + "les chaînes restent utilisables");
+            });
+        }
+    }
+
+    /** Message d'erreur en français, sans jamais exposer d'URL ni d'identifiants. */
+    private String friendlyError(Exception e) {
+        if (e instanceof UnknownHostException) {
+            return "Serveur introuvable. Vérifie l'adresse du serveur et ta connexion internet.";
+        }
+        if (e instanceof SocketTimeoutException) {
+            return "Le serveur ne répond pas (délai dépassé). Réessaie plus tard.";
+        }
+        if (e instanceof SSLException) {
+            return "Problème de certificat HTTPS du serveur. "
+                    + "Si ton fournisseur ne propose que du http, utilise l'adresse http qu'il t'a donnée.";
+        }
+        String msg = e.getMessage();
+        if (msg != null && msg.startsWith("HTTP ")) {
+            return "Le serveur a répondu " + msg + ". Vérifie l'adresse et tes identifiants.";
+        }
+        if (msg != null && (msg.contains("Xtream") || msg.contains("Identifiants")
+                || msg.contains("Compte") || msg.contains("trop volumineu")
+                || msg.contains("Source gratuite"))) {
+            return msg;
+        }
+        return "Échec du chargement. Vérifie ta connexion, l'adresse de la source "
+                + "et, pour Xtream, tes identifiants.";
+    }
+
+    private void showErrorDialog(String title, String message) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    /**
+     * Bouton « Source gratuite Donbonbon » : ajoute (une seule fois) ou
+     * réactive la source gratuite fusionnée, sans saisie ni compte.
+     * Id stable : aucun doublon, favoris conservés après suppression
+     * puis ré-ajout.
+     */
+    private void activateFreeSource() {
+        Source free = null;
+        for (Source s : sources) {
+            if (FreeSource.isFreeType(s.type)
+                    || FreeSource.SOURCE_ID.equals(s.id)) {
+                free = s;
+                break;
+            }
+        }
+        if (free == null) {
+            free = new Source();
+            free.id = FreeSource.SOURCE_ID;
+            free.name = FreeSource.SOURCE_NAME;
+            free.type = FreeSource.TYPE;
+            sources.add(free);
+            store.saveSources(sources);
+        }
+        active = free;
+        store.setActiveSourceId(free.id);
+        clearCatalogForSourceSwitch();
+        emptyLayout.setVisibility(View.GONE);
+        mainLayout.setVisibility(View.VISIBLE);
+        setHeaderSource(free.displayLabel());
+        tab = "direct";
+        category = "";
+        updateTabStyles();
+        Toast.makeText(this, FreeSource.HONESTY_TEXT,
+                Toast.LENGTH_LONG).show();
+        loadActiveSource();
+    }
+
+    /**
+     * Charge les playlists publiques de la source gratuite, une par
+     * une, en flux borné. Échec d'une partie non fatal : les autres
+     * s'affichent, avec un message indiquant la partie indisponible.
+     * Échec total = exception claire en français.
+     */
+    private FreeSource.MergeResult loadFreeSourceParts() throws Exception {
+        List<FreeSource.Part> parts = new ArrayList<>();
+        for (FreeSource.Spec spec : FreeSource.SPECS) {
+            setLoading(true, "Chargement de la source gratuite : "
+                    + spec.label + "…");
+            try (Net.Response response = Net.open(spec.url)) {
+                M3uParser.Result r = M3uParser.parse(
+                        Net.bounded(response.stream, 64L * 1024 * 1024));
+                parts.add(new FreeSource.Part(
+                        spec, r.channels, r.epgUrl, r.truncated, false));
+            } catch (Throwable t) {
+                // Réseau, HTTP, taille, mémoire : partie indisponible,
+                // jamais fatal pour les autres playlists.
+                parts.add(FreeSource.Part.failure(spec));
+            }
+        }
+        FreeSource.MergeResult merged = FreeSource.merge(parts);
+        if (merged.channels.isEmpty()) {
+            throw new java.io.IOException(
+                    "Source gratuite indisponible pour le moment : aucune "
+                            + "des playlists publiques n'a répondu. Vérifie "
+                            + "ta connexion et réessaie plus tard.");
+        }
+        return merged;
+    }
+
+    // ------------------------------------------------ Mise à jour (1.6.1)
+
+    /** Version installée lue depuis le package (ex. "1.6.1"). */
+    private String installedVersionName() {
+        try {
+            String name = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            if (name != null && !name.isEmpty()) return name;
+        } catch (Exception ignored) {
+        }
+        return "0.0.0";
+    }
+
+    /**
+     * Vérifie la dernière release GitHub. Automatique (au lancement) :
+     * au plus une fois par jour, échec silencieux, version refusée non
+     * reproposée. Manuelle (bouton dans « Mes sources ») : toujours
+     * tentée, résultat toujours affiché.
+     */
+    private void checkForUpdate(final boolean manual) {
+        if (updateChecking) return;
+        long now = System.currentTimeMillis();
+        if (!manual && !UpdateChecker.autoCheckDue(
+                store.lastUpdateCheckMs(), now)) {
+            return;
+        }
+        updateChecking = true;
+        if (!manual) store.setLastUpdateCheckMs(now);
+        if (manual) {
+            Toast.makeText(this, "Vérification des mises à jour…",
+                    Toast.LENGTH_SHORT).show();
+        }
+        final String installed = installedVersionName();
+        io.execute(() -> {
+            UpdateChecker.Release release = null;
+            Exception failure = null;
+            try {
+                String json = Net.getText(
+                        UpdateChecker.LATEST_RELEASE_API, 512 * 1024);
+                release = UpdateChecker.parseReleaseJson(json);
+                if (release == null) {
+                    failure = new java.io.IOException("Réponse illisible");
+                }
+            } catch (Exception e) {
+                failure = e;
+            }
+            final UpdateChecker.Release found = release;
+            final Exception error = failure;
+            runOnUiThread(() -> {
+                updateChecking = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (error != null || found == null) {
+                    if (manual) {
+                        showErrorDialog("Mise à jour",
+                                "Impossible de vérifier les mises à jour "
+                                        + "pour le moment. Vérifie ta "
+                                        + "connexion internet et réessaie "
+                                        + "plus tard.");
+                    }
+                    return; // automatique : silencieux
+                }
+                if (UpdateChecker.shouldPrompt(found.version, installed,
+                        store.dismissedUpdateVersion(), manual)) {
+                    showUpdateAvailableDialog(found, installed);
+                } else if (manual) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Mise à jour")
+                            .setMessage("Donbonbon TV est à jour "
+                                    + "(version " + installed + ").")
+                            .setPositiveButton("OK", null)
+                            .show();
+                }
+            });
+        });
+    }
+
+    private void showUpdateAvailableDialog(UpdateChecker.Release release,
+                                           String installed) {
+        String sizeText = release.size > 0
+                ? " (" + String.format(java.util.Locale.FRANCE,
+                        "%.1f Mo", release.size / 1048576.0) + ")"
+                : "";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Nouvelle version " + release.version + " disponible")
+                .setMessage("Tu utilises la version " + installed + ".\n\n"
+                        + "« Mettre à jour » télécharge la nouvelle version"
+                        + sizeText + " puis ouvre l'installeur Android : "
+                        + "l'installation se fait par-dessus, tes sources "
+                        + "et favoris sont conservés.")
+                .setPositiveButton("Mettre à jour",
+                        (d, w) -> downloadUpdate(release))
+                .setNegativeButton("Plus tard", (d, w) ->
+                        store.setDismissedUpdateVersion(release.version))
+                .create();
+        dialog.setOnCancelListener(d ->
+                store.setDismissedUpdateVersion(release.version));
+        dialog.show();
+    }
+
+    /** Télécharge l'APK de la release dans le cache interne, avec progression. */
+    private void downloadUpdate(UpdateChecker.Release release) {
+        updateDownloadCancelled = false;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        TextView label = makeLabel(
+                "Téléchargement de la version " + release.version + "…",
+                15, TEXT);
+        ProgressBar bar = new ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        box.addView(label);
+        box.addView(bar);
+        AlertDialog progressDialog = new AlertDialog.Builder(this)
+                .setTitle("Mise à jour")
+                .setView(box)
+                .setNegativeButton("Annuler",
+                        (d, w) -> updateDownloadCancelled = true)
+                .setCancelable(false)
+                .create();
+        progressDialog.show();
+
+        io.execute(() -> {
+            File apk = null;
+            Exception failure = null;
+            try {
+                apk = downloadUpdateApk(release, percent ->
+                        runOnUiThread(() -> {
+                            bar.setProgress(percent);
+                            label.setText("Téléchargement de la version "
+                                    + release.version + "… " + percent + " %");
+                        }));
+            } catch (Exception e) {
+                failure = e;
+            }
+            final File downloaded = apk;
+            final Exception error = failure;
+            runOnUiThread(() -> {
+                progressDialog.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (updateDownloadCancelled) {
+                    Toast.makeText(this, "Téléchargement annulé",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (error != null || downloaded == null) {
+                    showErrorDialog("Mise à jour",
+                            "Le téléchargement de la mise à jour a échoué. "
+                                    + "Vérifie ta connexion internet et "
+                                    + "réessaie plus tard.");
+                    return;
+                }
+                installUpdate(downloaded);
+            });
+        });
+    }
+
+    private interface ProgressListener {
+        void onPercent(int percent);
+    }
+
+    /**
+     * Téléchargement borné (100 Mio max) vers cache/updates/, taille
+     * vérifiée quand l'API la donne, signature ZIP (PK) contrôlée.
+     */
+    private File downloadUpdateApk(UpdateChecker.Release release,
+                                   ProgressListener progress) throws Exception {
+        File dir = new File(getCacheDir(), "updates");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new java.io.IOException("Cache indisponible");
+        }
+        File target = new File(dir, UpdateChecker.ASSET_NAME);
+        File partial = new File(dir, UpdateChecker.ASSET_NAME + ".part");
+        long total = release.size;
+        long done = 0;
+        int lastPercent = -1;
+        try (Net.Response response = Net.open(release.downloadUrl);
+             FileOutputStream out = new FileOutputStream(partial)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = response.stream.read(buf)) != -1) {
+                if (updateDownloadCancelled) {
+                    throw new java.io.IOException("Annulé");
+                }
+                done += n;
+                if (done > 100L * 1024 * 1024) {
+                    throw new java.io.IOException("Fichier trop volumineux");
+                }
+                out.write(buf, 0, n);
+                if (total > 0) {
+                    int percent = (int) Math.min(100, done * 100 / total);
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        progress.onPercent(percent);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            //noinspection ResultOfMethodCallIgnored
+            partial.delete();
+            throw e;
+        }
+        if (total > 0 && done != total) {
+            //noinspection ResultOfMethodCallIgnored
+            partial.delete();
+            throw new java.io.IOException("Téléchargement incomplet");
+        }
+        try (java.io.FileInputStream in = new java.io.FileInputStream(partial)) {
+            if (in.read() != 'P' || in.read() != 'K') {
+                //noinspection ResultOfMethodCallIgnored
+                partial.delete();
+                throw new java.io.IOException("Fichier illisible");
+            }
+        }
+        if (target.exists() && !target.delete()) {
+            throw new java.io.IOException("Cache indisponible");
+        }
+        if (!partial.renameTo(target)) {
+            throw new java.io.IOException("Cache indisponible");
+        }
+        progress.onPercent(100);
+        return target;
+    }
+
+    /** Autorisation « installer des apps inconnues » (Android 8+). */
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void installUpdate(File apk) {
+        if (!canInstallPackages()) {
+            pendingUpdateApk = apk;
+            new AlertDialog.Builder(this)
+                    .setTitle("Autorisation nécessaire")
+                    .setMessage("Android doit autoriser Donbonbon TV à "
+                            + "installer la mise à jour. Dans les réglages "
+                            + "qui vont s'ouvrir, active « Autoriser "
+                            + "depuis cette source », puis reviens ici : "
+                            + "l'installation démarrera.")
+                    .setPositiveButton("Ouvrir les réglages", (d, w) -> {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception e) {
+                            showErrorDialog("Mise à jour",
+                                    "Impossible d'ouvrir les réglages. "
+                                            + "Autorise l'installation depuis "
+                                            + "Donbonbon TV dans les réglages "
+                                            + "Android, puis réessaie.");
+                        }
+                    })
+                    .setNegativeButton("Plus tard",
+                            (d, w) -> pendingUpdateApk = null)
+                    .show();
+            return;
+        }
+        launchUpdateInstaller(apk);
+    }
+
+    /** Ouvre l'installeur Android (confirmation utilisateur requise). */
+    private void launchUpdateInstaller(File apk) {
+        try {
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                    this, "be.donbonbon.tv.fileprovider", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri,
+                    "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+        } catch (Exception e) {
+            showErrorDialog("Mise à jour",
+                    "Impossible d'ouvrir l'installeur Android pour "
+                            + "cette mise à jour.");
+        }
+    }
+
+    private void showSourcesDialog() {
+        stopPreview();
+        List<String> labels = new ArrayList<>();
+        // Bouton source gratuite aussi dans la gestion des sources.
+        labels.add("＋ " + FreeSource.BUTTON_LABEL);
+        for (Source s : sources) {
+            labels.add((active != null && s.id.equals(active.id) ? "● " : "○ ") + s.displayLabel());
+        }
+        labels.add("⤓ Importer depuis USB/fichier…");
+        labels.add("⟳ Vérifier les mises à jour (version "
+                + installedVersionName() + ")");
+        new AlertDialog.Builder(this)
+                .setTitle("Mes sources")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which == 0) {
+                        activateFreeSource();
+                        return;
+                    }
+                    if (which == labels.size() - 1) {
+                        checkForUpdate(true);
+                        return;
+                    }
+                    if (which == labels.size() - 2) {
+                        showImportSourcePicker();
+                        return;
+                    }
+                    showSourceActionsDialog(sources.get(which - 1));
+                })
+                .setPositiveButton("Ajouter une source", (d, w) -> showAddSourceDialog())
+                .setNeutralButton("Supprimer…", (d, w) -> showDeleteSourceDialog())
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+
+    /** Actions sur une source : utiliser, modifier (personnelles
+     *  uniquement, jamais la source gratuite intégrée), supprimer. */
+    private void showSourceActionsDialog(Source source) {
+        boolean free = FreeSource.isFreeType(source.type)
+                || FreeSource.SOURCE_ID.equals(source.id);
+        String[] actions = free
+                ? new String[]{"Utiliser", "Supprimer"}
+                : new String[]{"Utiliser", "Modifier", "Supprimer"};
+        new AlertDialog.Builder(this)
+                .setTitle(source.displayLabel())
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 0) {
+                        active = source;
+                        store.setActiveSourceId(active.id);
+                        clearCatalogForSourceSwitch();
+                        emptyLayout.setVisibility(View.GONE);
+                        mainLayout.setVisibility(View.VISIBLE);
+                        setHeaderSource(active.displayLabel());
+                        tab = "direct";
+                        category = "";
+                        updateTabStyles();
+                        loadActiveSource();
+                    } else if (!free && which == 1) {
+                        showEditSourceDialog(source);
+                    } else {
+                        confirmDeleteSource(source);
+                    }
+                })
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    private void confirmDeleteSource(Source victim) {
+        new AlertDialog.Builder(this)
+                .setTitle("Supprimer la source")
+                .setMessage("Supprimer « " + victim.displayLabel() + " » de cet appareil ?")
+                .setPositiveButton("Supprimer", (d2, w2) -> {
+                    sources.remove(victim);
+                    store.saveSources(sources);
+                    if (active != null && active.id.equals(victim.id)) {
+                        store.setActiveSourceId("");
+                        live = new ArrayList<>();
+                        vod = new ArrayList<>();
+                    }
+                    reloadSourcesAndLoad();
+                })
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    private void showDeleteSourceDialog() {
+        List<String> labels = new ArrayList<>();
+        for (Source s : sources) labels.add(s.displayLabel());
+        new AlertDialog.Builder(this)
+                .setTitle("Supprimer quelle source ?")
+                .setItems(labels.toArray(new String[0]),
+                        (dialog, which) -> confirmDeleteSource(sources.get(which)))
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    private void showAddSourceDialog() {
+        showSourceDialog(null);
+    }
+
+    /** Modification d'une source personnelle existante : formulaire
+     *  pré-rempli, sauvegarde en place (même id, favoris/récents
+     *  conservés). La source gratuite intégrée n'est pas modifiable. */
+    private void showEditSourceDialog(Source existing) {
+        if (existing == null || FreeSource.isFreeType(existing.type)
+                || FreeSource.SOURCE_ID.equals(existing.id)) return;
+        showSourceDialog(existing);
+    }
+
+    private void showSourceDialog(Source existing) {
+        boolean editing = existing != null;
+        pendingM3uContent = editing && existing.m3uContent != null
+                ? existing.m3uContent : "";
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(12), dp(20), dp(12));
+        form.setBackgroundColor(BG);
+        scroll.addView(form);
+
+        form.addView(makeLabel("Type de source", 15, TEXT));
+        RadioGroup typeGroup = new RadioGroup(this);
+        typeGroup.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton radioM3u = new RadioButton(this);
+        radioM3u.setText("Playlist M3U");
+        radioM3u.setTextColor(TEXT);
+        RadioButton radioXtream = new RadioButton(this);
+        radioXtream.setText("Xtream Codes");
+        radioXtream.setTextColor(TEXT);
+        typeGroup.addView(radioM3u);
+        typeGroup.addView(radioXtream);
+        if (editing && "xtream".equals(existing.type)) {
+            radioXtream.setChecked(true);
+        } else {
+            radioM3u.setChecked(true);
+        }
+        form.addView(typeGroup);
+
+        // Nom + URL toujours présents, quel que soit le type et
+        // l'état de la case identifiants (ajout David, 2026-12-21).
+        EditText nameField = makeField("Nom de la source (ex. Maison)", false);
+        nameField.setInputType(InputType.TYPE_CLASS_TEXT);
+        if (editing) nameField.setText(existing.name);
+        form.addView(nameField);
+
+        EditText urlField = makeField(
+                "Adresse (URL) — playlist M3U ou serveur Xtream", false);
+        if (editing) {
+            urlField.setText("xtream".equals(existing.type)
+                    ? existing.server : existing.m3uUrl);
+        }
+        form.addView(urlField);
+        form.addView(makeLabel(
+                "Sans identifiants, l'adresse est utilisée telle quelle : "
+                        + "playlist M3U directe, adresse complète déjà "
+                        + "fournie, ou serveur Xtream qui accepte l'accès "
+                        + "sans connexion.",
+                13, MUTED));
+
+        // Case « Utiliser des identifiants » : décochée par défaut en
+        // création ; en modification elle reflète l'état enregistré
+        // (anciennes sources avec identifiants = cochée). Décochée :
+        // champs masqués, désactivés et non requis. Cochée : requis.
+        CheckBox credentialsCheck = new CheckBox(this);
+        credentialsCheck.setText("Utiliser des identifiants");
+        credentialsCheck.setTextColor(TEXT);
+        credentialsCheck.setChecked(editing && existing.useCredentials);
+        form.addView(credentialsCheck);
+        EditText userField = makeField("Nom d'utilisateur", false);
+        userField.setInputType(InputType.TYPE_CLASS_TEXT);
+        if (editing) userField.setText(existing.username);
+        form.addView(userField);
+        EditText passField = makeField("Mot de passe", true);
+        if (editing) passField.setText(existing.password);
+        form.addView(passField);
+        Runnable updateCredentialsFields = () -> {
+            boolean use = credentialsCheck.isChecked();
+            userField.setVisibility(use ? View.VISIBLE : View.GONE);
+            passField.setVisibility(use ? View.VISIBLE : View.GONE);
+            userField.setEnabled(use);
+            passField.setEnabled(use);
+        };
+        credentialsCheck.setOnCheckedChangeListener(
+                (button, checked) -> updateCredentialsFields.run());
+        updateCredentialsFields.run();
+
+        // --- Section M3U ---
+        LinearLayout m3uSection = new LinearLayout(this);
+        m3uSection.setOrientation(LinearLayout.VERTICAL);
+        EditText m3uEpgField = makeField("Adresse du guide EPG XMLTV (optionnel)", false);
+        if (editing) m3uEpgField.setText(existing.epgUrl);
+        m3uSection.addView(m3uEpgField);
+        pendingM3uLabel = makeLabel(editing && !pendingM3uContent.isEmpty()
+                ? "Contenu collé / fichier local actuel : "
+                        + pendingM3uContent.length() + " caractères"
+                : "Ou bien : contenu collé / fichier local", 13, MUTED);
+        m3uSection.addView(pendingM3uLabel);
+        LinearLayout m3uButtons = new LinearLayout(this);
+        Button pasteBtn = makeButton("Coller le contenu");
+        pasteBtn.setOnClickListener(v -> showPasteDialog());
+        m3uButtons.addView(pasteBtn);
+        Button fileBtn = makeButton("Fichier local…");
+        fileBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.setType("*/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent, REQ_FILE);
+        });
+        m3uButtons.addView(fileBtn);
+        m3uSection.addView(m3uButtons);
+        form.addView(m3uSection);
+
+        // --- Section Xtream ---
+        LinearLayout xtreamSection = new LinearLayout(this);
+        xtreamSection.setOrientation(LinearLayout.VERTICAL);
+        xtreamSection.setVisibility(editing && "xtream".equals(existing.type)
+                ? View.VISIBLE : View.GONE);
+        if (editing && "xtream".equals(existing.type)) {
+            m3uSection.setVisibility(View.GONE);
+        }
+        CheckBox epgCheck = new CheckBox(this);
+        epgCheck.setText("Guide des programmes du fournisseur (EPG)");
+        epgCheck.setTextColor(TEXT);
+        epgCheck.setChecked(!editing || existing.xtreamEpg);
+        xtreamSection.addView(epgCheck);
+        TextView httpWarning = makeLabel(
+                "⚠ Si ton serveur est en http (sans « s »), les échanges "
+                        + "avec ce serveur ne sont pas chiffrés. "
+                        + "Préfère l'adresse https si ton fournisseur la propose.",
+                13, 0xFFFFC46B);
+        xtreamSection.addView(httpWarning);
+        form.addView(xtreamSection);
+
+        typeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            boolean xtream = checkedId == radioXtream.getId();
+            m3uSection.setVisibility(xtream ? View.GONE : View.VISIBLE);
+            xtreamSection.setVisibility(xtream ? View.VISIBLE : View.GONE);
+        });
+
+        form.addView(makeLabel(
+                "Tes données restent sur cet appareil, chiffrées. "
+                        + "Elles ne sont envoyées qu'au serveur que tu indiques ici.",
+                13, MUTED));
+
+        new AlertDialog.Builder(this)
+                .setTitle(editing ? "Modifier la source" : "Ajouter une source")
+                .setView(scroll)
+                .setPositiveButton(editing ? "Enregistrer" : "Ajouter", (dialog, which) -> {
+                    // Validation d'abord, sans toucher à la source
+                    // existante : un échec ne corrompt rien.
+                    String name = nameField.getText().toString().trim();
+                    if (name.isEmpty()) name = "Ma source";
+                    boolean xtream = radioXtream.isChecked();
+                    String url = urlField.getText().toString().trim();
+                    boolean useCredentials = credentialsCheck.isChecked();
+                    // Décochée : identifiants effacés à l'enregistrement,
+                    // même s'ils existaient avant la modification.
+                    String username = SourceCredentials.effectiveUsername(
+                            useCredentials,
+                            userField.getText().toString());
+                    String password = SourceCredentials.effectivePassword(
+                            useCredentials,
+                            passField.getText().toString());
+                    String epgUrl = m3uEpgField.getText().toString().trim();
+                    if (xtream && url.isEmpty()) {
+                        Toast.makeText(this,
+                                "L'adresse (URL) du serveur est requise.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!xtream && url.isEmpty()
+                            && pendingM3uContent.trim().isEmpty()) {
+                        Toast.makeText(this,
+                                "Indique l'adresse de la playlist, ou colle son contenu, ou choisis un fichier.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!SourceCredentials.credentialsValid(
+                            useCredentials, username, password)) {
+                        Toast.makeText(this,
+                                "Identifiant et mot de passe sont requis "
+                                        + "quand « Utiliser des identifiants » "
+                                        + "est coché.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    // Sauvegarde en place si modification : même objet,
+                    // même id, aucun doublon, favoris/récents intacts.
+                    Source s = editing ? existing : new Source();
+                    s.name = name;
+                    s.useCredentials = useCredentials;
+                    s.username = username;
+                    s.password = password;
+                    if (xtream) {
+                        s.type = "xtream";
+                        s.server = url;
+                        s.xtreamEpg = epgCheck.isChecked();
+                        s.m3uUrl = "";
+                        s.m3uContent = "";
+                        s.epgUrl = "";
+                    } else {
+                        s.type = "m3u";
+                        s.m3uUrl = url;
+                        s.epgUrl = epgUrl;
+                        s.m3uContent = pendingM3uContent;
+                        s.server = "";
+                    }
+                    if (s.isCleartext()) {
+                        Toast.makeText(this, xtream && useCredentials
+                                ? "Attention : serveur en http, identifiants non chiffrés en transit."
+                                : "Attention : adresse en http (non chiffrée).",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    if (!editing) sources.add(s);
+                    store.saveSources(sources);
+                    boolean wasActive = active != null && s.id.equals(active.id);
+                    if (editing && !wasActive) {
+                        Toast.makeText(this, "Source modifiée.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    store.setActiveSourceId(s.id);
+                    active = s;
+                    loadingSourceId = null; // forcer le rechargement
+                    clearCatalogForSourceSwitch();
+                    emptyLayout.setVisibility(View.GONE);
+                    mainLayout.setVisibility(View.VISIBLE);
+                    setHeaderSource(s.displayLabel());
+                    tab = "direct";
+                    category = "";
+                    updateTabStyles();
+                    loadActiveSource();
+                })
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    private void showPasteDialog() {
+        EditText paste = new EditText(this);
+        paste.setHint("#EXTM3U\n#EXTINF:-1,Ma chaîne\nhttps://…");
+        paste.setHintTextColor(MUTED);
+        paste.setTextColor(TEXT);
+        paste.setBackgroundColor(PANEL);
+        paste.setMinLines(8);
+        paste.setGravity(Gravity.TOP);
+        new AlertDialog.Builder(this)
+                .setTitle("Coller le contenu de la playlist M3U")
+                .setView(paste)
+                .setPositiveButton("Utiliser ce contenu", (d, w) -> {
+                    String content = paste.getText().toString();
+                    if (content.length() > 20_000_000) {
+                        Toast.makeText(this,
+                                "Contenu trop volumineux à coller (plus de "
+                                        + "20 millions de caractères). "
+                                        + "Utilise plutôt l'adresse (URL) "
+                                        + "de la playlist.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    pendingM3uContent = content;
+                    if (pendingM3uLabel != null) {
+                        pendingM3uLabel.setText("Contenu collé : "
+                                + pendingM3uContent.length() + " caractères");
+                    }
+                })
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    /** Import d'une source pré-enregistrée depuis un fichier JSON
+     *  séparé (clé USB…), choisi par l'utilisateur : aucun scan
+     *  automatique, aucune permission de stockage large. Le fichier
+     *  rempli peut contenir des identifiants : il n'est ni inclus
+     *  dans l'APK, ni journalisé, ni recopié ailleurs ; les sources
+     *  importées rejoignent le stockage chiffré de l'appareil. */
+    private void showImportSourcePicker() {
+        stopPreview();
+        new AlertDialog.Builder(this)
+                .setTitle("Importer depuis USB/fichier")
+                .setMessage("Choisis ton fichier de configuration "
+                        + "(donbonbon-source.json) sur la clé USB ou "
+                        + "l'appareil. S'il contient tes identifiants, "
+                        + "garde ce fichier privé : ne le partage pas.")
+                .setPositiveButton("Choisir le fichier…", (d, w) -> {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.setType("*/*");
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(intent, REQ_IMPORT);
+                })
+                .setNegativeButton("Annuler", null)
+                .show();
+    }
+
+    private void importSourcesFrom(String json) {
+        List<SourceImport.Imported> imported;
+        try {
+            imported = SourceImport.parse(json);
+        } catch (IllegalArgumentException e) {
+            showErrorDialog("Import impossible", e.getMessage());
+            return;
+        }
+        java.util.Set<String> existing = new java.util.HashSet<>();
+        for (Source s : sources) {
+            String url = "xtream".equals(s.type) ? s.server : s.m3uUrl;
+            existing.add(s.type + "|" + (url == null ? ""
+                    : url.trim().toLowerCase(java.util.Locale.ROOT))
+                    + "|" + (s.username == null ? ""
+                    : s.username.trim().toLowerCase(java.util.Locale.ROOT)));
+        }
+        Source firstAdded = null;
+        int added = 0;
+        int skipped = 0;
+        for (SourceImport.Imported imp : imported) {
+            if (existing.contains(imp.dedupeKey())) {
+                skipped++;
+                continue;
+            }
+            Source s = new Source();
+            s.name = imp.name;
+            s.type = imp.type;
+            s.useCredentials = imp.useCredentials;
+            s.username = imp.username;
+            s.password = imp.password;
+            if ("xtream".equals(imp.type)) {
+                s.server = imp.url;
+                s.xtreamEpg = imp.xtreamEpg;
+            } else {
+                s.m3uUrl = imp.url;
+                s.epgUrl = imp.epgUrl;
+            }
+            sources.add(s);
+            existing.add(imp.dedupeKey());
+            if (firstAdded == null) firstAdded = s;
+            added++;
+        }
+        if (added > 0) store.saveSources(sources);
+        Toast.makeText(this, added + " source(s) importée(s)"
+                        + (skipped > 0
+                                ? ", " + skipped + " déjà présente(s)" : "")
+                        + ".",
+                Toast.LENGTH_LONG).show();
+        if (firstAdded != null) {
+            active = firstAdded;
+            store.setActiveSourceId(active.id);
+            loadingSourceId = null;
+            clearCatalogForSourceSwitch();
+            emptyLayout.setVisibility(View.GONE);
+            mainLayout.setVisibility(View.VISIBLE);
+            setHeaderSource(active.displayLabel());
+            tab = "direct";
+            category = "";
+            updateTabStyles();
+            loadActiveSource();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT && resultCode == RESULT_OK
+                && data != null) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            io.execute(() -> {
+                try (InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    boolean tooBig = false;
+                    while (in != null && (n = in.read(buf)) != -1) {
+                        if (out.size() + n > SourceImport.MAX_BYTES) {
+                            tooBig = true;
+                            break;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    if (tooBig) {
+                        runOnUiThread(() -> showErrorDialog(
+                                "Import impossible",
+                                "Fichier de configuration trop volumineux."));
+                        return;
+                    }
+                    String json = out.toString("UTF-8");
+                    runOnUiThread(() -> importSourcesFrom(json));
+                } catch (Exception e) {
+                    runOnUiThread(() -> showErrorDialog("Import impossible",
+                            "Impossible de lire ce fichier."));
+                }
+            });
+            return;
+        }
+        if (requestCode == REQ_FILE && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            io.execute(() -> {
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    boolean tooBig = false;
+                    while (in != null && (n = in.read(buf)) != -1) {
+                        if (out.size() + n > 20_000_000) {
+                            tooBig = true;
+                            break;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    if (tooBig) {
+                        runOnUiThread(() -> Toast.makeText(this,
+                                "Fichier trop volumineux (plus de 20 Mio). "
+                                        + "Utilise plutôt l'adresse (URL) "
+                                        + "de la playlist.",
+                                Toast.LENGTH_LONG).show());
+                        return;
+                    }
+                    String content = out.toString("UTF-8");
+                    runOnUiThread(() -> {
+                        pendingM3uContent = content;
+                        if (pendingM3uLabel != null) {
+                            pendingM3uLabel.setText("Fichier local chargé : "
+                                    + content.length() + " caractères");
+                        }
+                        Toast.makeText(this, "Fichier de playlist chargé",
+                                Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "Impossible de lire ce fichier.", Toast.LENGTH_LONG).show());
+                }
+            });
+        }
+    }
+
+    private void showPrivacyDialog() {
+        String message =
+                "Personne d'autre n'a accès à l'application ni aux données saisies.\n\n"
+                + "• Aucun compte, aucun serveur à nous, aucune publicité, "
+                + "aucun outil de mesure ou de tracking.\n"
+                + "• Tes sources, identifiants Xtream, favoris et récents restent "
+                + "uniquement sur cet appareil, dans un stockage chiffré "
+                + "(clé Android Keystore). Ils ne sont jamais affichés après saisie "
+                + "et ne sont pas inclus dans les sauvegardes Android.\n"
+                + "• Le réseau ne va que vers les serveurs que TU choisis : "
+                + "playlist M3U, serveur Xtream, guide EPG, logos et flux vidéo. "
+                + "Si tu touches « Source gratuite Donbonbon », l'application "
+                + "lit les playlists publiques iptv-org (dont les chaînes "
+                + "Films/Séries), Free-TV et domaine public, le catalogue "
+                + "public Internet Archive (archive.org, recherche "
+                + "Films/Séries classiques), puis les flux que tu ouvres. "
+                + "Ce fournisseur voit forcément ton adresse IP et, pour Xtream, "
+                + "les identifiants envoyés à son propre serveur pour te connecter. "
+                + "Aucun autre destinataire, sauf la vérification de "
+                + "mise à jour : un simple GET public vers GitHub "
+                + "(api.github.com), au plus une fois par jour ou sur "
+                + "demande, sans compte et sans aucune donnée envoyée ; "
+                + "GitHub voit alors ton adresse IP, comme tout site "
+                + "contacté.\n"
+                + "• Si ton serveur est en http (sans « s »), les identifiants "
+                + "transitent sans chiffrement vers ce serveur : préfère https "
+                + "quand ton fournisseur le propose.\n"
+                + "• Permissions : internet et état du réseau pour "
+                + "joindre tes serveurs et lire les flux, plus "
+                + "l'installation de la mise à jour téléchargée "
+                + "(Android te demandera toujours confirmation).\n\n"
+                + "Si tu transmets l'application à quelqu'un, envoie seulement "
+                + "le fichier APK : chacun saisit sa propre source légale. "
+                + "Ne partage jamais tes identifiants Xtream ni ta playlist personnelle.";
+        new AlertDialog.Builder(this)
+                .setTitle("Confidentialité")
+                .setMessage(message)
+                .setPositiveButton("Compris", null)
+                .show();
+    }
+
+    // --------------------------------------------------------------- Listes
+
+    private List<Channel> baseList() {
+        switch (tab) {
+            case "films":
+                return vod;
+            case "series":
+                return series;
+            case "replay": {
+                List<Channel> out = new ArrayList<>();
+                for (Channel c : live) if (c.hasReplay()) out.add(c);
+                return out;
+            }
+            case "favoris":
+                return resolve(store.favorites());
+            case "recents":
+                return resolve(store.recents());
+            default:
+                return live;
+        }
+    }
+
+    private List<Channel> resolve(List<Store.Entry> entries) {
+        List<Channel> out = new ArrayList<>();
+        for (Store.Entry e : entries) {
+            Channel c = channelByKey.get(e.key);
+            if (c != null) out.add(c);
+        }
+        return out;
+    }
+
+    private void refreshCategories() {
+        Set<String> groups = new LinkedHashSet<>();
+        if ("films".equals(tab) && !vodCategories.isEmpty()) {
+            groups.addAll(vodCategories.values());
+        } else if ("series".equals(tab) && !seriesCategories.isEmpty()) {
+            groups.addAll(seriesCategories.values());
+        } else {
+            for (Channel c : baseList()) {
+                if (c.group != null && !c.group.trim().isEmpty()) {
+                    groups.add(c.group.trim());
+                }
+            }
+        }
+        List<String> items = new ArrayList<>();
+        items.add("Toutes les catégories");
+        items.addAll(groups);
+        ArrayAdapter<String> spinnerAdapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, items) {
+            @Override
+            public View getView(int pos, View convertView, ViewGroup parent) {
+                TextView t = (TextView) super.getView(pos, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return t;
+            }
+
+            @Override
+            public View getDropDownView(int pos, View convertView, ViewGroup parent) {
+                TextView t = (TextView) super.getDropDownView(pos, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setBackgroundColor(PANEL);
+                t.setPadding(dp(12), dp(12), dp(12), dp(12));
+                return t;
+            }
+        };
+        spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        categorySpinner.setAdapter(spinnerAdapter);
+        // Catégorie courante préservée (ex. arrivée d'une page
+        // Internet Archive) ; bascule d'onglet/source = category ""
+        // déjà remise à zéro par l'appelant.
+        int selected = category.isEmpty() ? 0 : items.indexOf(category);
+        categorySpinner.setSelection(Math.max(0, selected));
+    }
+
+    private void refreshList() {
+        if (adapter == null) return;
+        List<Channel> filtered;
+        if (isCatalogTab()) {
+            boolean m3u = active != null && !"xtream".equals(active.type);
+            if ("series".equals(tab) && isFreeActive()) {
+                // Séries gratuites regroupées : recherche/tri/année
+                // sur les séries ; les séries Internet Archive ont
+                // déjà été cherchées par titre côté API, le filtre
+                // local ne doit pas les écarter si le mot cherché
+                // était dans un titre d'épisode.
+                filtered = CatalogFilter.filterAndSort(baseList(),
+                        category, "", currentYear(), currentSort(), m3u);
+                filtered.removeIf(c -> !c.groupedArchive
+                        && !CatalogFilter.matchesQuery(c, query));
+            } else {
+                filtered = CatalogFilter.filterAndSort(baseList(), category,
+                        query, currentYear(), currentSort(), m3u);
+            }
+        } else {
+            filtered = new ArrayList<>();
+            for (Channel c : baseList()) {
+                if (!category.isEmpty()
+                        && !category.equals(c.group == null ? "" : c.group.trim())) {
+                    continue;
+                }
+                if (!CatalogFilter.matchesQuery(c, query)) continue;
+                filtered.add(c);
+            }
+        }
+        // Rendu borné : on n'affiche qu'une page à la fois, bouton
+        // « Afficher plus » pour la suite (gros catalogues fluides).
+        int total = filtered.size();
+        lastFilteredTotal = total;
+        displayed = total > displayLimit
+                ? new ArrayList<>(filtered.subList(0, displayLimit))
+                : filtered;
+        if (moreButton != null) {
+            boolean seriesTab = "series".equals(tab);
+            String iaGroup = seriesTab
+                    ? InternetArchive.SERIES_GROUP
+                    : InternetArchive.FILMS_GROUP;
+            boolean iaMore = isFreeActive() && isCatalogTab()
+                    && (category.isEmpty() || iaGroup.equals(category))
+                    && archiveHasMore(seriesTab)
+                    && !(seriesTab ? iaSeriesLoading : iaFilmsLoading);
+            if (total > displayLimit) {
+                moreButton.setVisibility(View.VISIBLE);
+                moreButton.setText("Afficher plus (" + displayed.size()
+                        + " / " + total + ")");
+            } else if (iaMore) {
+                moreButton.setVisibility(View.VISIBLE);
+                moreButton.setText("Charger plus Internet Archive ("
+                        + archiveLoadedCount(seriesTab) + " / "
+                        + (seriesTab ? iaSeriesTotal : iaFilmsTotal) + ")");
+            } else {
+                moreButton.setVisibility(View.GONE);
+            }
+        }
+        if (resultCountView != null) {
+            String label = "films".equals(tab) ? "film(s)"
+                    : "series".equals(tab) ? "série(s)" : "élément(s)";
+            String scope = "";
+            if (isCatalogTab() && isFreeActive()) {
+                boolean seriesTab = "series".equals(tab);
+                int iaTotal = seriesTab ? iaSeriesTotal : iaFilmsTotal;
+                boolean iaLoading = seriesTab
+                        ? iaSeriesLoading : iaFilmsLoading;
+                if (iaLoading) {
+                    scope = " — Internet Archive en chargement…";
+                } else if (iaTotal >= 0) {
+                    scope = " — Internet Archive : "
+                            + archiveLoadedCount(seriesTab)
+                            + " / " + iaTotal + " chargé(s)"
+                            + (seriesTab
+                                    ? ", regroupés en "
+                                            + iaGroupedSeriesCount()
+                                            + " série(s)"
+                                    : "");
+                }
+            } else if (isCatalogTab() && active != null
+                    && "xtream".equals(active.type)) {
+                boolean complete = "films".equals(tab)
+                        ? vodCatalogComplete : seriesCatalogComplete;
+                boolean loading = "films".equals(tab)
+                        ? vodCatalogLoading : seriesCatalogLoading;
+                scope = loading ? " — catalogue complet en chargement…"
+                        : complete ? " — catalogue complet"
+                        : " — catalogue pas encore chargé";
+            }
+            resultCountView.setText(total + " résultat(s) " + label
+                    + (displayed.size() < total
+                            ? ", " + displayed.size() + " affiché(s)" : "")
+                    + scope);
+        }
+        adapter.notifyDataSetChanged();
+        updateContentLayout();
+        if (isCatalogTab()) {
+            stopPreview();
+            buildCatalogRows();
+        } else if ("direct".equals(tab)) {
+            schedulePreviewForSelection();
+        } else {
+            stopPreview();
+        }
+        if (active != null && displayed.isEmpty()
+                && progress.getVisibility() != View.VISIBLE) {
+            if ("films".equals(tab)) {
+                statusView.setText(vod.isEmpty()
+                        ? "Aucun film chargé pour l'instant (catalogue en chargement, ou source sans films)."
+                        : "Aucun film ne correspond à la recherche ou aux filtres.");
+            } else if ("series".equals(tab)) {
+                statusView.setText(series.isEmpty()
+                        ? "Aucune série chargée pour l'instant (catalogue en chargement, ou source sans séries)."
+                        : "Aucune série ne correspond à la recherche ou aux filtres.");
+            } else if ("replay".equals(tab)) {
+                statusView.setText("Aucune chaîne avec replay dans cette source.");
+            } else if ("favoris".equals(tab)) {
+                statusView.setText("Aucun favori pour l'instant. Appui long sur une chaîne pour l'ajouter.");
+            } else if ("recents".equals(tab)) {
+                statusView.setText("Aucun élément récent pour l'instant.");
+            }
+        }
+    }
+
+    // Anti-double-déclenchement : le clic tactile peut arriver par
+    // l'écouteur explicite de la ligne, le D-pad par onItemClick ;
+    // un même élément ne doit s'ouvrir qu'une fois.
+    private long lastOpenMs;
+    private String lastOpenKey = "";
+
+    private boolean alreadyOpening(String key) {
+        long now = System.currentTimeMillis();
+        if (key.equals(lastOpenKey) && now - lastOpenMs < 900) return true;
+        lastOpenKey = key;
+        lastOpenMs = now;
+        return false;
+    }
+
+    private boolean playableUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim().toLowerCase(java.util.Locale.ROOT);
+        return u.startsWith("http://") || u.startsWith("https://")
+                || u.startsWith("rtsp://");
+    }
+
+    private void playAt(int pos) {
+        if (pos < 0 || pos >= displayed.size()) return;
+        Channel chosen = displayed.get(pos);
+        if (alreadyOpening(tab + ":" + pos + ":" + chosen.name)) return;
+        // Plein écran sur la chaîne en aperçu : le lecteur d'aperçu
+        // est transmis tel quel au lecteur plein écran (même flux,
+        // pas de reconnexion). Sinon l'aperçu s'arrête d'abord :
+        // une seule connexion flux à la fois.
+        boolean handoff = "direct".equals(tab) && previewPlayer != null
+                && chosen.key().equals(previewStartedKey);
+        if (!handoff) stopPreview();
+        if ("series".equals(tab) || (chosen.series && chosen.url.isEmpty())) {
+            Toast.makeText(this, "Ouverture de " + chosen.name + "…",
+                    Toast.LENGTH_SHORT).show();
+            showSeriesDialog(chosen);
+            return;
+        }
+        if ("replay".equals(tab)) {
+            Toast.makeText(this, "Replay — " + chosen.name + "…",
+                    Toast.LENGTH_SHORT).show();
+            showReplayDialog(chosen);
+            return;
+        }
+        if (!chosen.archiveId.isEmpty() && chosen.url.isEmpty()) {
+            playArchiveFilm(chosen);
+            return;
+        }
+        if (!playableUrl(chosen.url)) {
+            showErrorDialog("Flux indisponible",
+                    "« " + chosen.name + " » n'a pas de lien de lecture "
+                            + "utilisable dans ta source. Essaie un autre "
+                            + "élément, ou resynchronise la source.");
+            return;
+        }
+        Toast.makeText(this, "Ouverture de " + chosen.name + "…",
+                Toast.LENGTH_SHORT).show();
+        PlaylistHolder.channels = new ArrayList<>(displayed);
+        PlaylistHolder.index = pos;
+        store.addRecent(chosen);
+        if (handoff) {
+            cancelPendingPreview();
+            if (previewListener != null) {
+                previewPlayer.removeListener(previewListener);
+            }
+            previewView.setPlayer(null);
+            PlaylistHolder.handoffPlayer = previewPlayer;
+            PlaylistHolder.handoffKey = chosen.key();
+            previewPlayer = null;
+            previewChannel = null;
+            previewStartedKey = "";
+        }
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    // ------------------------------------- Aperçu Direct (refonte)
+
+    private boolean isWideLayout() {
+        return getResources().getConfiguration().screenWidthDp >= 600;
+    }
+
+    /** Bascule liste+aperçu / rangées catalogue et orientation
+     *  selon la largeur : côte à côte si large (TV, paysage),
+     *  aperçu en haut + liste dessous si étroit (téléphone). */
+    private void updateContentLayout() {
+        if (directLayout == null || catalogLayout == null) return;
+        boolean catalog = isCatalogTab();
+        catalogLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
+        directLayout.setVisibility(catalog ? View.GONE : View.VISIBLE);
+        boolean wide = isWideLayout();
+        if (lastWideLayout == null || lastWideLayout != wide) {
+            lastWideLayout = wide;
+            directLayout.removeAllViews();
+            if (wide) {
+                directLayout.setOrientation(LinearLayout.HORIZONTAL);
+                listView.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f));
+                previewPanel.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                previewView.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+                directLayout.addView(listView);
+                directLayout.addView(previewPanel);
+            } else {
+                directLayout.setOrientation(LinearLayout.VERTICAL);
+                previewPanel.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                previewView.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(180)));
+                listView.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                directLayout.addView(previewPanel);
+                directLayout.addView(listView);
+            }
+            heroPoster.setLayoutParams(new LinearLayout.LayoutParams(
+                    wide ? dp(120) : dp(84), wide ? dp(180) : dp(126)));
+        }
+        previewPanel.setVisibility("direct".equals(tab)
+                ? View.VISIBLE : View.GONE);
+    }
+
+    /** Clic tactile sur une ligne : en Direct, premier toucher =
+     *  sélection + aperçu, toucher à nouveau la même chaîne (ou
+     *  l'aperçu) = plein écran. Autres onglets : ouverture directe.
+     *  Le D-pad passe par onItemClick (OK = plein écran). */
+    private void onRowTap(int pos) {
+        if (!"direct".equals(tab)) {
+            playAt(pos);
+            return;
+        }
+        if (pos < 0 || pos >= displayed.size()) return;
+        Channel chosen = displayed.get(pos);
+        boolean already = previewChannel != null
+                && previewChannel.key().equals(chosen.key());
+        directSelectedPos = pos;
+        listView.setSelection(pos);
+        if (already) {
+            playAt(pos);
+        } else {
+            // Toucher délibéré : délai plus court que le D-pad.
+            schedulePreview(chosen, 350);
+        }
+    }
+
+    private void schedulePreviewForSelection() {
+        if (!"direct".equals(tab) || displayed.isEmpty()) {
+            stopPreview();
+            showPreviewInfo(null, displayed.isEmpty()
+                    ? "Aucune chaîne à afficher." : "");
+            return;
+        }
+        // Pendant une recherche au clavier, pas d'aperçu surprise.
+        if (searchField != null && searchField.hasFocus()) {
+            stopPreview();
+            return;
+        }
+        int pos = listView.getSelectedItemPosition();
+        if (pos < 0 || pos >= displayed.size()) pos = directSelectedPos;
+        if (pos < 0 || pos >= displayed.size()) {
+            // Écran large/TV : aperçu de la première chaîne d'office.
+            // Téléphone étroit : on attend un toucher (données).
+            if (!isWideLayout()) {
+                showPreviewInfo(null, "Touche une chaîne pour l'aperçu, "
+                        + "touche-la à nouveau pour le plein écran.");
+                return;
+            }
+            pos = 0;
+        }
+        directSelectedPos = pos;
+        schedulePreview(displayed.get(pos), PREVIEW_DELAY_MS);
+    }
+
+    /** Programme l'aperçu après un délai anti-rebond : en zappant
+     *  vite dans la liste, aucun flux intermédiaire ne démarre.
+     *  L'aperçu précédent est arrêté dès le changement. */
+    private void schedulePreview(Channel channel, long delayMs) {
+        if (channel == null) return;
+        if (!playableUrl(channel.url)) {
+            stopPreview();
+            showPreviewInfo(channel,
+                    "Aperçu indisponible pour cette chaîne.");
+            return;
+        }
+        if (previewChannel != null
+                && previewChannel.key().equals(channel.key())
+                && (pendingPreview != null
+                        || channel.key().equals(previewStartedKey)
+                        || channel.key().equals(previewFailedKey))) {
+            return; // déjà programmé, en cours, ou en échec connu
+        }
+        cancelPendingPreview();
+        stopPreviewPlayer();
+        previewChannel = channel;
+        previewStartedKey = "";
+        previewFailedKey = "";
+        previewTriedAlt = false;
+        showPreviewInfo(channel, "Aperçu…");
+        pendingPreview = () -> {
+            pendingPreview = null;
+            startPreview(channel);
+        };
+        previewHandler.postDelayed(pendingPreview, delayMs);
+    }
+
+    private void startPreview(Channel channel) {
+        if (!activityResumed || !"direct".equals(tab)
+                || previewChannel != channel) {
+            return;
+        }
+        if (previewPlayer != null
+                && PlayerAudio.mode(this) != PlayerAudio.modeOf(previewPlayer)) {
+            previewPlayer.release();
+            previewPlayer = null;
+            previewListener = null;
+        }
+        if (previewPlayer == null) {
+            previewPlayer = PlayerAudio.newPlayer(this);
+            previewListener = new Player.Listener() {
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (state == Player.STATE_READY
+                            && previewChannel != null) {
+                        previewStatus.setText("Aperçu — OK/clic sur "
+                                + "l'aperçu pour le plein écran");
+                    }
+                }
+
+                @Override
+                public void onTracksChanged(
+                        androidx.media3.common.Tracks tracks) {
+                    PlayerAudio.onTracksChanged(MainActivity.this,
+                            previewPlayer, tracks, "apercu");
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    Channel current = previewChannel;
+                    if (current == null) return;
+                    if (!previewTriedAlt && current.altUrl != null
+                            && playableUrl(current.altUrl)) {
+                        previewTriedAlt = true;
+                        PlayerAudio.configure(MainActivity.this, previewPlayer);
+                        previewPlayer.setMediaItem(
+                                MediaItem.fromUri(current.altUrl));
+                        previewPlayer.prepare();
+                        PlayerAudio.ensureAudible(previewPlayer);
+                        previewPlayer.setPlayWhenReady(true);
+                        return;
+                    }
+                    previewStartedKey = "";
+                    previewFailedKey = current.key();
+                    previewStatus.setText("Aperçu indisponible — "
+                            + "OK/clic pour essayer en plein écran");
+                }
+            };
+            previewPlayer.addListener(previewListener);
+        }
+        previewView.setPlayer(previewPlayer);
+        previewPlayer.stop();
+        previewPlayer.clearMediaItems();
+        PlayerAudio.configure(this, previewPlayer);
+        previewPlayer.setMediaItem(MediaItem.fromUri(channel.url));
+        previewPlayer.prepare();
+        PlayerAudio.ensureAudible(previewPlayer);
+        previewPlayer.setPlayWhenReady(true);
+        previewStartedKey = channel.key();
+    }
+
+    private void cancelPendingPreview() {
+        if (pendingPreview != null) {
+            previewHandler.removeCallbacks(pendingPreview);
+            pendingPreview = null;
+        }
+    }
+
+    private void stopPreviewPlayer() {
+        if (previewPlayer != null) {
+            previewPlayer.stop();
+            previewPlayer.clearMediaItems();
+        }
+        previewStartedKey = "";
+    }
+
+    /** Arrêt complet de l'aperçu (changement d'onglet/source,
+     *  dialogue, plein écran sans passation, arrière-plan). */
+    private void stopPreview() {
+        cancelPendingPreview();
+        stopPreviewPlayer();
+        previewChannel = null;
+        previewFailedKey = "";
+    }
+
+    private void showPreviewInfo(Channel channel, String status) {
+        if (previewTitle == null) return;
+        if (channel == null) {
+            previewTitle.setText("Aperçu");
+            previewMeta.setText("");
+            previewLogo.setImageBitmap(null);
+        } else {
+            previewTitle.setText(channel.name);
+            StringBuilder sb = new StringBuilder();
+            if (channel.group != null && !channel.group.isEmpty()) {
+                sb.append(channel.group);
+            }
+            if (epg != null) {
+                String nowNext = epg.nowNext(channel.tvgId);
+                if (!nowNext.isEmpty()) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append(nowNext);
+                }
+            }
+            previewMeta.setText(sb.toString());
+            previewLogo.setImageBitmap(null);
+            previewLogo.setBackgroundColor(PANEL);
+            if (channel.logo != null && channel.logo.startsWith("http")) {
+                loadLogo(channel.logo, previewLogo);
+            }
+        }
+        previewStatus.setText(status == null ? "" : status);
+    }
+
+    // --------------------------------- Rangées Films/Séries (refonte)
+
+    private List<Channel> catalogTypeOnly(List<Channel> channels) {
+        List<Channel> out = new ArrayList<>();
+        for (Channel c : channels) {
+            boolean keep = "films".equals(tab) ? c.vod
+                    : c.groupedSeries
+                            || (c.series && c.url.isEmpty());
+            if (keep) out.add(c);
+        }
+        return out;
+    }
+
+    /** Reconstruit les rangées d'affiches depuis la liste filtrée
+     *  (recherche/tri/année/catégorie déjà appliqués). Le focus
+     *  D-pad est restauré sur la même affiche après reconstruction. */
+    private void buildCatalogRows() {
+        if (catalogRowsLayout == null) return;
+        boolean hadFocus = false;
+        View focused = getCurrentFocus();
+        for (View v = focused; v != null; v = (View) v.getParent()) {
+            if (v == catalogRowsLayout) { hadFocus = true; break; }
+            if (!(v.getParent() instanceof View)) break;
+        }
+        catalogRowsLayout.removeAllViews();
+        String singleTitle = !query.isEmpty()
+                ? "Résultats pour « " + query + " »"
+                : !category.isEmpty() ? category : null;
+        List<CatalogRows.Row> rows = CatalogRows.build(displayed,
+                catalogTypeOnly(resolve(store.favorites())),
+                catalogTypeOnly(resolve(store.recents())),
+                singleTitle);
+        Map<String, View> cardByKey = new HashMap<>();
+        View firstCard = null;
+        Channel firstChannel = null;
+        for (CatalogRows.Row row : rows) {
+            TextView rowTitle = makeLabel(row.title, 17, TEXT);
+            rowTitle.setPadding(dp(6), dp(10), dp(6), dp(4));
+            catalogRowsLayout.addView(rowTitle);
+            HorizontalScrollView scroller = new HorizontalScrollView(this);
+            scroller.setFocusable(false);
+            scroller.setHorizontalScrollBarEnabled(false);
+            LinearLayout strip = new LinearLayout(this);
+            strip.setOrientation(LinearLayout.HORIZONTAL);
+            strip.setPadding(dp(2), dp(2), dp(2), dp(2));
+            for (Channel channel : row.items) {
+                View card = makePosterCard(channel);
+                strip.addView(card);
+                if (!cardByKey.containsKey(channel.key())) {
+                    cardByKey.put(channel.key(), card);
+                }
+                if (firstCard == null) {
+                    firstCard = card;
+                    firstChannel = channel;
+                }
+            }
+            scroller.addView(strip);
+            catalogRowsLayout.addView(scroller);
+        }
+        // Détail par défaut : l'affiche au focus si elle existe
+        // encore, sinon la première de la première rangée.
+        Channel heroChannel = null;
+        for (Channel c : displayed) {
+            if (c.key().equals(catalogFocusedKey)) {
+                heroChannel = c;
+                break;
+            }
+        }
+        if (heroChannel == null) heroChannel = firstChannel;
+        updateHero(heroChannel);
+        if (focusCatalogOnNextBuild && firstCard != null) {
+            focusCatalogOnNextBuild = false;
+            firstCard.requestFocus();
+        } else if (hadFocus && cardByKey.containsKey(catalogFocusedKey)) {
+            cardByKey.get(catalogFocusedKey).requestFocus();
+        }
+    }
+
+    private View makePosterCard(Channel channel) {
+        boolean wide = isWideLayout();
+        int cardWidth = wide ? dp(132) : dp(108);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        card.setLayoutParams(lp);
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setContentDescription(channel.name);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0x00000000);
+        bg.setCornerRadius(dp(8));
+        card.setBackground(bg);
+        ImageView poster = new ImageView(this);
+        poster.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                wide ? dp(176) : dp(144)));
+        poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        poster.setBackgroundColor(PANEL);
+        poster.setFocusable(false);
+        poster.setClickable(false);
+        if (channel.logo != null && channel.logo.startsWith("http")) {
+            loadPoster(channel.logo, poster);
+        }
+        card.addView(poster);
+        TextView name = makeLabel(channel.name, 13, TEXT);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setFocusable(false);
+        name.setClickable(false);
+        card.addView(name);
+        TextView meta = makeLabel(posterMeta(channel), 11, MUTED);
+        meta.setMaxLines(1);
+        meta.setEllipsize(TextUtils.TruncateAt.END);
+        meta.setFocusable(false);
+        meta.setClickable(false);
+        card.addView(meta);
+        card.setOnFocusChangeListener((v, hasFocus) -> {
+            GradientDrawable focused = new GradientDrawable();
+            focused.setColor(hasFocus ? PANEL : 0x00000000);
+            focused.setStroke(hasFocus ? dp(3) : 0, ACCENT);
+            focused.setCornerRadius(dp(8));
+            card.setBackground(focused);
+            if (hasFocus) {
+                catalogFocusedKey = channel.key();
+                updateHero(channel);
+            }
+        });
+        card.setOnClickListener(v -> {
+            int pos = displayed.indexOf(channel);
+            if (pos >= 0) playAt(pos);
+        });
+        card.setOnLongClickListener(v -> {
+            if (channel.isFavoriteable()) {
+                store.toggleFavorite(channel);
+                refreshList();
+                Toast.makeText(this, "Favoris mis à jour",
+                        Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        });
+        return card;
+    }
+
+    private String posterMeta(Channel c) {
+        StringBuilder sb = new StringBuilder();
+        if (c.releaseYear > 0 && !c.groupedSeries) sb.append(c.releaseYear);
+        if (c.rating >= 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(String.format(java.util.Locale.FRANCE,
+                    "%.1f/10", c.rating));
+        }
+        if (c.isFavoriteable() && store.isFavorite(c)) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("★");
+        }
+        return sb.toString();
+    }
+
+    /** Grande affiche + détail de l'élément au focus/sélectionné.
+     *  Résumé : les sources actuelles (M3U, Xtream get_vod_streams /
+     *  get_series) ne fournissent pas de synopsis dans les données
+     *  chargées ; on affiche les métadonnées disponibles. */
+    private void updateHero(Channel channel) {
+        if (heroTitle == null) return;
+        if (channel == null) {
+            heroTitle.setText("");
+            heroMeta.setText("");
+            heroPoster.setImageBitmap(null);
+            return;
+        }
+        heroTitle.setText(channel.name);
+        StringBuilder sb = new StringBuilder();
+        if (channel.group != null && !channel.group.isEmpty()) {
+            sb.append(channel.group);
+        }
+        String groupedMeta = SeriesGrouping.containerMeta(channel);
+        if (!groupedMeta.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(groupedMeta);
+        } else if (channel.releaseYear > 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(channel.releaseYear);
+        }
+        if (channel.rating >= 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("Note ").append(String.format(
+                    java.util.Locale.FRANCE, "%.1f/10", channel.rating));
+        }
+        if (channel.addedAtMs > 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("Ajouté le ").append(new java.text.SimpleDateFormat(
+                    "dd/MM/yyyy", java.util.Locale.FRANCE)
+                    .format(new java.util.Date(channel.addedAtMs)));
+        }
+        if (channel.isFavoriteable() && store.isFavorite(channel)) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("★ Favori");
+        }
+        sb.append("\n").append("series".equals(tab)
+                ? "OK/clic : saisons et épisodes"
+                : "OK/clic : lecture plein écran")
+                .append("  •  Appui long : favori");
+        heroMeta.setText(sb.toString());
+        heroPoster.setImageBitmap(null);
+        heroPoster.setBackgroundColor(PANEL);
+        if (channel.logo != null && channel.logo.startsWith("http")) {
+            loadPoster(channel.logo, heroPoster);
+        }
+    }
+
+    // -------------------------------------------------------------- Adapter
+
+    private class ChannelAdapter extends BaseAdapter {
+        public int getCount() { return displayed.size(); }
+        public Object getItem(int pos) { return displayed.get(pos); }
+        public long getItemId(int pos) { return pos; }
+
+        public View getView(int pos, View convertView, ViewGroup parent) {
+            Channel c = displayed.get(pos);
+            LinearLayout row;
+            ImageView logo;
+            TextView name;
+            TextView sub;
+            TextView star;
+            if (convertView instanceof LinearLayout) {
+                row = (LinearLayout) convertView;
+                logo = (ImageView) row.getChildAt(0);
+                LinearLayout texts = (LinearLayout) row.getChildAt(1);
+                name = (TextView) texts.getChildAt(0);
+                sub = (TextView) texts.getChildAt(1);
+                star = (TextView) row.getChildAt(2);
+            } else {
+                row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                logo = new ImageView(MainActivity.this);
+                logo.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(40)));
+                logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                row.addView(logo);
+                LinearLayout texts = new LinearLayout(MainActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                texts.setPadding(dp(10), 0, dp(6), 0);
+                name = new TextView(MainActivity.this);
+                name.setTextSize(16);
+                name.setTextColor(TEXT);
+                name.setMaxLines(1);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                texts.addView(name);
+                sub = new TextView(MainActivity.this);
+                sub.setTextSize(12);
+                sub.setTextColor(MUTED);
+                sub.setMaxLines(2);
+                sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                texts.addView(sub);
+                row.addView(texts);
+                star = new TextView(MainActivity.this);
+                star.setTextSize(22);
+                star.setPadding(dp(8), dp(8), dp(8), dp(8));
+                row.addView(star);
+            }
+            name.setText(c.name);
+            StringBuilder sb = new StringBuilder();
+            if (c.group != null && !c.group.isEmpty()) sb.append(c.group);
+            if (isCatalogTab()) {
+                if (c.releaseYear > 0 && !c.groupedSeries) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append(c.releaseYear);
+                }
+                if (c.addedAtMs > 0) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append("Ajouté le ").append(new java.text.SimpleDateFormat(
+                            "dd/MM/yyyy", java.util.Locale.FRANCE)
+                            .format(new java.util.Date(c.addedAtMs)));
+                }
+                if (c.rating >= 0) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append("Note ").append(String.format(
+                            java.util.Locale.FRANCE, "%.1f/10", c.rating));
+                }
+            }
+            if (epg != null && !isCatalogTab()) {
+                String nowNext = epg.nowNext(c.tvgId);
+                if (!nowNext.isEmpty()) {
+                    if (sb.length() > 0) sb.append("  •  ");
+                    sb.append(nowNext);
+                }
+            }
+            sub.setText(sb.toString());
+            sub.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
+
+            if ("replay".equals(tab) && c.hasReplay()) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append("Replay ").append(c.replayDays()).append(" j");
+                sub.setText(sb.toString());
+                sub.setVisibility(View.VISIBLE);
+            } else if ("series".equals(tab)) {
+                if (sb.length() > 0) sb.append("  •  ");
+                String groupedMeta = SeriesGrouping.containerMeta(c);
+                sb.append(groupedMeta.isEmpty()
+                        ? "Série — toucher pour les épisodes"
+                        : groupedMeta);
+                sub.setText(sb.toString());
+                sub.setVisibility(View.VISIBLE);
+            }
+            boolean fav = c.isFavoriteable() && store.isFavorite(c);
+            star.setText(fav ? "★" : "☆");
+            star.setVisibility(c.isFavoriteable()
+                    ? View.VISIBLE : View.INVISIBLE);
+            star.setTextColor(fav ? ACCENT : MUTED);
+            star.setContentDescription(fav ? "Favori" : "Non favori");
+
+            // Correctif 1.1.1 (clic mort) : aucun descendant focusable
+            // ou cliquable dans la ligne. Avant, l'étoile focusable +
+            // cliquable empêchait onItemClick de la ListView de se
+            // déclencher : toucher une chaîne/un film/une série ne
+            // faisait rien. L'étoile n'est plus qu'un indicateur ;
+            // le favori se bascule par appui long sur la ligne.
+            // Clic explicite sur toute la ligne (tactile) en plus de
+            // onItemClick (D-pad/télécommande), anti-double dans playAt.
+            row.setDescendantFocusability(
+                    ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            row.setFocusable(false);
+            logo.setFocusable(false);
+            logo.setClickable(false);
+            name.setFocusable(false);
+            name.setClickable(false);
+            sub.setFocusable(false);
+            sub.setClickable(false);
+            star.setFocusable(false);
+            star.setClickable(false);
+            star.setOnClickListener(null);
+            final int rowPos = pos;
+            row.setOnClickListener(v -> onRowTap(rowPos));
+            row.setOnLongClickListener(v -> {
+                if (rowPos < displayed.size()
+                        && displayed.get(rowPos).isFavoriteable()) {
+                    store.toggleFavorite(displayed.get(rowPos));
+                    refreshList();
+                    Toast.makeText(MainActivity.this,
+                            "Favoris mis à jour", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            });
+
+            logo.setImageBitmap(null);
+            logo.setBackgroundColor(PANEL);
+            if (c.logo != null && c.logo.startsWith("http")) {
+                loadLogo(c.logo, logo);
+            }
+            return row;
+        }
+    }
+
+    /**
+     * Logo borné et réduit (optimisation 1.1.0) : téléchargement plafonné
+     * à 1 Mio, décodage sous-échantillonné à la taille d'affichage
+     * (max ~168x120 px), cache mémoire 8 Mio, échecs mémorisés pour ne
+     * pas re-télécharger en boucle pendant le défilement.
+     */
+    private void loadLogo(String url, ImageView target) {
+        loadImage(url, target, 168, 120);
+    }
+
+    /** Affiche Films/Séries : décodage plus grand que les logos. */
+    private void loadPoster(String url, ImageView target) {
+        loadImage(url, target, 360, 540);
+    }
+
+    private void loadImage(String url, ImageView target,
+                           int maxWidth, int maxHeight) {
+        String cacheKey = url + "|" + maxWidth;
+        Bitmap cached = logoCache.get(cacheKey);
+        if (cached != null) {
+            target.setImageBitmap(cached);
+            return;
+        }
+        target.setTag(cacheKey);
+        if (logoFailures.contains(url)) return;
+        logoIo.execute(() -> {
+            try {
+                byte[] data;
+                try (Net.Response response = Net.open(url)) {
+                    java.io.ByteArrayOutputStream buffer =
+                            new java.io.ByteArrayOutputStream();
+                    InputStream in = Net.bounded(response.stream, 1024L * 1024);
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    while ((n = in.read(chunk)) >= 0) buffer.write(chunk, 0, n);
+                    data = buffer.toByteArray();
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                int sample = 1;
+                while (bounds.outWidth / (sample * 2) >= maxWidth
+                        && bounds.outHeight / (sample * 2) >= maxHeight) {
+                    sample *= 2;
+                }
+                opts.inSampleSize = sample;
+                Bitmap bmp = BitmapFactory.decodeByteArray(
+                        data, 0, data.length, opts);
+                if (bmp == null) {
+                    logoFailures.add(url);
+                    return;
+                }
+                logoCache.put(cacheKey, bmp);
+                runOnUiThread(() -> {
+                    if (cacheKey.equals(target.getTag())) {
+                        target.setImageBitmap(bmp);
+                    }
+                });
+            } catch (Throwable ignored) {
+                if (logoFailures.size() < 2000) logoFailures.add(url);
+                // Logo inaccessible : on garde le fond neutre.
+            }
+        });
+    }
+}
