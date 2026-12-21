@@ -172,17 +172,19 @@ li.item:focus{background:var(--card2);border-color:var(--acc)}
   <div id="srcList"></div>
   <button id="btnFree" class="primary" style="width:100%;padding:13px;margin:8px 0">＋ Source gratuite Donbonbon</button>
   <p style="color:var(--mut);font-size:13px">Chaînes et contenus gratuits publics (iptv-org, Free-TV, domaine public, Internet Archive). Certaines chaînes peuvent être géo-bloquées ou indisponibles. Aucun contenu payant.</p>
-  <h2 style="margin-top:20px">Ajouter une playlist M3U</h2>
+  <h2 style="margin-top:20px" id="m3uFormTitle">Ajouter une playlist M3U</h2>
   <label>Nom</label><input id="m3uName" placeholder="Ma playlist">
   <label>URL de la playlist</label><input id="m3uUrl" placeholder="https://…" inputmode="url">
   <label>…ou contenu M3U collé</label><textarea id="m3uText" placeholder="#EXTM3U…"></textarea>
   <button id="btnAddM3u" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source M3U</button>
-  <h2 style="margin-top:22px">Ajouter Xtream Codes</h2>
+  <button id="btnCancelEditM3u" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
+  <h2 style="margin-top:22px" id="xtFormTitle">Ajouter Xtream Codes</h2>
   <label>Nom</label><input id="xtName" placeholder="Mon fournisseur">
   <label>Serveur</label><input id="xtServer" placeholder="https://serveur.exemple:8080" inputmode="url">
   <label>Utilisateur</label><input id="xtUser" autocomplete="off">
   <label>Mot de passe</label><input id="xtPass" type="password" autocomplete="off">
   <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source Xtream</button>
+  <button id="btnCancelEditXt" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
   <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
 </div></div>
 
@@ -899,9 +901,16 @@ function renderSources(){
     bUse.textContent=s.id===activeId?"Active":"Utiliser";
     bUse.className=s.id===activeId?"":"primary";
     bUse.onclick=function(){activeId=s.id;saveSources();closeModals();loadActive();};
+    if(s.type!=="free"){
+      var bEdit=document.createElement("button");
+      bEdit.textContent="Modifier";bEdit.className="small";
+      bEdit.onclick=function(){startEditSource(s);};
+      row.appendChild(bEdit);
+    }
     var bDel=document.createElement("button");
     bDel.textContent="Supprimer";bDel.className="danger small";
     bDel.onclick=function(){
+      if(editingId===s.id)cancelEdit();
       sources=sources.filter(function(x){return x.id!==s.id;});
       if(activeId===s.id)activeId=sources.length?sources[0].id:null;
       saveSources();renderSources();loadActive();
@@ -918,6 +927,57 @@ function addFree(){
   activeId=existing.id;saveSources();closeModals();loadActive();
 }
 function uid(){return "src-"+Date.now()+"-"+Math.floor(Math.random()*1e6);}
+/* Modification d'une source personnelle : formulaire pré-rempli,
+   sauvegarde en place (même id, favoris/récents conservés).
+   La source gratuite intégrée n'est pas modifiable. */
+var editingId=null;
+function cancelEdit(){
+  editingId=null;
+  ["m3uName","m3uUrl","m3uText","xtName","xtServer","xtUser","xtPass"]
+    .forEach(function(id){$(id).value="";});
+  $("m3uFormTitle").textContent="Ajouter une playlist M3U";
+  $("btnAddM3u").textContent="Ajouter la source M3U";
+  $("btnCancelEditM3u").hidden=true;
+  $("xtFormTitle").textContent="Ajouter Xtream Codes";
+  $("btnAddXt").textContent="Ajouter la source Xtream";
+  $("btnCancelEditXt").hidden=true;
+}
+function startEditSource(s){
+  if(!s||s.type==="free")return;
+  cancelEdit();
+  editingId=s.id;
+  if(s.type==="m3u"){
+    $("m3uName").value=s.name||"";
+    $("m3uUrl").value=s.url||"";
+    $("m3uText").value=s.text||"";
+    $("m3uFormTitle").textContent="Modifier la playlist M3U";
+    $("btnAddM3u").textContent="Enregistrer la modification";
+    $("btnCancelEditM3u").hidden=false;
+    $("m3uName").focus();
+  }else{
+    $("xtName").value=s.name||"";
+    $("xtServer").value=s.server||"";
+    $("xtUser").value=s.user||"";
+    $("xtPass").value=s.pass||"";
+    $("xtFormTitle").textContent="Modifier Xtream Codes";
+    $("btnAddXt").textContent="Enregistrer la modification";
+    $("btnCancelEditXt").hidden=false;
+    $("xtName").focus();
+  }
+}
+function editingSource(type){
+  if(!editingId)return null;
+  var s=sources.filter(function(x){return x.id===editingId;})[0];
+  return s&&s.type===type?s:null;
+}
+function afterSourceSaved(s,wasEditing){
+  var wasActive=s.id===activeId;
+  saveSources();
+  cancelEdit();
+  if(wasEditing&&!wasActive){renderSources();return;}
+  activeId=s.id;saveSources();closeModals();loadActive();
+}
+
 
 /* ---------- Événements ---------- */
 $("tabs").addEventListener("click",function(ev){
@@ -960,17 +1020,23 @@ $("btnFree").onclick=addFree;
 $("btnAddM3u").onclick=function(){
   var url=$("m3uUrl").value.trim(),text=$("m3uText").value.trim();
   if(!url&&!text){alert("Donne une URL de playlist ou colle le contenu M3U.");return;}
-  var s={id:uid(),type:"m3u",name:$("m3uName").value.trim()||"Playlist M3U",url:url,text:text};
-  sources.push(s);activeId=s.id;saveSources();closeModals();loadActive();
+  var s=editingSource("m3u"),wasEditing=!!s;
+  if(!s){s={id:uid(),type:"m3u"};sources.push(s);}
+  s.name=$("m3uName").value.trim()||"Playlist M3U";s.url=url;s.text=text;
+  afterSourceSaved(s,wasEditing);
 };
+$("btnCancelEditM3u").onclick=cancelEdit;
 $("btnAddXt").onclick=function(){
   var server=$("xtServer").value.trim(),user=$("xtUser").value.trim(),pass=$("xtPass").value;
   if(!server||!user||!pass){alert("Serveur, utilisateur et mot de passe sont nécessaires.");return;}
   if(!/^https?:\/\//i.test(server))server="https://"+server;
-  var s={id:uid(),type:"xtream",name:$("xtName").value.trim()||"Xtream Codes",
-    server:server,user:user,pass:pass};
-  sources.push(s);activeId=s.id;saveSources();closeModals();loadActive();
+  var s=editingSource("xtream"),wasEditing=!!s;
+  if(!s){s={id:uid(),type:"xtream"};sources.push(s);}
+  s.name=$("xtName").value.trim()||"Xtream Codes";
+  s.server=server;s.user=user;s.pass=pass;
+  afterSourceSaved(s,wasEditing);
 };
+$("btnCancelEditXt").onclick=cancelEdit;
 document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
 });
