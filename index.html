@@ -123,7 +123,7 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
 .cardItem .star{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.55);border-radius:999px;padding:4px 8px}
 .cardItem.selected{outline:3px solid var(--acc);background:var(--card2)}
 #seriesPoster{width:120px;height:180px;object-fit:cover;border-radius:12px;float:right;margin:0 0 10px 14px;background:#000}
-/* --- Chargement catalogue bloquant (1.6.8) --- */
+/* --- Chargement catalogue bloquant (1.6.9) --- */
 #loadOverlay{position:fixed;inset:0;z-index:90;background:rgba(20,16,13,.97);display:flex;align-items:center;justify-content:center;padding:20px}
 #loadOverlay[hidden]{display:none!important}
 .loadBox{width:100%;max-width:560px;background:var(--card);border:1px solid #3a2b1e;border-radius:18px;padding:26px 24px;text-align:center}
@@ -143,6 +143,7 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
 @keyframes loadSlide{from{margin-left:0}to{margin-left:60%}}
 .loadNote{color:var(--mut);line-height:1.45;margin:18px 0 14px}
 #btnLoadCancel{width:100%;padding:13px}
+#loadLog{color:var(--mut);font-size:13px;line-height:1.5;text-align:left;white-space:pre-wrap;word-break:break-word;margin:0 0 14px;max-height:9em;overflow:hidden}
 body.catalogLoading{overflow:hidden}
 #epList{clear:both}
 @media(max-width:699px){
@@ -169,7 +170,7 @@ body.catalogLoading{overflow:hidden}
 </head>
 <body>
 <header>
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.8</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.9</span></h1>
   <div id="srcName">Aucune source</div>
   <div class="row">
     <button id="btnSources" class="primary small">Mes sources</button>
@@ -251,6 +252,7 @@ body.catalogLoading{overflow:hidden}
     <div class="loadStep"><div class="loadStepHead"><span>Films</span><span class="loadStepState" id="loadState-movies">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-movies"></div></div></div>
     <div class="loadStep"><div class="loadStepHead"><span>Séries</span><span class="loadStepState" id="loadState-series">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-series"></div></div></div>
     <p class="loadNote">L’aperçu et la navigation démarrent quand Direct, Films et Séries sont chargés. Les touches et clics sont ignorés pendant le chargement.</p>
+    <div id="loadLog" aria-live="polite"></div>
     <button id="btnLoadCancel" class="ghost">Annuler le chargement</button>
   </div>
 </div>
@@ -629,6 +631,12 @@ var previewState="idle"; /* idle|pending|playing|stopped|error */
 var previewGate=makeStableGate(PREVIEW_DELAY_MS);
 var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
+var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
+/* Délais courts + réessai limité (1.6.9) : un serveur qui pend ne
+   bloque plus l'écran à 0 % muet. firstByte = attente des en-têtes,
+   stall = aucun octet reçu, total = plafond par tentative.
+   retries = tentatives supplémentaires (donc 2 essais au total). */
+var LOAD_CFG={firstByteMs:15000,stallMs:20000,totalMs:90000,retries:1,retryDelayMs:1500};
 
 var FREE_PLAYLISTS=[
  {prefix:"Belgique",forceKind:"live",url:"https://iptv-org.github.io/iptv/countries/be.m3u"},
@@ -646,56 +654,158 @@ function saveSources(){LS.set("sources",sources);LS.set("activeId",activeId);}
 function esc(s){return (s||"").toString().replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function setStatus(msg,isErr){var el=$("status");el.textContent=msg||"";el.className=isErr?"err":"";}
-/* Téléchargement avec progression (octets reçus) et délai maximal :
-   un serveur qui ne répond plus ne doit jamais laisser l'écran de
-   chargement bloqué. 180 s par requête (gros catalogues lents). */
-function fetchText(url,headers,onProgress){
-  var opts={cache:"no-store"};
-  if(headers)opts.headers=headers;
-  var ctrl=null,timer=null;
-  if(typeof AbortController!=="undefined"){
-    ctrl=new AbortController();opts.signal=ctrl.signal;
-    loadControllers.push(ctrl);
-    timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},180000);
-  }
-  function cleanup(){
-    if(timer)clearTimeout(timer);
-    if(ctrl){var i=loadControllers.indexOf(ctrl);if(i>=0)loadControllers.splice(i,1);}
-  }
-  var req;
-  try{req=fetch(url,opts);}
-  catch(e){cleanup();return Promise.reject(e);}
-  return req.then(function(r){
-    if(!r.ok){cleanup();throw new Error("HTTP "+r.status);}
-    var total=0;
-    try{total=parseInt(r.headers.get("content-length")||"0",10)||0;}catch(e){}
-    if(onProgress)onProgress(0,total);
-    if(r.body&&r.body.getReader&&typeof TextDecoder!=="undefined"){
-      var reader=r.body.getReader(),dec=new TextDecoder("utf-8"),parts=[],got=0;
-      function pump(){
-        return reader.read().then(function(res){
-          if(res.done){
-            parts.push(dec.decode());cleanup();
-            if(onProgress)onProgress(got,total||got);
-            return parts.join("");
-          }
-          got+=res.value.length;
-          parts.push(dec.decode(res.value,{stream:true}));
-          if(onProgress)onProgress(got,total);
-          return pump();
-        });
-      }
-      return pump().catch(function(e){cleanup();throw e;});
-    }
-    return r.text().then(function(t){
-      cleanup();if(onProgress)onProgress(t.length,t.length);return t;
-    });
-  }).catch(function(e){cleanup();throw e;});
+/* Journal de chargement sanitisé (1.6.9) : section, étape, octets,
+   durées, code d'erreur — jamais d'URL, de requête ni d'identifiant.
+   Affiché dans l'écran de chargement et repris dans le message final. */
+function sanitizeLogText(t){
+  return String(t==null?"":t)
+    .replace(/https?:\/\/\S+/gi,"[adresse masquée]")
+    .replace(/([?&](?:username|password|user|pass|token|k)=)[^&\s]*/gi,"$1***")
+    .replace(/\b(password|passwd|username)\s*[:=]\s*\S+/gi,"$1=***");
 }
-function fetchJson(url,onProgress){
-  return fetchText(url,null,onProgress).then(function(t){
+function loadLog(section,msg){
+  var line="["+(loadStartedAt?Math.round((Date.now()-loadStartedAt)/1000):0)+" s] "+
+    sanitizeLogText(section||"Catalogue")+" : "+sanitizeLogText(msg);
+  loadLogEntries.push(line);
+  if(loadLogEntries.length>60)loadLogEntries.splice(0,loadLogEntries.length-60);
+  try{console.info("[Donbonbon] "+line);}catch(e){}
+  var el=$("loadLog");
+  if(el)el.textContent=loadLogEntries.slice(-6).join("\n");
+}
+function shortLoadError(e){
+  if(!e)return "erreur inconnue";
+  var att=e.attempts&&e.attempts>1?" ("+e.attempts+" tentatives)":"";
+  if(e.code==="timeout-first")return "aucune réponse du serveur"+att;
+  if(e.code==="timeout-stall")return "réponse interrompue, plus aucun octet reçu"+att;
+  if(e.code==="timeout-total")return "téléchargement trop long"+att;
+  if(e.code==="http")return "le serveur répond HTTP "+e.status+att;
+  if(e.code==="cancelled")return "annulé";
+  return "connexion impossible"+att;
+}
+function loadErrorMsg(e,url,what){
+  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"))
+    return "Délai dépassé pour "+what+" : "+shortLoadError(e)+".\n"+
+      "Le serveur est peut-être surchargé, éteint, ou ta connexion déjà utilisée par un autre appareil. Réessaie avec Actualiser.";
+  if(e&&e.code==="http"&&(e.status===401||e.status===403))
+    return "Le serveur refuse "+what+" (HTTP "+e.status+") : identifiants, abonnement expiré ou connexion déjà utilisée ailleurs.";
+  if(e&&e.code==="http")
+    return "Le serveur répond HTTP "+e.status+" pour "+what+" : réessaie avec Actualiser, ou vérifie la source (bouton Modifier).";
+  return blockedMsg(url,what);
+}
+/* Téléchargement avec progression réelle et délais courts (1.6.9) :
+   - onProgress(octets,total,tentative,tentatives) à chaque morceau reçu
+     et dès le départ de chaque tentative (jamais d'attente muette) ;
+   - abandon si aucun en-tête sous firstByteMs, aucun octet sous
+     stallMs, ou plafond totalMs par tentative — même si le navigateur
+     ignore l'abandon (course contre le minuteur) ;
+   - 1 réessai automatique (délai réseau, coupure, HTTP 408/429/5xx),
+     jamais après annulation ni sur refus 4xx (identifiants…) ;
+   - journal sanitisé à chaque étape. */
+function fetchText(url,headers,onProgress,opts){
+  opts=opts||{};
+  var section=opts.section||"Catalogue";
+  var maxAttempts=1+(opts.retries!=null?opts.retries:LOAD_CFG.retries);
+  function attempt(n){
+    var start=Date.now(),lastByte=start,gotHeaders=false,got=0,total=0;
+    var ctrl=null,timedOut=null,userAbort=false;
+    var o={cache:"no-store"};
+    if(headers)o.headers=headers;
+    if(typeof AbortController!=="undefined"){
+      ctrl=new AbortController();o.signal=ctrl.signal;
+      loadControllers.push(ctrl);
+    }
+    function cleanup(){
+      clearInterval(watch);
+      if(ctrl){var i=loadControllers.indexOf(ctrl);if(i>=0)loadControllers.splice(i,1);}
+    }
+    var rejectTimeout;
+    var timeoutP=new Promise(function(_,rej){rejectTimeout=rej;});
+    var watch=setInterval(function(){
+      var now=Date.now(),code=null;
+      if(now-start>=(opts.totalMs||LOAD_CFG.totalMs))code="timeout-total";
+      else if(!gotHeaders&&now-start>=(opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
+      else if(gotHeaders&&now-lastByte>=(opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
+      if(!code)return;
+      timedOut=code;clearInterval(watch);
+      loadLog(section,"délai dépassé ("+code+") après "+
+        Math.round((now-start)/1000)+" s, "+fmtBytes(got)+" reçus, tentative "+n+"/"+maxAttempts);
+      if(ctrl){try{ctrl.abort();}catch(e){}}
+      var err=new Error(code);err.code=code;rejectTimeout(err);
+    },200);
+    function progress(){
+      if(onProgress)onProgress(got,total&&got<=total?total:0,n,maxAttempts);
+    }
+    loadLog(section,"tentative "+n+"/"+maxAttempts+"…");
+    progress();
+    var req;
+    try{req=fetch(url,o);}
+    catch(e){cleanup();return Promise.reject(e);}
+    var work=req.then(function(r){
+      gotHeaders=true;lastByte=Date.now();
+      try{total=parseInt(r.headers.get("content-length")||"0",10)||0;}catch(e){}
+      loadLog(section,"réponse HTTP "+r.status+(total?", "+fmtBytes(total)+" annoncés":"")+
+        " en "+Math.round((Date.now()-start)/100)/10+" s");
+      if(!r.ok){var err=new Error("HTTP "+r.status);err.code="http";err.status=r.status;throw err;}
+      progress();
+      if(r.body&&r.body.getReader&&typeof TextDecoder!=="undefined"){
+        var reader=r.body.getReader(),dec=new TextDecoder("utf-8"),parts=[];
+        function pump(){
+          return reader.read().then(function(res){
+            if(res.done){
+              parts.push(dec.decode());progress();
+              return parts.join("");
+            }
+            got+=res.value.length;lastByte=Date.now();
+            parts.push(dec.decode(res.value,{stream:true}));
+            progress();
+            return pump();
+          });
+        }
+        return pump();
+      }
+      return r.text().then(function(t){
+        got=t.length;lastByte=Date.now();progress();return t;
+      });
+    });
+    return Promise.race([work,timeoutP]).then(function(t){
+      cleanup();
+      loadLog(section,"reçu "+fmtBytes(got)+" en "+
+        Math.round((Date.now()-start)/100)/10+" s (tentative "+n+"/"+maxAttempts+")");
+      return t;
+    },function(e){
+      cleanup();
+      if(ctrl&&ctrl.__dbUserAbort)userAbort=true;
+      if(timedOut&&(!e||e.code!==timedOut)){e=new Error(timedOut);e.code=timedOut;}
+      if(userAbort){e=new Error("cancelled");e.code="cancelled";}
+      if(e&&typeof e==="object")e.attempts=n;
+      var retryable=!userAbort&&e&&(
+        e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||
+        (e.code==="http"&&(e.status===408||e.status===429||e.status>=500))||
+        (!e.code&&e.name!=="AbortError"));
+      if(retryable&&n<maxAttempts){
+        var delay=(opts.retryDelayMs||LOAD_CFG.retryDelayMs)*n;
+        loadLog(section,"échec ("+shortLoadError(e)+"), nouvel essai dans "+
+          Math.round(delay/100)/10+" s");
+        if(opts.onRetry)opts.onRetry(n+1,maxAttempts,e,delay);
+        return new Promise(function(res){setTimeout(res,delay);})
+          .then(function(){
+            if(opts.cancelled&&opts.cancelled()){
+              var ce=new Error("cancelled");ce.code="cancelled";ce.attempts=n;throw ce;
+            }
+            return attempt(n+1);
+          });
+      }
+      loadLog(section,"échec définitif : "+shortLoadError(e));
+      throw e;
+    });
+  }
+  return attempt(1);
+}
+function fetchJson(url,onProgress,opts){
+  return fetchText(url,null,onProgress,opts).then(function(t){
     /* Laisser l'écran de chargement se repeindre avant l'analyse JSON
        (potentiellement lourde sur les très gros catalogues). */
+    if(opts&&opts.section)loadLog(opts.section,"analyse JSON ("+fmtBytes(t.length)+")…");
     return yieldUi().then(function(){return JSON.parse(t);});
   });
 }
@@ -744,7 +854,12 @@ function fmtBytes(n){
 function fmtCount(n){
   return (n||0).toString().replace(/\B(?=(\d{3})+(?!\d))/g," ");
 }
-function setLoadPhase(t){var el=$("loadPhase");if(el)el.textContent=t;}
+function setLoadPhase(t){loadPhaseBase=t;renderLoadPhase();}
+function renderLoadPhase(){
+  var el=$("loadPhase");if(!el)return;
+  el.textContent=loadPhaseBase+(loadStartedAt?
+    " • "+Math.round((Date.now()-loadStartedAt)/1000)+" s":"");
+}
 function renderLoadSteps(force){
   if(!loadSteps)return;
   var now=Date.now();
@@ -759,7 +874,10 @@ function renderLoadSteps(force){
       fill.className="loadFill"+(s.state==="error"?" err":s.state==="partial"?" partial":"");
       fill.style.width=pct+"%";
     }
-    st.textContent=s.label||"";
+    var detail=s.detail||s.label||"";
+    if(s.since&&(s.state==="active"||s.state==="done"||s.state==="partial"||s.state==="error"))
+      detail+=" • "+Math.round(((s.endedAt||Date.now())-s.since)/1000)+" s";
+    st.textContent=detail;
   });
 }
 function setLoadStep(kind,state,done,total,label){
@@ -768,7 +886,9 @@ function setLoadStep(kind,state,done,total,label){
   s.state=state;
   if(done!=null)s.done=done;
   if(total!=null)s.total=total;
-  if(label!=null)s.label=label;
+  if(label!=null){s.label=label;s.detail=label;}
+  if(state==="active"&&!s.since)s.since=Date.now();
+  if(state==="done"||state==="partial"||state==="error")s.endedAt=Date.now();
   renderLoadSteps(state==="done"||state==="error"||state==="partial");
 }
 function setAllLoadSteps(state,done,total,label){
@@ -778,6 +898,16 @@ function setAllLoadSteps(state,done,total,label){
 }
 function beginCatalogLoad(src){
   loading=true;loadCommittedGen=-1;
+  loadStartedAt=Date.now();loadLogEntries=[];
+  var logEl=$("loadLog");if(logEl)logEl.textContent="";
+  loadLog("Catalogue","début ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+")");
+  if(loadHeartbeat)clearInterval(loadHeartbeat);
+  /* Battement d'affichage : même sans aucun octet, l'écran montre la
+     section, l'étape et les secondes écoulées (jamais 0 % muet). */
+  loadHeartbeat=setInterval(function(){
+    if(!loading)return;
+    renderLoadPhase();renderLoadSteps(true);
+  },500);
   loadSteps={
     live:{state:"wait",done:0,total:0,label:"En attente"},
     movies:{state:"wait",done:0,total:0,label:"En attente"},
@@ -791,6 +921,7 @@ function beginCatalogLoad(src){
 }
 function endCatalogLoad(){
   loading=false;loadSteps=null;
+  if(loadHeartbeat){clearInterval(loadHeartbeat);loadHeartbeat=null;}
   $("loadOverlay").hidden=true;
   document.body.classList.remove("catalogLoading");
   updateReloadBtn();
@@ -802,7 +933,7 @@ function cancelCatalogLoad(){
   if(!loading)return;
   var gen=generation;
   generation++;
-  loadControllers.slice().forEach(function(c){try{c.abort();}catch(e){}});
+  loadControllers.slice().forEach(function(c){c.__dbUserAbort=true;try{c.abort();}catch(e){}});
   loadControllers=[];
   previewGate.cancel();stopPreviewStream();
   var committed=loadCommittedGen===gen;
@@ -858,6 +989,7 @@ function finishLoad(gen,msg){
       setLoadStep(x[0],partial?"partial":"done",x[1],x[1],
         (partial?"Partiel : ":"Terminé : ")+fmtCount(x[1])+" "+x[2]);
     });
+    loadLog("Catalogue","terminé en "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
     displayedSourceId=activeId;
     buildCats();
     endCatalogLoad();
@@ -881,6 +1013,9 @@ function catalogHasItems(){
    ancien catalogue conservé si c'était une actualisation. */
 function loadFailed(gen,msg){
   if(gen!==generation)return;
+  loadLog("Catalogue","échec après "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+  if(loadLogEntries.length)
+    msg+="\n— Journal (sans identifiants) —\n"+loadLogEntries.slice(-8).join("\n");
   endCatalogLoad();
   if(displayedSourceId===activeId&&catalogHasItems()){
     setStatus(msg+"\nActualisation impossible : l’ancien catalogue reste affiché.",true);
@@ -888,9 +1023,11 @@ function loadFailed(gen,msg){
   render();
 }
 
-function loadIAInitial(kind,gen){
+function loadIAInitial(kind,gen,onProgress){
   var q=$("q").value.trim(),sort=$("sort").value,year=$("year").value.trim();
-  return fetchJson(iaSearchUrl(kind,q,1,sort,year)).then(function(data){
+  return fetchJson(iaSearchUrl(kind,q,1,sort,year),onProgress,
+    {section:"Internet Archive "+(kind==="movies"?"Films":"Séries"),
+     cancelled:function(){return gen!==generation;}}).then(function(data){
     var resp=data.response||{};
     ia[kind].total=resp.numFound||0;
     return iaItems(resp.docs||[],kind);
@@ -908,12 +1045,22 @@ function loadFree(gen){
   renderLoadSteps(true);
   function jobDone(kind,label,ok){
     doneJobs[kind]++;
-    var last=doneJobs[kind]>=totals[k];
+    var last=doneJobs[kind]>=totals[kind];
     setLoadStep(kind,last?(ok===false?"partial":"done"):"active",
-      doneJobs[kind],totals[k],label);
+      doneJobs[kind],totals[kind],label);
   }
   var jobs=FREE_PLAYLISTS.map(function(p){
-    return fetchText(p.url).then(function(text){
+    return fetchText(p.url,null,function(gotBytes,total,att,atts){
+      if(gen!==generation)return;
+      setLoadStep(p.forceKind,"active",doneJobs[p.forceKind],totals[p.forceKind],
+        p.prefix+" : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+        (atts>1?" • tentative "+att+"/"+atts:""));
+    },{section:p.prefix,cancelled:function(){return gen!==generation;},
+       onRetry:function(att,atts,e){
+         if(gen===generation)setLoadStep(p.forceKind,"active",
+           doneJobs[p.forceKind],totals[p.forceKind],
+           p.prefix+" : "+shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+       }}).then(function(text){
       if(gen!==generation)return;
       var lines=text.split(/\r?\n/);
       var parser=createM3UParser({prefix:p.prefix,forceKind:p.forceKind});
@@ -927,16 +1074,21 @@ function loadFree(gen){
       });
     }).then(function(){
       if(gen===generation)jobDone(p.forceKind,p.prefix+" terminé",true);
-    }).catch(function(){
+    }).catch(function(e){
       if(gen!==generation)return;
-      failed.push(p.prefix);
-      jobDone(p.forceKind,p.prefix+" indisponible",false);
+      failed.push(p.prefix+" ("+shortLoadError(e)+")");
+      jobDone(p.forceKind,p.prefix+" indisponible : "+shortLoadError(e),false);
     });
   });
   /* Internet Archive fait partie du catalogue gratuit : sa première
      page est attendue avant de lever l'écran de chargement. */
   ["movies","series"].forEach(function(kind){
-    jobs.push(loadIAInitial(kind,gen).then(function(items){
+    jobs.push(loadIAInitial(kind,gen,function(gotBytes,total,att,atts){
+      if(gen!==generation)return;
+      setLoadStep(kind,"active",doneJobs[kind],totals[kind],
+        "Internet Archive : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+        (atts>1?" • tentative "+att+"/"+atts:""));
+    }).then(function(items){
       if(gen!==generation)return;
       ia[kind].items=items;ia[kind].page=1;
       items.forEach(function(it){
@@ -945,10 +1097,11 @@ function loadFree(gen){
         seen[kind][k]=1;next[kind].push(it);
       });
       jobDone(kind,"Internet Archive terminé",true);
-    }).catch(function(){
+    }).catch(function(e){
       if(gen!==generation)return;
-      failed.push(kind==="movies"?"Internet Archive (Films)":"Internet Archive (Séries)");
-      jobDone(kind,"Internet Archive indisponible",false);
+      failed.push((kind==="movies"?"Internet Archive (Films)":"Internet Archive (Séries)")+
+        " ("+shortLoadError(e)+")");
+      jobDone(kind,"Internet Archive indisponible : "+shortLoadError(e),false);
     }));
   });
   Promise.all(jobs).then(function(){
@@ -959,13 +1112,16 @@ function loadFree(gen){
     catalog=next;
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
       " — le reste de la source gratuite est affiché.":"");
+  }).catch(function(e){
+    if(gen===generation)loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
 function loadIA(kind,page,gen){
   if(loading)return;
   var src=activeSource();if(!src||src.type!=="free")return;
   var q=$("q").value.trim(),sort=$("sort").value,year=$("year").value.trim();
-  fetchJson(iaSearchUrl(kind,q,page,sort,year)).then(function(data){
+  fetchJson(iaSearchUrl(kind,q,page,sort,year),null,
+    {section:"Internet Archive "+(kind==="movies"?"Films":"Séries")}).then(function(data){
     if(gen!==generation||loading)return;
     var resp=data.response||{},docs=resp.docs||[];
     var items=iaItems(docs,kind);
@@ -973,9 +1129,9 @@ function loadIA(kind,page,gen){
     ia[kind].page=page;ia[kind].total=resp.numFound||ia[kind].items.length;
     catalog[kind]=dedupe(catalog[kind].filter(function(it){return !it.archiveId;}).concat(ia[kind].items));
     rebuildSeries();buildCats();render();
-  }).catch(function(){
+  }).catch(function(e){
     if(gen!==generation||loading)return;
-    setStatus("Internet Archive indisponible pour le moment — le reste de la source gratuite reste affiché.");
+    setStatus("Internet Archive indisponible ("+shortLoadError(e)+") — le reste de la source gratuite reste affiché.");
   });
 }
 function loadM3u(src,gen){
@@ -984,10 +1140,15 @@ function loadM3u(src,gen){
   renderLoadSteps(true);
   var headers=sourceUsesCredentials(src)?{Authorization:basicAuthHeader(src.user,src.pass)}:null;
   var got=src.text?Promise.resolve(src.text)
-    :fetchText(src.url,headers,function(gotBytes,total){
+    :fetchText(src.url,headers,function(gotBytes,total,att,atts){
       setAllLoadSteps("active",gotBytes,total,
-        "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):""));
-    });
+        "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+        (atts>1?" • tentative "+att+"/"+atts:""));
+    },{section:"Playlist",cancelled:function(){return gen!==generation;},
+       onRetry:function(att,atts,e){
+         if(gen===generation)setAllLoadSteps("active",0,0,
+           shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+       }});
   got.then(function(text){
     if(gen!==generation)return;
     setLoadPhase("Analyse de la playlist…");
@@ -1013,8 +1174,8 @@ function loadM3u(src,gen){
       catalog=next;
       finishLoad(gen,"");
     });
-  }).catch(function(){
-    if(gen===generation)loadFailed(gen,blockedMsg(src.url,"cette playlist"));
+  }).catch(function(e){
+    if(gen===generation)loadFailed(gen,loadErrorMsg(e,src.url,"cette playlist"));
   });
 }
 function xtApi(src,action,extra){
@@ -1027,74 +1188,93 @@ function xtStream(src,kind,id,ext){
 }
 function loadXtream(src,gen){
   setLoadPhase("Connexion au serveur Xtream…");
-  setAllLoadSteps("active",0,0,"Catégories…");
+  setAllLoadSteps("active",0,0,"Connexion…");
   renderLoadSteps(true);
-  function cats(action){return fetchJson(xtApi(src,action)).catch(function(){return[];});}
-  Promise.all([cats("get_live_categories"),cats("get_vod_categories"),cats("get_series_categories")])
-  .then(function(all){
-    if(gen!==generation)return;
-    var maps=all.map(function(list){var m={};
-      (Array.isArray(list)?list:[]).forEach(function(c){m[c.category_id]=c.category_name;});return m;});
-    setLoadPhase("Téléchargement du catalogue…");
-    var defs=[
-      {kind:"live",label:"Direct",action:"get_live_streams",map:function(s){
-        return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
-          url:xtStream(src,"live",s.stream_id),logo:s.stream_icon||"",
-          group:maps[0][s.category_id]||"Direct",kind:"live",year:null,
-          added:+s.added||0,rating:null,archiveId:null,xtreamId:s.stream_id};}},
-      {kind:"movies",label:"Films",action:"get_vod_streams",map:function(s){
-        return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
-          url:xtStream(src,"movies",s.stream_id,s.container_extension||"mp4"),logo:s.stream_icon||"",
-          group:maps[1][s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
-          added:+s.added||0,rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.stream_id};}},
-      {kind:"series",label:"Séries",action:"get_series",map:function(s){
-        return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
-          url:null,logo:s.cover||"",group:maps[2][s.category_id]||"Séries",kind:"seriesGroup",
-          year:yearOf(s.releaseDate||s.name),added:+s.last_modified||0,
-          rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.series_id,episodes:null};}}
-    ];
-    var next={live:[],movies:[],series:[]},failed=[];
-    var jobs=defs.map(function(d){
-      setLoadStep(d.kind,"active",0,0,"Téléchargement…");
-      return fetchJson(xtApi(src,d.action),function(gotBytes,total){
-        setLoadStep(d.kind,"active",gotBytes,total,
-          "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):""));
-      }).then(function(data){
-        if(gen!==generation)return;
-        var list=Array.isArray(data)?data:[];
-        setLoadPhase("Analyse du catalogue…");
-        return processChunks(list.length,3000,gen,function(i){
-          next[d.kind].push(d.map(list[i]));
-        },function(done,total){
-          setLoadStep(d.kind,"active",done,total,
-            "Analyse : "+fmtCount(done)+" / "+fmtCount(total));
-        });
-      }).then(function(){
-        if(gen===generation)
-          setLoadStep(d.kind,"done",next[d.kind].length,next[d.kind].length,
-            "Terminé : "+fmtCount(next[d.kind].length));
-      }).catch(function(){
-        if(gen!==generation)return;
-        failed.push(d.label);
-        setLoadStep(d.kind,"error",0,0,"Indisponible");
+  /* Catégories et catalogues partent EN PARALLÈLE, section par section
+     (1.6.9) : avant, les 3 requêtes catégories étaient attendues avant
+     tout téléchargement — une seule requête sans réponse gelait les
+     3 sections à 0 %. Une catégorie en échec = groupes génériques,
+     le catalogue de la section s'affiche quand même. */
+  var defs=[
+    {kind:"live",label:"Direct",action:"get_live_streams",catAction:"get_live_categories",map:function(s,map){
+      return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
+        url:xtStream(src,"live",s.stream_id),logo:s.stream_icon||"",
+        group:map[s.category_id]||"Direct",kind:"live",year:null,
+        added:+s.added||0,rating:null,archiveId:null,xtreamId:s.stream_id};}},
+    {kind:"movies",label:"Films",action:"get_vod_streams",catAction:"get_vod_categories",map:function(s,map){
+      return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
+        url:xtStream(src,"movies",s.stream_id,s.container_extension||"mp4"),logo:s.stream_icon||"",
+        group:map[s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
+        added:+s.added||0,rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.stream_id};}},
+    {kind:"series",label:"Séries",action:"get_series",catAction:"get_series_categories",map:function(s,map){
+      return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
+        url:null,logo:s.cover||"",group:map[s.category_id]||"Séries",kind:"seriesGroup",
+        year:yearOf(s.releaseDate||s.name),added:+s.last_modified||0,
+        rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.series_id,episodes:null};}}
+  ];
+  var next={live:[],movies:[],series:[]},failed=[],errors={};
+  function cancelled(){return gen!==generation;}
+  var jobs=defs.map(function(d){
+    setLoadStep(d.kind,"active",0,0,"Connexion…");
+    var catsP=fetchJson(xtApi(src,d.catAction),null,
+      {section:d.label+" catégories",cancelled:cancelled})
+      .then(function(list){
+        var m={};
+        (Array.isArray(list)?list:[]).forEach(function(c){m[c.category_id]=c.category_name;});
+        return m;
+      }).catch(function(e){
+        loadLog(d.label+" catégories","indisponibles ("+shortLoadError(e)+"), groupes génériques");
+        return {};
       });
+    var dataP=fetchJson(xtApi(src,d.action),function(gotBytes,total,att,atts){
+      if(cancelled())return;
+      setLoadStep(d.kind,"active",gotBytes,total,
+        "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+        (atts>1?" • tentative "+att+"/"+atts:""));
+    },{section:d.label,cancelled:cancelled,
+       onRetry:function(att,atts,e){
+         if(!cancelled())setLoadStep(d.kind,"active",0,0,
+           shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+       }});
+    return Promise.all([dataP,catsP]).then(function(both){
+      if(cancelled())return;
+      var list=Array.isArray(both[0])?both[0]:[],map=both[1];
+      setLoadPhase("Analyse du catalogue…");
+      loadLog(d.label,"analyse de "+fmtCount(list.length)+" élément(s)…");
+      return processChunks(list.length,3000,gen,function(i){
+        next[d.kind].push(d.map(list[i],map));
+      },function(done,total){
+        setLoadStep(d.kind,"active",done,total,
+          "Analyse : "+fmtCount(done)+" / "+fmtCount(total)+
+          (total?" ("+Math.round(done/total*100)+" %)":""));
+      });
+    }).then(function(){
+      if(!cancelled())
+        setLoadStep(d.kind,"done",next[d.kind].length,next[d.kind].length,
+          "Terminé : "+fmtCount(next[d.kind].length));
+    }).catch(function(e){
+      if(cancelled())return;
+      failed.push(d.label+" ("+shortLoadError(e)+")");
+      errors[d.kind]=e;
+      setLoadStep(d.kind,"error",0,0,"Indisponible : "+shortLoadError(e));
     });
-    renderLoadSteps(true);
-    return Promise.all(jobs).then(function(){
-      if(gen!==generation)return;
-      if(!next.live.length&&!next.movies.length&&!next.series.length){
-        if(failed.length===defs.length)
-          loadFailed(gen,blockedMsg(src.server,"ce serveur Xtream"));
-        else
-          loadFailed(gen,"Le serveur a répondu mais aucun catalogue n’est visible (identifiants, abonnement ou blocage Safari/CORS).");
-        return;
-      }
-      catalog=next;
-      finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
-        " — le reste du catalogue est affiché.":"");
-    });
-  }).catch(function(){
-    if(gen===generation)loadFailed(gen,blockedMsg(src.server,"ce serveur Xtream"));
+  });
+  renderLoadSteps(true);
+  Promise.all(jobs).then(function(){
+    if(cancelled())return;
+    if(!next.live.length&&!next.movies.length&&!next.series.length){
+      if(failed.length===defs.length)
+        loadFailed(gen,loadErrorMsg(errors.live||errors.movies||errors.series,
+          src.server,"ce serveur Xtream"));
+      else
+        loadFailed(gen,"Le serveur a répondu mais aucun catalogue n’est visible (identifiants, abonnement ou blocage navigateur/CORS).");
+      return;
+    }
+    catalog=next;
+    finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
+      " — le reste du catalogue est affiché.":"");
+  }).catch(function(e){
+    if(!cancelled())loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
 function loadActive(){
@@ -1485,7 +1665,7 @@ function renderWelcome(){
 function resolveUrl(it){
   if(it.url)return Promise.resolve(it.url);
   if(it.archiveId){
-    return fetchJson("https://archive.org/metadata/"+encodeURIComponent(it.archiveId))
+    return fetchJson("https://archive.org/metadata/"+encodeURIComponent(it.archiveId),null,{section:"Internet Archive"})
     .then(function(meta){
       var files=pickArchiveFile(meta.files||[]);
       if(!files.length)throw new Error("Aucun fichier vidéo lisible par Safari pour cet item Internet Archive.");
@@ -1581,7 +1761,7 @@ function openSeries(group){
   openModal("modalSeries");
   var src=activeSource();
   if(src&&src.type==="xtream"&&group.xtreamId&&!group.episodes){
-    fetchJson(xtApi(src,"get_series_info","&series_id="+encodeURIComponent(group.xtreamId)))
+    fetchJson(xtApi(src,"get_series_info","&series_id="+encodeURIComponent(group.xtreamId)),null,{section:"Séries épisodes"})
     .then(function(info){
       var eps=[];
       var seasons=(info&&info.episodes)||{};
@@ -1607,7 +1787,7 @@ function openSeries(group){
   if(group.episodes&&group.episodes.length===1&&group.episodes[0].item.archiveId){
     /* Item Archive « pack » : fichiers = épisodes éventuels. */
     var it=group.episodes[0].item;
-    fetchJson("https://archive.org/metadata/"+encodeURIComponent(it.archiveId))
+    fetchJson("https://archive.org/metadata/"+encodeURIComponent(it.archiveId),null,{section:"Internet Archive"})
     .then(function(meta){
       var files=pickArchiveFile(meta.files||[]);
       if(files.length>1){
@@ -1954,7 +2134,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=7",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=8",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
