@@ -4,6 +4,7 @@ import be.donbonbon.tv.CatalogLayout;
 import be.donbonbon.tv.PreviewPolicy;
 import be.donbonbon.tv.PosterPolicy;
 import be.donbonbon.tv.CatalogLoadProgress;
+import be.donbonbon.tv.CatalogLoadGate;
 import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.Catchup;
@@ -63,6 +64,7 @@ public class TestMain {
         testPreviewPolicy();
         testPosterPolicy();
         testCatalogLoadProgress();
+        testCatalogLoadGate();
         testCatalogCacheCodec();
         testRefonteStructure();
         testSourceCredentials();
@@ -1493,8 +1495,9 @@ public class TestMain {
                 net.contains("setUseCaches(false)")
                         && net.contains("\"Cache-Control\", \"no-cache\""));
         check("ACTU: échec conserve l'ancien catalogue, pas de double chargement",
-                main.contains("catalogue local/ancien conservé")
-                        && main.contains("loadingSourceId"));
+                main.contains("local/ancien conservé")
+                        && main.contains("loadingSourceId")
+                        && main.contains("loadGate.isBlocking()"));
         // En-tête empilé (1.6.3) : titre une ligne, source en
         // sous-titre ellipsis, boutons sur leur propre rangée.
         check("EN-TÊTE: titre une ligne + ellipsis, jamais replié",
@@ -1796,17 +1799,109 @@ public class TestMain {
 
         String main = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
-        check("Catalogue: préchargement Films puis Séries en séquence",
-                main.contains("preloadCatalogSections(source)")
-                        && main.contains("maybeLoadVod(\"\", true,")
-                        && main.contains("maybeLoadSeries(\"\", true,"));
+        check("Catalogue: Films puis Séries en séquence, écran bloquant",
+                main.contains("preloadCatalogSections(source, generation)")
+                        && main.contains("maybeLoadVod(\"\", true, generation,")
+                        && main.contains("maybeLoadSeries(\"\", true, generation,"));
         check("Catalogue: barre horizontale + libellé par section",
                 main.contains("progressBarStyleHorizontal")
                         && main.contains("Chargement du catalogue — ")
                         && main.contains("catalogProgress.percent()"));
-        check("Catalogue: cache local affiché puis actualisé",
-                main.contains("displayCachedCatalog(cached, source)")
-                        && main.contains("actualisation en arrière-plan"));
+        check("Catalogue: cache complet en repli, jamais interactif pendant",
+                main.contains("isUsableComplete(")
+                        && main.contains("applyCachedCatalogData(cached, source)")
+                        && !main.contains("displayCachedCatalog"));
+    }
+
+
+    // ---------------- Chargement bloquant (1.6.8)
+    private static void testCatalogLoadGate() throws IOException {
+        CatalogLoadGate gate = new CatalogLoadGate();
+        check("Bloquant: hors chargement, tout passe",
+                gate.interactionAllowed() && gate.previewAllowed()
+                        && gate.touchAllowed()
+                        && gate.onKey(23) == CatalogLoadGate.KeyAction.PASS);
+        int gen = gate.begin(false);
+        // D-pad (19-23), OK/Entrée (66), Menu (82), chiffres,
+        // lecture/pause (85), chaîne +/- (166/167) : ignorés.
+        int[] ignored = {19, 20, 21, 22, 23, 66, 82, 7, 8, 85, 166,
+                167, 62, 61, 67, 112};
+        boolean allIgnored = true;
+        for (int i = 0; i < 10_000; i++) {
+            for (int key : ignored) {
+                if (gate.onKey(key)
+                        != CatalogLoadGate.KeyAction.IGNORE) {
+                    allIgnored = false;
+                }
+            }
+        }
+        check("Bloquant: spam D-pad/OK/Menu ignoré sans crash (160k touches)",
+                allIgnored && gate.isBlocking()
+                        && !gate.interactionAllowed()
+                        && !gate.previewAllowed()
+                        && !gate.touchAllowed());
+        check("Bloquant: volume/muet transmis au système",
+                gate.onKey(CatalogLoadGate.KEY_VOLUME_UP)
+                        == CatalogLoadGate.KeyAction.PASS
+                        && gate.onKey(CatalogLoadGate.KEY_VOLUME_DOWN)
+                        == CatalogLoadGate.KeyAction.PASS
+                        && gate.onKey(CatalogLoadGate.KEY_VOLUME_MUTE)
+                        == CatalogLoadGate.KeyAction.PASS);
+        check("Bloquant: Retour sans catalogue = sortie propre",
+                gate.onKey(CatalogLoadGate.KEY_BACK)
+                        == CatalogLoadGate.KeyAction.CANCEL_AND_EXIT
+                        && gate.onKey(CatalogLoadGate.KEY_ESCAPE)
+                        == CatalogLoadGate.KeyAction.CANCEL_AND_EXIT);
+        gate.markUsableCatalog(gen);
+        check("Bloquant: cache complet trouvé, Retour revient au catalogue",
+                gate.onKey(CatalogLoadGate.KEY_BACK)
+                        == CatalogLoadGate.KeyAction.CANCEL_TO_CATALOG);
+        check("Bloquant: annulation invalide les réponses tardives",
+                gate.cancel() && !gate.isBlocking()
+                        && !gate.isCurrent(gen)
+                        && !gate.finish(gen)
+                        && !gate.cancel());
+
+        // Sections simulées : Direct puis Films terminés ne
+        // débloquent ni l'interface ni l'aperçu ; seule la fin
+        // des trois sections (échec terminal compris) débloque.
+        CatalogLoadProgress progress = new CatalogLoadProgress();
+        progress.reset();
+        int gen2 = gate.begin(false);
+        progress.begin(CatalogLoadProgress.DIRECT);
+        progress.done(CatalogLoadProgress.DIRECT, 40_000);
+        progress.begin(CatalogLoadProgress.FILMS);
+        check("Bloquant: Direct prêt, toujours bloqué, aucun aperçu",
+                gate.isBlocking() && !gate.previewAllowed()
+                        && progress.percent() == 33);
+        progress.done(CatalogLoadProgress.FILMS, 60_000);
+        progress.begin(CatalogLoadProgress.SERIES);
+        check("Bloquant: Films prêt, toujours bloqué",
+                gate.isBlocking() && !gate.interactionAllowed()
+                        && progress.percent() == 66);
+        progress.error(CatalogLoadProgress.SERIES);
+        check("Bloquant: 3 sections terminales, déblocage unique",
+                progress.isComplete() && gate.finish(gen2)
+                        && gate.interactionAllowed()
+                        && gate.previewAllowed()
+                        && !gate.finish(gen2));
+
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("Bloquant UI: dispatch touches/tactile consommés",
+                main.contains("dispatchKeyEvent")
+                        && main.contains("dispatchTouchEvent")
+                        && main.contains("loadGate.onKey(")
+                        && main.contains("cancelCatalogLoading()")
+                        && main.contains("cancelCatalogLoadingAndExit()"));
+        check("Bloquant UI: aucun aperçu avant fin complète",
+                main.contains("loadGate.previewAllowed()")
+                        && main.contains("buildLoadingOverlay(root)")
+                        && main.contains("finishCatalogBlocking(generation)"));
+        check("Bloquant UI: aucun rendu liste/affiches pendant",
+                main.contains("adapter == null || loadGate.isBlocking()")
+                        && main.contains("requestVisiblePosters()")
+                        && main.contains("pendingEpgLoad"));
     }
 
     private static void testCatalogCacheCodec() throws IOException {
@@ -1881,6 +1976,91 @@ public class TestMain {
                 cache.contains("AES/GCM/NoPadding")
                         && cache.contains("AndroidKeyStore")
                         && cache.contains("catalog-cache"));
+        check("Cache catalogue: complet/cohérent seulement utilisable",
+                CatalogCacheCodec.isUsableComplete(decoded, "source-1")
+                        && !CatalogCacheCodec.isUsableComplete(
+                                decoded, "autre")
+                        && !CatalogCacheCodec.isUsableComplete(
+                                null, "source-1"));
+        // Ancien format sans ligne de fin : décodé mais inutilisable.
+        String legacy = encoded.substring(0,
+                encoded.lastIndexOf("END\t"));
+        CatalogCacheCodec.Snapshot legacyDecoded =
+                CatalogCacheCodec.decode(legacy, "source-1");
+        check("Cache catalogue: ancien format sans intégrité refusé",
+                legacyDecoded != null
+                        && !legacyDecoded.integrityVerified
+                        && !CatalogCacheCodec.isUsableComplete(
+                                legacyDecoded, "source-1"));
+        // Troncature au milieu des entrées : rejeté.
+        String truncated = encoded.substring(0, encoded.length() / 2);
+        check("Cache catalogue: tronqué rejeté",
+                CatalogCacheCodec.decode(truncated, "source-1") == null
+                        || !CatalogCacheCodec.isUsableComplete(
+                                CatalogCacheCodec.decode(
+                                        truncated, "source-1"),
+                                "source-1"));
+        // Comptes de fin falsifiés : rejeté.
+        String tampered = encoded.replace("END\t1\t1\t1\t1\t1",
+                "END\t9\t9\t9\t9\t9");
+        check("Cache catalogue: comptes incohérents rejetés",
+                !tampered.equals(encoded)
+                        && CatalogCacheCodec.decode(
+                                tampered, "source-1") == null);
+        // Partiel (Films non complet) : jamais utilisable.
+        snapshot.vodComplete = false;
+        CatalogCacheCodec.Snapshot partial = CatalogCacheCodec.decode(
+                CatalogCacheCodec.encode(snapshot), "source-1");
+        check("Cache catalogue: partiel refusé",
+                partial != null
+                        && !CatalogCacheCodec.isUsableComplete(
+                                partial, "source-1"));
+        snapshot.vodComplete = true;
+
+        // Gros catalogue : 20k Direct + 30k Films + 10k Séries,
+        // aller-retour codec complet et borné.
+        CatalogCacheCodec.Snapshot big =
+                new CatalogCacheCodec.Snapshot();
+        big.sourceId = "grosse-source";
+        big.savedAtMs = 1_700_000_000_000L;
+        big.vodComplete = true;
+        big.seriesComplete = true;
+        for (int i = 0; i < 20_000; i++) {
+            Channel c = new Channel("Chaîne " + i,
+                    "https://exemple.invalid/live/" + i + ".ts",
+                    "", "Groupe " + (i % 100), "id" + i);
+            c.sourceId = "grosse-source";
+            big.live.add(c);
+        }
+        for (int i = 0; i < 30_000; i++) {
+            Channel c = film("Film " + i, "Action", 40_000 + i);
+            c.sourceId = "grosse-source";
+            big.vod.add(c);
+        }
+        for (int i = 0; i < 10_000; i++) {
+            Channel c = new Channel("Série " + i, "", "", "Drame", "");
+            c.series = true;
+            c.seriesId = String.valueOf(i);
+            c.sourceId = "grosse-source";
+            big.series.add(c);
+        }
+        long bigStarted = System.currentTimeMillis();
+        String bigEncoded = CatalogCacheCodec.encode(big);
+        CatalogCacheCodec.Snapshot bigDecoded =
+                CatalogCacheCodec.decode(bigEncoded, "grosse-source");
+        long bigElapsed = System.currentTimeMillis() - bigStarted;
+        check("Cache catalogue: gros catalogue 60k entrées complet",
+                bigDecoded != null
+                        && bigDecoded.live.size() == 20_000
+                        && bigDecoded.vod.size() == 30_000
+                        && bigDecoded.series.size() == 10_000
+                        && CatalogCacheCodec.isUsableComplete(
+                                bigDecoded, "grosse-source")
+                        && bigEncoded.length()
+                                <= CatalogCacheCodec.MAX_CHARS);
+        System.out.println("INFO gros catalogue codec: "
+                + bigEncoded.length() + " caractères, "
+                + bigElapsed + " ms");
     }
 
     // ---------------- Case « Utiliser des identifiants » (2026-12-21)

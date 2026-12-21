@@ -13,8 +13,14 @@ import java.util.Map;
  * identifiants : ce texte n'est JAMAIS écrit en clair sur le
  * disque. CatalogCache le chiffre en AES-GCM (clé Android
  * Keystore, comme les sources) dans un fichier interne borné.
- * À la réouverture, le catalogue local s'affiche tout de suite
- * pendant que l'actualisation réseau se fait en arrière-plan.
+ * Depuis 1.6.8 / 1.7.5, le cache n'est utilisé que s'il est
+ * complet et cohérent (voir isUsableComplete) : les trois
+ * sections terminées sans échec, ligne de fin avec les comptes
+ * exacts (troncature détectée), champs bornés. Il sert alors de
+ * repli si l'actualisation échoue ou est annulée, derrière
+ * l'écran de chargement bloquant — jamais affiché partiellement
+ * ni interactif pendant le chargement. Sinon, écran de
+ * chargement et catalogue réseau, point.
  *
  * Format lignes TSV échappées, plafonds d'entrées au décodage
  * (un cache corrompu ou démesuré est rejeté, jamais fatal).
@@ -42,6 +48,45 @@ public final class CatalogCacheCodec {
         public Map<String, String> liveCategories = new HashMap<>();
         public Map<String, String> vodCategories = new HashMap<>();
         public Map<String, String> seriesCategories = new HashMap<>();
+        /** Ligne de fin présente et comptes exacts (anti-troncature). */
+        public boolean integrityVerified;
+    }
+
+    /**
+     * Cache utilisable comme catalogue complet de repli ?
+     * Exige : bonne source, intégrité vérifiée, Films et Séries
+     * complets, au moins une section non vide, plafonds respectés.
+     * Un cache partiel, tronqué ou d'ancien format (sans ligne de
+     * fin) est refusé : l'écran de chargement prend le relais.
+     */
+    public static boolean isUsableComplete(Snapshot snapshot,
+                                           String expectedSourceId) {
+        if (snapshot == null || !snapshot.integrityVerified) return false;
+        if (expectedSourceId == null
+                || !expectedSourceId.equals(snapshot.sourceId)) {
+            return false;
+        }
+        if (!snapshot.vodComplete || !snapshot.seriesComplete) {
+            return false;
+        }
+        if (snapshot.live == null || snapshot.vod == null
+                || snapshot.series == null
+                || snapshot.episodes == null) {
+            return false;
+        }
+        if (snapshot.live.size() > MAX_LIVE
+                || snapshot.vod.size() > MAX_VOD
+                || snapshot.series.size() > MAX_SERIES) {
+            return false;
+        }
+        int episodes = 0;
+        for (List<Channel> list : snapshot.episodes.values()) {
+            if (list == null) return false;
+            episodes += list.size();
+            if (episodes > MAX_EPISODES) return false;
+        }
+        return !snapshot.live.isEmpty() || !snapshot.vod.isEmpty()
+                || !snapshot.series.isEmpty();
     }
 
     private CatalogCacheCodec() {}
@@ -59,12 +104,25 @@ public final class CatalogCacheCodec {
         for (Channel c : snapshot.live) appendChannel(sb, 'L', "", c);
         for (Channel c : snapshot.vod) appendChannel(sb, 'V', "", c);
         for (Channel c : snapshot.series) appendChannel(sb, 'S', "", c);
+        int episodeCount = 0;
         for (Map.Entry<String, List<Channel>> e
                 : snapshot.episodes.entrySet()) {
             for (Channel c : e.getValue()) {
                 appendChannel(sb, 'E', e.getKey(), c);
+                episodeCount++;
             }
         }
+        int categoryCount = sizeOf(snapshot.liveCategories)
+                + sizeOf(snapshot.vodCategories)
+                + sizeOf(snapshot.seriesCategories);
+        // Ligne de fin : comptes exacts, une troncature ou une
+        // écriture interrompue rend le cache inutilisable.
+        sb.append("END").append('\t')
+                .append(snapshot.live.size()).append('\t')
+                .append(snapshot.vod.size()).append('\t')
+                .append(snapshot.series.size()).append('\t')
+                .append(episodeCount).append('\t')
+                .append(categoryCount).append('\n');
         return sb.toString();
     }
 
@@ -93,9 +151,28 @@ public final class CatalogCacheCodec {
                 if (line.isEmpty()) continue;
                 String[] f = line.split("\t", -1);
                 if (f.length < 2) return null;
+                if ("END".equals(f[0])) {
+                    // Doit être la dernière ligne non vide, avec les
+                    // comptes exacts de ce qui précède.
+                    if (f.length < 6) return null;
+                    for (int j = i + 1; j < lines.length; j++) {
+                        if (!lines[j].isEmpty()) return null;
+                    }
+                    snapshot.integrityVerified =
+                            parseInt(f[1]) == snapshot.live.size()
+                            && parseInt(f[2]) == snapshot.vod.size()
+                            && parseInt(f[3]) == snapshot.series.size()
+                            && parseInt(f[4]) == episodes
+                            && parseInt(f[5]) == categories;
+                    if (!snapshot.integrityVerified) return null;
+                    break;
+                }
                 char kind = f[0].charAt(0);
                 if (kind == 'C') {
                     if (f.length < 4 || ++categories > MAX_CATEGORIES) {
+                        return null;
+                    }
+                    if (f[2].length() > 512 || f[3].length() > 1024) {
                         return null;
                     }
                     Map<String, String> target = "L".equals(f[1])
@@ -142,6 +219,10 @@ public final class CatalogCacheCodec {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static int sizeOf(Map<String, String> map) {
+        return map == null ? 0 : map.size();
     }
 
     private static void appendCategories(StringBuilder sb, char kind,
@@ -195,6 +276,12 @@ public final class CatalogCacheCodec {
     private static Channel parseChannel(String[] f) {
         // kind, containerKey, 15 champs texte, 5 booléens, 12 nombres
         if (f.length < 34) return null;
+        // Champs bornés : un cache trafiqué ne doit pas gonfler
+        // la mémoire (mêmes ordres de grandeur que les parseurs).
+        if (f[1].length() > 1024) return null;
+        for (int i = 2; i <= 16; i++) {
+            if (f[i].length() > 8192) return null;
+        }
         Channel c = new Channel();
         c.name = unescape(f[2]);
         c.url = unescape(f[3]);

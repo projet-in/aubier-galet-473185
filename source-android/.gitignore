@@ -3,5 +3,3 @@ signing/
 .gradle/
 app/build/
 build/
-*.jks
-*.keystore

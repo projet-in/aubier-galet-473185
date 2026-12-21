@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.7 (versionCode 15)
+- Version : 1.6.8 (versionCode 16)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,27 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.8
+
+- Chargement catalogue bloquant (retour Formuler Z10 SE : ramer,
+  voire quitter l'app, en interagissant pendant le chargement) :
+  écran plein écran avec progression Direct/Films/Séries tant que
+  les trois sections ne sont pas terminées. Interface principale
+  inaccessible, touches D-pad et tactile ignorés sans crash
+  (volume/muet exceptés), aucun aperçu vidéo avant la fin
+  complète, un seul rendu de liste au déblocage. Retour annule
+  proprement : retour au catalogue déjà chargé/cache complet, ou
+  sortie si aucun catalogue utilisable. Parsing et index
+  favoris/récents hors fil principal, EPG différé après le
+  catalogue, affiches seulement après déblocage.
+- Cache catalogue local seulement s'il est complet et cohérent
+  (intégrité vérifiée par comptes de fin, Films/Séries complets,
+  champs bornés) : gardé en repli derrière l'écran de chargement
+  en cas d'échec/annulation, jamais affiché partiellement ni
+  interactif pendant l'actualisation ; un chargement partiel ou
+  en échec n'écrase pas le dernier cache complet. Un cache
+  d'ancien format est ignoré une fois, puis réécrit au nouveau.
 
 ## Nouveauté 1.6.7
 
@@ -502,7 +523,7 @@ pas de micro/caméra, pas de notifications.
 - Gradle **8.9** + Android Gradle Plugin **8.7.3** (projet Gradle fourni)
 - Media3 **1.5.1** (exoplayer, exoplayer-hls, ui), AndroidX épinglés dans
   `scripts/build-apk.sh` / `app/build.gradle`
-- Outils installés sous `<outils>` (JDK, Gradle, SDK Android)
+- Outils installés sous `~/workspace/tools/` (JDK, Gradle, SDK Android)
 
 ### Méthode utilisée pour cet APK : script sans Gradle
 
@@ -514,8 +535,8 @@ télécharge les mêmes dépendances AndroidX/Media3 avec curl, puis enchaîne
 les outils officiels du SDK : aapt2 → javac → d8 → zipalign → apksigner.
 
 ```bash
-export JAVA_HOME=<outils>
-export ANDROID_HOME=<outils>
+export JAVA_HOME=~/workspace/tools/jdk-17.0.21.1+2
+export ANDROID_HOME=~/workspace/tools/android-sdk
 ./scripts/build-apk.sh
 # APK signé : build/manual/donbonbon-tv.apk
 ```

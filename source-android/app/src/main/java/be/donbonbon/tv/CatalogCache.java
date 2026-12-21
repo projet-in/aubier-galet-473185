@@ -122,10 +122,16 @@ public final class CatalogCache {
         }
     }
 
-    /** Écrit le catalogue chiffré (best-effort, borné). */
+    /** Écrit le catalogue chiffré (best-effort, borné).
+     *  Seulement un catalogue complet (Films et Séries terminés) :
+     *  un chargement partiel ou en échec n'écrase jamais le
+     *  dernier cache complet connu. */
     public void write(CatalogCacheCodec.Snapshot snapshot) {
         if (snapshot == null || snapshot.sourceId == null
                 || snapshot.sourceId.isEmpty()) return;
+        if (!snapshot.vodComplete || !snapshot.seriesComplete) return;
+        if (snapshot.live.isEmpty() && snapshot.vod.isEmpty()
+                && snapshot.series.isEmpty()) return;
         try {
             String text = CatalogCacheCodec.encode(snapshot);
             if (text.length() > CatalogCacheCodec.MAX_CHARS) return;

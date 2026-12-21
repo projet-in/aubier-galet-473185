@@ -9,7 +9,11 @@ package be.donbonbon.tv;
  * restent paresseuses, voir PosterPolicy). Le pourcentage est le
  * nombre de sections terminées sur trois : aucun faux pourcentage
  * pendant une requête dont on ne connaît pas la taille à l'avance.
- * L'affichage reste utilisable dès la première section prête.
+ * Depuis 1.6.8 / 1.7.5, l'écran de chargement est bloquant
+ * (CatalogLoadGate) : l'interface principale et l'aperçu ne
+ * deviennent utilisables qu'une fois les trois sections dans un
+ * état terminal, échec compris (signalé, réessai à l'ouverture
+ * de l'onglet concerné).
  */
 public final class CatalogLoadProgress {
 
