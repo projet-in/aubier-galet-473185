@@ -17,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PROJECT="$PWD"
 JAVA_HOME="${JAVA_HOME:?Definir JAVA_HOME (JDK 17)}"
-ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Definir ANDROID_HOME ou ANDROID_SDK_ROOT}}"
+ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Definir ANDROID_HOME}}"
 BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 export PATH="$JAVA_HOME/bin:$PATH"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
@@ -125,8 +125,8 @@ for zip in "${COMPILED_RES[@]}"; do RES_ARGS+=(-R "$zip"); done
   --auto-add-overlay \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 13 \
-  --version-name 1.6.5
+  --version-code 14 \
+  --version-name 1.6.6
 
 # --- Compilation Java ------------------------------------------------------
 find app/src/main/java "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"

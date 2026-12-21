@@ -1,5 +1,7 @@
 import be.donbonbon.tv.AudioTrackChoice;
 import be.donbonbon.tv.CatalogFilter;
+import be.donbonbon.tv.CatalogLayout;
+import be.donbonbon.tv.PreviewPolicy;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.Catchup;
 import be.donbonbon.tv.Channel;
@@ -54,6 +56,8 @@ public class TestMain {
         testSeriesGrouping();
         testUpdateChecker();
         testCatalogRows();
+        testCatalogLayout();
+        testPreviewPolicy();
         testRefonteStructure();
         testSourceCredentials();
         testAudioTrackChoice();
@@ -1574,13 +1578,66 @@ public class TestMain {
         }
         List<CatalogRows.Row> capped = CatalogRows.build(many,
                 null, null, null);
-        check("Rangées: catégorie bornée à 80 affiches",
-                capped.size() == 1 && capped.get(0).items.size() == 80);
+        check("Rangées: catégorie bornée à 30 affiches (boîtier 2 Go)",
+                capped.size() == 1 && capped.get(0).items.size() == 30);
         check("Rangées: liste vide = aucune rangée",
                 CatalogRows.build(java.util.Collections.emptyList(),
                         null, null, null).isEmpty());
     }
 
+
+
+    // Dimensions Films/Séries boîtier TV (correctif 1.6.6) :
+    // 720p/1080p à densité 2.0 = 640x360 / 960x540 dp, densité 1.0
+    // = 1280x720 / 1920x1080 dp. Plusieurs affiches par rangée et
+    // grande affiche bornée dans tous les cas.
+    private static void testCatalogLayout() {
+        int[][] tv = {{640, 360}, {960, 540}, {1280, 720}, {1920, 1080}};
+        for (int[] wh : tv) {
+            CatalogLayout m = CatalogLayout.forScreen(wh[0], wh[1]);
+            check("Catalogue TV " + wh[0] + "x" + wh[1]
+                            + "dp : >= 5 affiches par rangée ("
+                            + String.format(java.util.Locale.FRANCE,
+                                    "%.1f", m.visibleCards) + ")",
+                    m.visibleCards >= 5);
+            check("Catalogue TV " + wh[0] + "x" + wh[1]
+                            + "dp : grande affiche bornée",
+                    m.heroPosterHeightDp <= wh[1] * 0.35);
+            check("Catalogue TV " + wh[0] + "x" + wh[1]
+                            + "dp : carte + titre tient en hauteur",
+                    m.posterHeightDp + 48 <= wh[1] * 0.62);
+        }
+        check("Catalogue : 640x360 et 960x540 dp = mode compact",
+                CatalogLayout.forScreen(640, 360).compact
+                        && CatalogLayout.forScreen(960, 540).compact);
+        check("Catalogue : 1920x1080 dp = pas compact",
+                !CatalogLayout.forScreen(1920, 1080).compact);
+        CatalogLayout phone = CatalogLayout.forScreen(360, 800);
+        check("Catalogue téléphone 360x800 : ~3 affiches, pas compact",
+                !phone.compact && phone.visibleCards >= 2.8
+                        && phone.visibleCards <= 3.8);
+    }
+
+    private static void testPreviewPolicy() {
+        check("Aperçu: smartphone 360dp désactivé par défaut",
+                !PreviewPolicy.enabled(null, 360));
+        check("Aperçu: boîtier/TV 960dp activé par défaut",
+                PreviewPolicy.enabled(null, 960));
+        check("Aperçu: réglage utilisateur prioritaire",
+                PreviewPolicy.enabled(true, 360)
+                        && !PreviewPolicy.enabled(false, 960));
+        // Gros catalogue simulé : rangées bornées, total maîtrisé.
+        java.util.List<Channel> big = new java.util.ArrayList<>();
+        for (int i = 0; i < 5000; i++) {
+            big.add(film("F" + i, "Cat" + (i % 40), i));
+        }
+        int total = 0;
+        for (CatalogRows.Row r : CatalogRows.build(big, null, null, null)) {
+            total += r.items.size();
+            check("Gros catalogue: rangée <= 30", r.items.size() <= 30);
+        }
+        check("Gros catalogue: total rangées borné", total <= 40 * 30 + 20);
+    }
 
     // ---------------- Case « Utiliser des identifiants » (2026-12-21)
 

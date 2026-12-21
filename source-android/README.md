@@ -1,66 +1,533 @@
-# Donbonbon TV — code source Android
+# Donbonbon TV — application Android (APK)
 
-Lecteur IPTV Android en français, sans publicité, pour les sources
-légales de l'utilisateur (playlist M3U ou Xtream Codes) et une source
-gratuite optionnelle de playlists publiques. Aucun identifiant n'est
-fourni par l'application ; les identifiants saisis par l'utilisateur
-restent sur son appareil.
+Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
+À la première configuration, l'utilisateur choisit sa source :
+**Source gratuite Donbonbon** (playlists publiques, en un toucher),
+**playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.5 (versionCode 13)
+- Version : 1.6.6 (versionCode 14)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
-- Téléphone, tablette et Android TV / boîtiers (navigation D-pad)
+- Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
+- Aucun contenu payant, aucun identifiant n'est fourni par
+  l'application : lecteur pour les sources **légales** de l'utilisateur,
+  plus une source gratuite optionnelle lisant des playlists publiques
+  (iptv-org, Free-TV, domaine public) et le catalogue public
+  Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
+  de protection ou de géo-blocage.
 
-## Licence
+## Nouveauté 1.6.3
 
-Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou
-le modifier selon les termes de la GNU General Public License telle
-que publiée par la Free Software Foundation, version 3 de la licence.
-Voir le fichier [LICENSE](LICENSE) pour le texte complet, et
-[LICENCES.md](LICENCES.md) pour les composants tiers (AndroidX Media3
-sous Apache-2.0 ; décodage audio FFmpeg via l'artefact Jellyfin sous
-GPL-3.0, utilisé en repli pour AC3/EAC3/DTS sur les boîtiers sans
-décodeur matériel).
+- En-tête empilé : « Donbonbon TV » sur une ligne, source active en
+  sous-titre une ligne avec ellipsis, boutons Actualiser / Sources /
+  Confidentialité sur leur propre rangée à poids égal. Corrige le
+  titre replié mot à mot en colonne sur téléphone portrait.
 
-Ce programme est distribué dans l'espoir qu'il sera utile, mais SANS
-AUCUNE GARANTIE ; sans même la garantie implicite de QUALITÉ MARCHANDE
-ou d'ADÉQUATION À UN USAGE PARTICULIER. Voir la GNU General Public
-License pour plus de détails.
+## Fonctions
 
-## Construire
+- **Sources multiples** : ajout, choix de la source active, suppression,
+  import depuis USB/fichier (`donbonbon-source.json` séparé, jamais
+  dans l'APK ; modèle dans le pack clé USB).
+  - *Source gratuite Donbonbon* (1.3.0) : voir ci-dessous.
+  - *M3U* : adresse (URL) de playlist, contenu collé, ou fichier local ;
+    guide EPG XMLTV optionnel (adresse). Parsing `#EXTINF` : nom, logo
+    (`tvg-logo`), groupe (`group-title`), `tvg-id`, et attributs de
+    replay `catchup` / `catchup-source` / `catchup-days` / `tvg-rec`.
+    Les films (groupes VOD/Films/Movies ou fichiers vidéo) et les séries
+    (groupes Séries ou épisodes « Titre S01E02 » regroupés par série)
+    sont détectés quand la playlist les distingue.
+  - *Formulaire de source* : nom + adresse (URL) toujours présents ;
+    case « Utiliser des identifiants » décochée par défaut en création
+    (champs identifiant/mot de passe masqués, désactivés et non requis,
+    URL utilisée telle quelle — playlist M3U directe, adresse complète
+    déjà fournie, ou serveur Xtream acceptant l'accès sans connexion).
+    Cochée : identifiant et mot de passe requis (Xtream : paramètres
+    API ; M3U : endpoint `get.php` complété ou en-tête HTTP Basic).
+    En modification, la case reflète l'état enregistré ; décocher
+    efface les identifiants à l'enregistrement. Les anciennes sources
+    avec identifiants restent cochées et fonctionnelles.
+  - *Xtream Codes* : serveur, utilisateur, mot de passe saisis dans l'app ;
+    catégories et chaînes live via `player_api.php`, films VOD, séries
+    (saisons/épisodes via `get_series_info`), replay des chaînes en
+    archive (`tv_archive`), guide EPG du fournisseur (`xmltv.php`,
+    désactivable).
+- **TV en direct** par catégories, **films**, **séries**, **recherche**,
+  **favoris** et **récents** persistants sur l'appareil. Films/Séries :
+  tri (derniers ajouts par défaut, année, A → Z, note), filtre par
+  année et recherche sur tout le catalogue (voir 1.2.0 ci-dessous).
+- **Replay / catch-up si la source le propose** : onglet Replay visible
+  uniquement si des chaînes ont une archive. Xtream : programmes passés
+  via `get_simple_data_table` quand le fournisseur le supporte, sinon
+  guide XMLTV ; lecture timeshift dans le lecteur intégré. M3U :
+  gabarit `catchup-source` avec substitution des variables usuelles
+  (`{utc}`, `{duration}`, `{start}`…), sinon créneaux génériques.
+  Si le fournisseur ne propose rien, message clair, pas de crash.
+- **Guide des programmes (EPG)** : programme en cours et suivant quand la
+  source le fournit (XMLTV), plus les programmes passés récents pour
+  le replay.
+- **Piste audio** (séries sans son sur boîtier, direct et
+  smartphone OK) : sortie **automatique** par défaut — décodage/
+  stéréo sur boîtier Android TV détecté (PCM, aucun passthrough
+  HDMI silencieux, piste AAC/MP3 préférée si présente, sinon
+  français puis principale/par défaut), comportement natif
+  inchangé sur smartphone/tablette ; réglable en décodage/stéréo
+  ou passthrough HDMI dans le lecteur (bouton Audio, choix manuel
+  de piste aussi) ;
+  jamais commentaire/audiodescription si une autre piste supportée
+  existe, volume du lecteur plein (jamais muet après l'aperçu
+  Direct), journal sanitisé `DonbonbonAudio` (mode/pistes/codec/
+  support, sans URL). Codec AC3/EAC3/DTS non décodable et aucune
+  alternative : message clair nommant le codec. Pas d'extension
+  FFmpeg (aucun AAR officiel propre dans les dépendances).
+- **Lecteur intégré** Media3/ExoPlayer : HLS (.m3u8), MPEG-TS (.ts), MP4 ;
+  plein écran, zapping précédent/suivant (boutons, touches chaîne et
+  D-pad gauche/droite en direct), repli automatique `.m3u8` → `.ts` pour
+  les sources Xtream, messages d'erreur en français.
+  Aucune redirection externe pour regarder.
+- Interface en français, aucune publicité, aucun tracking.
 
-Prérequis : JDK 17, Android SDK platform 35, build-tools 35.0.0.
+### Version 1.6.1 — vérificateur de mise à jour GitHub
 
-Avec Gradle / Android Studio :
+- **Au lancement**, au plus **une fois par jour**, l'app fait un simple
+  GET public sur l'API GitHub des releases du dépôt de distribution
+  (`projet-in/aubier-galet-473185`), sans compte ni jeton et sans
+  envoyer aucune donnée. Si le tag `vX.Y.Z` de la dernière release est
+  plus récent que la version installée : dialogue « Nouvelle version
+  X.Y.Z disponible », boutons **Mettre à jour** / **Plus tard**.
+  « Plus tard » est mémorisé par version (pas de harcèlement) ; une
+  version encore plus récente sera reproposée.
+- **Bouton manuel** « Vérifier les mises à jour » dans « Mes sources » :
+  toujours tenté, résultat toujours affiché (à jour / nouvelle
+  version / échec). En automatique, tout échec réseau/API est
+  silencieux.
+- **Mettre à jour** télécharge l'asset `donbonbon-tv.apk` de la
+  release (progression visible, annulable, taille vérifiée, cache
+  interne uniquement) puis ouvre l'**installeur Android** via
+  FileProvider : installation par-dessus, sources/favoris conservés,
+  confirmation Android toujours requise — **aucune installation
+  silencieuse**. Si l'autorisation « installer des apps inconnues »
+  manque, l'app l'explique et ouvre le réglage correspondant, puis
+  relance l'installeur au retour. URL de téléchargement validée :
+  uniquement l'asset du dépôt de distribution sur github.com en
+  https, sinon repli sur l'URL `releases/latest/download/`.
+- **Nouvelle permission** `REQUEST_INSTALL_PACKAGES` (voir tableau).
+  GitHub voit l'adresse IP lors de la vérification/téléchargement,
+  comme tout site contacté ; aucun tracking ajouté.
+- Mise à jour **par-dessus la 1.6.0 sans désinstaller** (même
+  signature, versionCode 9) : sources et favoris sont conservés.
+  Fonctions 1.6.0 inchangées.
 
-```sh
-export JAVA_HOME=/chemin/vers/jdk-17
-export ANDROID_HOME=/chemin/vers/android-sdk
-gradle :app:assembleDebug
-```
+### Version 1.6.0 — regroupement par série des épisodes gratuits
 
-Sans Gradle, le script fourni télécharge les dépendances épinglées
-depuis Google Maven / Maven Central puis enchaîne aapt2, javac, d8,
-zipalign et apksigner :
+- **Une seule entrée par série** dans l'onglet Séries de la source
+  gratuite, au lieu de tous les épisodes/items en vrac : titre de
+  série propre, « X épisodes • Y saisons • années » (M3U domaine
+  public) ou « X épisodes chargés • Y saisons connues » (Internet
+  Archive, pagination API : le total réel peut dépasser le chargé),
+  vignette. Clic = écran existant avec onglets
+  Saison 1/2/3…/Spéciaux/Sans saison et épisodes triés E01, E02…
+  de la saison seule.
+- **Regroupement prudent** : marqueurs « Titre S01E02 », « Titre
+  1x02 », « Saison 1 Épisode 2 » / « Season 1 Episode 2 »,
+  « Episode 5 » / « Ep. 5 », identifiant archive « serie-s01e02 »,
+  préfixe « Série - Titre d'épisode » quand il est répété ou déjà
+  connu comme série. Clé exacte du titre normalisé (accents, casse,
+  ponctuation et article initial ignorés) : aucune fusion floue,
+  « Star Trek » ≠ « Star Trek Voyager », remakes distingués par
+  l'année dans le titre conservés séparés. Épisode sans série
+  identifiable = entrée propre, jamais perdu ; doublons écartés par
+  URL/identifiant.
+- **Internet Archive paginé** : regroupement des items chargés,
+  « Charger plus » fusionne les nouveaux épisodes dans les séries
+  existantes sans doublon d'entrée ; recherche par titre côté API
+  puis regroupement, recherche/filtres/tri locaux sur les séries
+  regroupées, compteur de résultats en nombre de séries. Item sans
+  marqueur pouvant contenir plusieurs fichiers (« pack ») : résolu
+  paresseusement à l'ouverture de la série (5 items max), jamais
+  item par item dans la liste ; les autres épisodes sont résolus au
+  clic. Fichiers d'un item ouvert inclus avec leurs saisons
+  (« S01E02 », dossier « Season 1/001 - … »).
+- **Favoris/récents** : appui long sur la série regroupée (clé
+  stable par titre normalisé), récents par épisode conservés et
+  saison du dernier regardé retrouvée à la réouverture. Séries
+  Xtream personnelles inchangées (déjà regroupées), séparation
+  stricte gratuit/personnel inchangée.
+- **Limites honnêtes** : le regroupement dépend des titres amont ;
+  un épisode au titre muet ou ambigu reste une entrée propre plutôt
+  qu'être rattaché à tort, et les compteurs Archive ne portent que
+  sur les items chargés (« Charger plus » pour en regrouper
+  davantage).
+- Mise à jour **par-dessus la 1.5.0 sans désinstaller** (même
+  signature, versionCode 8) : sources et favoris sont conservés.
+  Confidentialité et permissions inchangées.
 
-```sh
-export JAVA_HOME=/chemin/vers/jdk-17
-export ANDROID_HOME=/chemin/vers/android-sdk
+### Version 1.5.0 — chaînes Films/Séries + Internet Archive
+
+- **Chaînes thématiques iptv-org** ajoutées à la fusion gratuite,
+  en **direct** (pas de la VOD), catégories préfixées
+  « Chaînes Films » et « Chaînes Séries » en gardant le groupe
+  d'origine, dédupliquées par URL avec l'existant, échec non fatal
+  comme les autres parties (778 et 474 entrées relevées le
+  2026-12-19) :
+  - `https://iptv-org.github.io/iptv/categories/movies.m3u`
+  - `https://iptv-org.github.io/iptv/categories/series.m3u`
+  Elles n'apparaissent pas dans les onglets Films/Séries VOD.
+- **Catalogue Internet Archive** dans la source gratuite uniquement :
+  « Internet Archive — films et séries classiques / domaine public »,
+  via l'API publique archive.org sans clé ni compte
+  (`advancedsearch.php`, collections `feature_films` — 30 717 films
+  relevés le 2026-12-19 — et `classic_tv`). Onglet Films : groupe
+  « Internet Archive • Films classiques » ; onglet Séries : groupe
+  « Internet Archive • Séries classiques », à côté des films/séries
+  du domaine public déjà présents.
+- **Pagination bornée** : pages de 100 résultats, bouton
+  « Charger plus Internet Archive (chargés / total) » ; jamais tout
+  le catalogue en mémoire. **Recherche par titre** depuis la barre
+  Films/Séries existante quand la source gratuite est active, tri
+  derniers ajouts (date de publication archive.org) / année /
+  A → Z / note moyenne et filtre année transmis à l'API quand ils
+  sont choisis. Vignettes archive.org.
+- **Lecture** : à l'ouverture d'un film, les métadonnées publiques
+  de l'item (`metadata/{identifier}`) servent à choisir le meilleur
+  fichier vidéo compatible (mp4 h.264 de préférence, dérivés
+  `_512kb`/ogv et bandes-annonces écartés) lu dans le lecteur
+  intégré ; film en plusieurs parties = choix des parties. Série
+  classique : épisodes = fichiers vidéo de l'item, onglets
+  Saison 1/2/… quand les noms les indiquent (« S01E02 », dossier
+  « Season 1 »), sinon « Sans saison » — aucun regroupement inventé.
+  Item sans fichier jouable = message français clair. Favori par
+  appui long et récents comme les autres éléments.
+- **Échec API non fatal** : si archive.org ne répond pas, le reste
+  de la source gratuite reste affiché avec un message ; un
+  changement de recherche/tri/année réessaie. **Séparation stricte**
+  inchangée : Internet Archive n'est jamais chargé pour une source
+  personnelle, et basculer de source vide catalogue, pages et cache
+  Archive. Confidentialité : réseau uniquement vers iptv-org,
+  archive.org et les flux ouverts pour cette partie ; aucune
+  pub/tracking/backend, permissions inchangées, données locales
+  chiffrées.
+- **Limites honnêtes** : catalogue surtout anglophone et classique,
+  qualité et disponibilité variables selon les items, certains
+  items sans fichier jouable ; aucun contenu payant, aucun
+  contournement. Les services gratuits type Pluto TV/Rakuten/Arte/
+  Auvio n'ont pas de flux public intégrable et restent dans leurs
+  applications.
+- Mise à jour **par-dessus la 1.4.0 sans désinstaller** (même
+  signature, versionCode 7) : sources et favoris sont conservés.
+  Onglets Saison, clic, mémoire en flux, replay et filtres inchangés.
+
+### Version 1.4.0 — saisons et épisodes
+
+- **Sous-onglets de saisons** à l'ouverture d'une série :
+  « Saison 1 », « Saison 2 », … en rangée horizontale défilante,
+  saison sélectionnée en évidence (fond orange, focus télécommande
+  entouré), et en dessous **uniquement les épisodes de cette
+  saison**, triés par numéro, libellés « E01 — Titre », avec durée
+  et date quand la source les fournit. Le résumé indique le nombre
+  de saisons, le total d'épisodes et le compteur de la saison
+  affichée.
+- **Beaucoup de saisons** (plus de 8) : un sélecteur
+  « Choisir une saison » s'ajoute au-dessus des onglets pour sauter
+  directement à une saison ; onglets et sélecteur restent
+  synchronisés dans les deux sens.
+- **Saison par défaut** : celle du dernier épisode regardé de la
+  série (d'après les récents locaux), sinon Saison 1. Saison 0
+  affichée « Spéciaux », épisodes sans saison regroupés sous
+  « Sans saison », série à une seule saison sans onglets inutiles
+  (simple libellé), aucun épisode = message français clair.
+- **Lecture et retour** : toucher un épisode le lance immédiatement
+  (zapping du lecteur limité à la saison affichée) ; le dialogue
+  reste ouvert sous le lecteur, donc le retour retrouve la même
+  série, la même saison et la même position de défilement. Favori
+  par appui long sur un épisode, comme sur les autres listes.
+- **Sources** : séries Xtream (saison, numéro, titre, durée et date
+  lus en flux depuis `get_series_info` quand le fournisseur les
+  donne) et séries M3U déjà regroupées par titre (saison/épisode
+  déduits du nom « Titre S01E02 » ou « Titre 1x02 »), même écran.
+  Navigation tactile et télécommande/Android TV : onglets
+  focusables, ordre sélecteur → onglets → épisodes.
+- Mise à jour **par-dessus la 1.3.0 sans désinstaller** (même
+  signature, versionCode 6) : sources et favoris sont conservés.
+  Source gratuite séparée, correctifs clic/mémoire, replay et
+  filtres inchangés ; confidentialité et permissions inchangées.
+
+### Version 1.3.0 — Source gratuite Donbonbon
+
+- **Bouton « Source gratuite Donbonbon »** sur l'écran sans source et
+  dans « Mes sources » : un toucher ajoute/active la source gratuite,
+  sans saisie, sans compte, sans identifiant. Id stable : aucun
+  doublon si elle existe déjà (réactivation), favoris conservés même
+  après suppression puis ré-ajout.
+- **Une seule source fusionnée « Gratuit Donbonbon »**, relue à chaque
+  chargement depuis les playlists publiques amont (donc auto-mise à
+  jour quand ces projets évoluent), dédupliquée par URL de flux,
+  catégories préfixées lisibles en gardant le groupe d'origine :
+  - Belgique (iptv-org) :
+    `https://iptv-org.github.io/iptv/countries/be.m3u`
+  - France (iptv-org) :
+    `https://iptv-org.github.io/iptv/countries/fr.m3u`
+  - Animation (iptv-org, accessible par catégorie/recherche) :
+    `https://iptv-org.github.io/iptv/categories/animation.m3u`
+  - Monde (Free-TV) :
+    `https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8`
+  - Films gratuits (domaine public, onglet Films) :
+    `https://raw.githubusercontent.com/onlinem3u/publicdomainm3u/main/movies.m3u`
+  - Séries gratuites (domaine public, onglet Séries) :
+    `https://raw.githubusercontent.com/onlinem3u/publicdomainm3u/main/series.m3u`
+- **Séparation stricte gratuit / personnel** : la source gratuite est
+  une source distincte. Source personnelle active = uniquement son
+  catalogue ; « Gratuit Donbonbon » active = uniquement le catalogue
+  gratuit. Basculer remplace entièrement chaînes/films/séries/replay
+  affichés (catalogue vidé immédiatement, recherche effacée, nom de
+  la source active affiché en titre) ; favoris/récents ne sont
+  résolus que contre le catalogue de la source active et n'injectent
+  jamais l'autre catalogue. Le bouton n'écrase ni ne désactive
+  définitivement les sources personnelles : retour en un geste par
+  « Mes sources ».
+- **Robustesse** : chargement en flux borné playlist par playlist ;
+  échec d'une playlist amont **non fatal** (les autres s'affichent,
+  message français nommant la partie indisponible) ; guide EPG depuis
+  l'en-tête M3U (`#EXTM3U x-tvg-url`) quand présent, échec EPG non
+  fatal comme avant.
+- **Limites honnêtes** (affichées dans l'app) : « Chaînes et contenus
+  gratuits publics (iptv-org, Free-TV, domaine public). Certaines
+  chaînes peuvent être géo-bloquées ou indisponibles. Aucun contenu
+  payant. » Pas d'animés récents sous licence (ils restent dans leurs
+  applications officielles), pas de contournement DRM/géo-blocage.
+  Confidentialité inchangée : aucune pub/tracking/backend, réseau
+  uniquement vers ces playlists publiques et les flux ouverts,
+  données locales chiffrées, permissions inchangées.
+- Mise à jour **par-dessus la 1.2.0 sans désinstaller** (même
+  signature, versionCode 5) : sources et favoris sont conservés.
+  Correctifs clic, mémoire, replay et filtres inchangés.
+
+### Version 1.2.0 — filtres Films et Séries
+
+- **Tri Films/Séries**, par défaut **Derniers ajouts** : dates fournisseur
+  Xtream lues quand elles existent (films `added`, séries
+  `last_modified`, variantes raisonnables), éléments sans date après
+  ceux datés. Autres tris : **Année récente**, **Année ancienne**,
+  **A → Z**, **Note** (quand le fournisseur la donne). Choix mémorisé
+  localement, séparément pour Films et Séries.
+- **Filtre année** : toutes les années, années présentes du catalogue
+  en ordre décroissant, et « Sans année » quand pertinent. Année lue
+  depuis `year` / `releaseDate` / `releasedate` / `release_date`, sinon
+  extraite du titre (ex. « Titre (2024) »). Année, date d'ajout courte
+  et note affichées dans la ligne quand connues.
+- **Recherche Films/Séries sur tout le catalogue** : libellé adapté à
+  l'onglet, bouton Effacer, insensible aux accents et à la casse,
+  plusieurs mots, combinable avec catégorie + année + tri, compteur de
+  résultats et pagination de 500. Pour Xtream, le catalogue complet
+  borné (films 60 000, séries 20 000, lecture JSON en flux) est chargé
+  une fois à l'ouverture de l'onglet ou au premier usage
+  recherche/filtre, puis réutilisé depuis le cache mémoire sans
+  rechargement à chaque frappe.
+- **Sans date ni année du fournisseur** : rien n'est inventé. En M3U,
+  « Derniers ajouts » présente les dernières entrées de la playlist en
+  premier ; en Xtream sans date, l'ordre du fournisseur est conservé
+  après les éléments datés. Sans année, l'élément reste visible sous
+  « Toutes » et « Sans année », en fin de tri par année.
+- Mise à jour **par-dessus la 1.1.1 sans désinstaller** (même
+  signature, versionCode 4) : sources et favoris sont conservés.
+  Correctifs clic 1.1.1 et mémoire 1.1.0 inchangés.
+
+### Version 1.1.1 — correctif du clic sur les listes
+
+- **Correctif du bug 1.1.0 « je clique, rien ne se passe »** : l'étoile
+  favori, focusable et cliquable dans chaque ligne de la liste,
+  empêchait le clic de ligne (`onItemClick`) de se déclencher, sur les
+  chaînes, les films et les séries. Désormais aucun descendant de
+  ligne n'est focusable/cliquable (`FOCUS_BLOCK_DESCENDANTS`), l'étoile
+  n'est qu'un indicateur (favori par **appui long** sur la ligne), et
+  toute la ligne a un écouteur de clic explicite en plus du clic
+  D-pad/télécommande, avec protection anti-double-ouverture.
+- **Retour visible immédiat** : « Ouverture de … » au clic, spinner +
+  titre dans le lecteur jusqu'à lecture ou erreur ; lien de lecture
+  vide/invalide = dialogue d'erreur clair au lieu d'un silence.
+- Écran d'erreur du lecteur : **code technique** ajouté (sans URL ni
+  identifiant) pour le diagnostic ; repli `.m3u8` → `.ts` conservé.
+- Mise à jour **par-dessus la 1.1.0 sans désinstaller** (même
+  signature, versionCode 3) : sources et favoris sont conservés.
+
+### Version 1.1.0 — correctif mémoire et optimisations
+
+- **Correctif du crash 1.0.0** (`OutOfMemoryError` sur gros guide EPG) :
+  plus rien de volumineux n'est chargé entièrement en mémoire. EPG
+  XMLTV parsé **en flux**, uniquement pour les `tvg-id` des chaînes
+  chargées, en ne conservant que programme en cours + suivant +
+  programmes passés récents bornés (7 jours, plafonds explicites) ;
+  gzip (`.gz` / `Content-Encoding`) géré. Playlist M3U parsée ligne
+  par ligne en flux, plafonnée. Réponses Xtream JSON lues en flux,
+  objet par objet, plafonnées. **Tout échec EPG est non fatal** : les
+  chaînes restent utilisables, message en français. Les chaînes
+  s'affichent avant le chargement du guide.
+- **Chargement paresseux** : au démarrage, direct + catégories seulement ;
+  films et séries Xtream se chargent à la demande, par catégorie,
+  quand on ouvre leur onglet.
+- **Listes fluides sur gros catalogues** : rendu borné par pages de 500
+  (bouton « Afficher plus »), recherche locale débouncée sans recharger
+  la source, logos téléchargés bornés (1 Mio), décodés réduits à la
+  taille d'affichage et mis en cache, favoris/index en mémoire.
+- Mise à jour **par-dessus la 1.0.0 sans désinstaller** (même signature,
+  versionCode supérieur) : sources et favoris sont conservés.
+
+### Limites connues
+
+- **Replay, films et séries dépendent du fournisseur** : si la source ne
+  propose pas d'archive, de catalogue VOD/séries ou de
+  `get_simple_data_table`, l'app l'indique clairement. L'heure de début
+  timeshift est formatée dans le fuseau de l'appareil, comme la plupart
+  des lecteurs Xtream ; un fournisseur réglé sur un autre fuseau peut
+  décaler le replay.
+- Pas d'enregistrement.
+- Certains formats/codecs ne sont pas lus par Android selon l'appareil
+  (par exemple certains fichiers `.mkv`) : l'app affiche alors un message clair.
+- La lecture dépend du serveur de l'utilisateur (disponibilité, débit,
+  nombre de connexions simultanées de son abonnement).
+- Une très grosse playlist collée en texte est stockée localement chiffrée ;
+  pour les grosses playlists, préférer l'adresse (URL) de la playlist.
+- Installation et lecture réelles à confirmer sur l'appareil de l'utilisateur
+  (aucun émulateur n'était praticable dans l'environnement de construction).
+
+## Confidentialité : qui a accès à l'app et aux données saisies ?
+
+**Personne d'autre.** En détail :
+
+- **Aucun backend à nous, aucun compte, aucune publicité, aucun analytics,
+  aucun tracking, aucun SDK tiers de collecte.** Les seules bibliothèques
+  embarquées sont AndroidX/Media3 (lecteur vidéo) et leurs dépendances
+  techniques (Guava, Kotlin stdlib…), qui ne collectent rien pour nous.
+- **Données saisies uniquement en local sur l'appareil** : sources,
+  identifiants Xtream, favoris et récents. Les sources et identifiants sont
+  stockés **chiffrés (AES-GCM, clé dans Android Keystore)** ; les favoris et
+  récents aussi, et ils ne contiennent pas d'URL en clair (clé hachée).
+  Les identifiants ne sont **jamais affichés après saisie et jamais
+  journalisés** (aucun log d'URL de flux ou d'API).
+- **`android:allowBackup="false"`** : les données de l'app sont exclues des
+  sauvegardes Android, pour éviter leur extraction via une sauvegarde.
+- **Réseau vers les serveurs choisis par l'utilisateur** :
+  playlist M3U, serveur Xtream, guide EPG, logos des chaînes et flux vidéo,
+  plus les playlists publiques de la source gratuite quand elle est activée,
+  et depuis la 1.6.1 l'API publique GitHub (`api.github.com`, simple GET
+  sans compte ni donnée envoyée, au plus une fois par jour ou sur demande)
+  pour vérifier les mises à jour, puis le téléchargement de l'APK de la
+  release si l'utilisateur touche « Mettre à jour ». GitHub voit alors
+  l'adresse IP de l'appareil, comme tout site contacté.
+- Ce fournisseur voit forcément **l'adresse IP** de l'appareil et, pour
+  Xtream, **les identifiants envoyés à son propre serveur** pour se
+  connecter — c'est le fonctionnement normal de tout lecteur IPTV.
+  Aucun autre destinataire.
+- **Avertissement http** : si le serveur Xtream ou la playlist est en
+  `http://` (sans « s »), les identifiants transitent **sans chiffrement**
+  vers ce serveur. L'app avertit dans ce cas ; préférez l'adresse
+  `https://` quand le fournisseur la propose. Les sources http légitimes
+  restent utilisables (beaucoup de fournisseurs ne proposent que du http).
+- Les services de base du système Android/Google de l'appareil (Play
+  Protect, mises à jour système…) ne font pas partie de l'application et
+  ne reçoivent aucune donnée saisie dans l'app.
+
+### Permissions (minimales et justifiées)
+
+| Permission | Pourquoi |
+|---|---|
+| `INTERNET` | Joindre les serveurs choisis par l'utilisateur : playlist, Xtream, EPG, logos, flux vidéo. |
+| `ACCESS_NETWORK_STATE` | Media3/ExoPlayer s'en sert pour réagir aux changements de connexion pendant la lecture. |
+| `REQUEST_INSTALL_PACKAGES` | (1.6.1) Ouvrir l'installeur Android pour la mise à jour téléchargée depuis GitHub, uniquement après « Mettre à jour » et avec la confirmation Android. |
+
+Aucune autre permission : pas de contacts, pas de localisation, pas de
+stockage partagé (le fichier M3U local est choisi via le sélecteur système),
+pas de micro/caméra, pas de notifications.
+
+## Installation de l'APK (sideload)
+
+1. Transférer `donbonbon-tv.apk` sur l'appareil (téléphone, tablette ou box Android TV).
+2. Ouvrir le fichier APK depuis le gestionnaire de fichiers ou le navigateur.
+3. Android demandera d'**autoriser l'installation depuis cette source**
+   (navigateur/fichiers) : accepter pour cette installation.
+4. **Play Protect** peut afficher un avertissement parce que l'app ne vient
+   pas du Play Store : c'est normal pour un APK installé manuellement.
+   Vérifier que le fichier vient bien de la personne qui vous l'a transmis,
+   puis choisir « Installer quand même » si proposé.
+5. Au premier lancement, choisir **Playlist M3U** ou **Xtream Codes** et
+   saisir sa propre source légale.
+
+## Transmettre l'application à d'autres personnes
+
+- Envoyer **uniquement le fichier `donbonbon-tv.apk`**.
+- Chaque personne installe l'APK puis saisit **sa propre source légale**
+  (sa playlist ou son accès Xtream) sur son appareil.
+- **Ne jamais partager ses identifiants Xtream ni sa playlist personnelle**
+  avec l'application : ils ne sont pas dans l'APK, et ils doivent rester
+  privés. L'APK transmis ne contient aucune donnée de l'expéditeur.
+- Les mises à jour futures devront être signées avec la même clé (voir
+  ci-dessous) pour s'installer par-dessus cette version sans désinstaller.
+
+## Signature
+
+- APK **release signé** (schémas v2 et v3), installable par sideload.
+- La clé de signature dédiée et son mot de passe sont conservés **hors APK**,
+  dans `signing/` (permissions restrictives `700`/`600`) :
+  `signing/donbonbon-tv-release.keystore` + `signing/signing.properties`.
+- **À sauvegarder précieusement** (copie hors de cet ordinateur) : sans
+  cette clé, impossible de publier une mise à jour qui s'installe par-dessus
+  la version actuelle ; il faudrait désinstaller puis réinstaller.
+- Ne jamais joindre la clé ni le mot de passe à l'APK transmis.
+
+## Construction (rebuild)
+
+### Versions d'outils utilisées
+
+- Temurin JDK **17.0.21.1+2**
+- Android SDK **platform 35** (`platform-35_r02`), **build-tools 35.0.0**
+  (aapt2, d8, zipalign, apksigner), command-line tools 11076708 (apkanalyzer)
+- Gradle **8.9** + Android Gradle Plugin **8.7.3** (projet Gradle fourni)
+- Media3 **1.5.1** (exoplayer, exoplayer-hls, ui), AndroidX épinglés dans
+  `scripts/build-apk.sh` / `app/build.gradle`
+- Outils installés sous `<outils>` (JDK, Gradle, SDK Android)
+
+### Méthode utilisée pour cet APK : script sans Gradle
+
+Dans l'environnement de construction initial, les connexions TCP directes
+depuis Java étaient bloquées par la politique réseau (seuls curl/Python
+passaient par le proxy) : Gradle ne pouvait donc pas télécharger ses
+dépendances. L'APK livré a été construit par `scripts/build-apk.sh`, qui
+télécharge les mêmes dépendances AndroidX/Media3 avec curl, puis enchaîne
+les outils officiels du SDK : aapt2 → javac → d8 → zipalign → apksigner.
+
+```bash
+export JAVA_HOME=<outils>
+export ANDROID_HOME=<outils>
 ./scripts/build-apk.sh
+# APK signé : build/manual/donbonbon-tv.apk
 ```
 
-La signature release lit `signing/signing.properties`
-(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) : ce dossier
-n'est **pas** fourni, créez votre propre clé. Sans lui, seul un build
-debug/non signé est possible.
+### Méthode standard : Gradle / Android Studio
 
-Tests logiques hors Android (données factices) :
+Dans un environnement réseau normal, le projet s'ouvre dans Android Studio
+ou se construit avec Gradle :
 
-```sh
-JAVA_HOME=/chemin/vers/jdk-17 ./run-tests.sh
+```bash
+export JAVA_HOME=<jdk-17>
+export ANDROID_HOME=<sdk-android>
+gradle --no-daemon assembleRelease
+# APK signé : app/build/outputs/apk/release/app-release.apk
 ```
 
-Note : les icônes PNG de lancement ne sont pas incluses dans ce
-dépôt (fichiers binaires) ; l'icône adaptative vectorielle
-(`res/mipmap-anydpi-v26/`, API 26+) est fournie. Pour API 24-25,
-ajoutez vos `ic_launcher.png` dans les dossiers `mipmap-*dpi`.
+La signature release lit `signing/signing.properties` (voir ci-dessus).
+Note : le code est en Java natif (pas de Kotlin) pour tenir dans la RAM
+limitée de l'environnement de construction initial ; l'interface est
+construite en vues Android natives, sans Compose.
+
+### Tests
+
+Tests logiques hors Android (parseur M3U, construction d'URL Xtream,
+données 100 % factices, aucun identifiant réel) :
+
+```bash
+./run-tests.sh
+```
+
+Vérifications effectuées sur l'APK livré : build release réussi,
+`apksigner verify` (v2/v3), `aapt2 dump badging/permissions`,
+`apkanalyzer` (package, version, min/target SDK), taille et SHA-256 relevés,
+recherche d'URL codées en dur dans le code de l'app.

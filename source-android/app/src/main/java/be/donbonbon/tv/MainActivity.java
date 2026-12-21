@@ -21,6 +21,7 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -88,7 +89,7 @@ public class MainActivity extends Activity {
 
     private Store store;
     private final ExecutorService io = Executors.newFixedThreadPool(3);
-    private final LruCache<String, Bitmap> logoCache = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private final LruCache<String, Bitmap> logoCache = new LruCache<String, Bitmap>(6 * 1024 * 1024) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
             return value.getByteCount();
@@ -140,8 +141,14 @@ public class MainActivity extends Activity {
     private Button moreButton;
     private int displayLimit = PAGE_SIZE;
     private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    // File bornée : sur boîtier 2 Go, des centaines de téléchargements
+    // d'affiches en attente faisaient planter l'app (1.6.6).
     private final java.util.concurrent.ExecutorService logoIo =
-            Executors.newFixedThreadPool(2);
+            new java.util.concurrent.ThreadPoolExecutor(2, 2, 30,
+                    java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(48),
+                    new java.util.concurrent.ThreadPoolExecutor
+                            .DiscardOldestPolicy());
     private final Set<String> logoFailures = java.util.Collections
             .synchronizedSet(new HashSet<>());
     private String category = "";
@@ -192,6 +199,12 @@ public class MainActivity extends Activity {
     private boolean previewTriedAlt;
     private int directSelectedPos = -1;
     private Boolean lastWideLayout;
+    private LinearLayout headerLayout;
+    private LinearLayout sideMenu;
+    private View sideMenuFirst;
+    private LinearLayout searchRowLayout;
+    private LinearLayout tabsLayout;
+    private LinearLayout heroLayout;
     private LinearLayout catalogLayout;
     private ScrollView catalogScroll;
     private LinearLayout catalogRowsLayout;
@@ -225,6 +238,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashJournal();
         store = new Store(this);
         sortFilms = store.catalogSort("films");
         sortSeries = store.catalogSort("series");
@@ -270,6 +284,38 @@ public class MainActivity extends Activity {
             previewPlayer = null;
         }
         super.onDestroy();
+    }
+
+    /** Journal de plantage local lisible (sans URL ni identifiants),
+     *  consultable dans Mes sources. */
+    private void installCrashJournal() {
+        final Thread.UncaughtExceptionHandler previous =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            try {
+                String msg = error == null ? "?"
+                        : error.getClass().getSimpleName() + ": "
+                                + String.valueOf(error.getMessage());
+                msg = msg.replaceAll("https?://\\S+", "[url]");
+                if (msg.length() > 300) msg = msg.substring(0, 300);
+                java.io.File f = new java.io.File(getFilesDir(),
+                        "crash.txt");
+                try (java.io.FileWriter w = new java.io.FileWriter(f)) {
+                    w.write(new java.util.Date() + "\n" + msg + "\n");
+                }
+            } catch (Throwable ignored) {}
+            if (previous != null) {
+                previous.uncaughtException(thread, error);
+            }
+        });
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Boîtier faible : libérer affiches et aperçu dès la pression.
+        logoCache.evictAll();
+        if (level >= TRIM_MEMORY_RUNNING_LOW) stopPreview();
     }
 
     @Override
@@ -344,6 +390,7 @@ public class MainActivity extends Activity {
         // rangée. Avant, titre et boutons partageaient une rangée et
         // le titre se repliait mot à mot en colonne sur téléphone.
         LinearLayout header = new LinearLayout(this);
+        headerLayout = header;
         header.setOrientation(LinearLayout.VERTICAL);
         titleView = makeLabel("Donbonbon TV", 22, TEXT);
         titleView.setSingleLine(true);
@@ -384,6 +431,7 @@ public class MainActivity extends Activity {
         mainLayout.addView(header);
 
         LinearLayout searchRow = new LinearLayout(this);
+        searchRowLayout = searchRow;
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchField = makeField("Rechercher une chaîne…", false);
@@ -429,6 +477,7 @@ public class MainActivity extends Activity {
         mainLayout.addView(searchRow);
 
         LinearLayout tabs = new LinearLayout(this);
+        tabsLayout = tabs;
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         String[][] tabDefs = {{"direct", "Direct"}, {"films", "Films"},
                 {"series", "Séries"}, {"replay", "Replay"},
@@ -436,21 +485,7 @@ public class MainActivity extends Activity {
         for (String[] def : tabDefs) {
             Button b = makeButton(def[1]);
             b.setTag(def[0]);
-            b.setOnClickListener(v -> {
-                stopPreview();
-                tab = def[0];
-                category = "";
-                catalogFocusedKey = "";
-                focusCatalogOnNextBuild = isCatalogTab();
-                displayLimit = PAGE_SIZE;
-                updateTabStyles();
-                refreshCategories();
-                updateCatalogControls();
-                refreshList();
-                // Films/séries : catalogue complet borné à la demande,
-                // pour tri/année/recherche sur tout le catalogue.
-                ensureCatalogLoaded();
-            });
+            b.setOnClickListener(v -> selectTab(def[0]));
             if ("replay".equals(def[0])) {
                 replayTabButton = b;
                 b.setVisibility(View.GONE); // seulement si la source le propose
@@ -647,6 +682,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         catalogLayout.setVisibility(View.GONE);
         LinearLayout hero = new LinearLayout(this);
+        heroLayout = hero;
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setPadding(dp(6), dp(6), dp(6), dp(6));
         heroPoster = new ImageView(this);
@@ -729,6 +765,7 @@ public class MainActivity extends Activity {
         emptyLayout.addView(privacyBtn2);
         emptyLayout.setVisibility(View.GONE);
         root.addView(emptyLayout);
+        buildSideMenu(root);
 
         setContentView(root);
     }
@@ -739,6 +776,117 @@ public class MainActivity extends Activity {
             b.setBackgroundColor(selected ? ACCENT : PANEL);
             b.setTextColor(selected ? 0xFF101418 : TEXT);
         }
+    }
+
+    private void selectTab(String newTab) {
+        stopPreview();
+        tab = newTab;
+        category = "";
+        catalogFocusedKey = "";
+        focusCatalogOnNextBuild = isCatalogTab();
+        displayLimit = PAGE_SIZE;
+        updateTabStyles();
+        refreshCategories();
+        updateCatalogControls();
+        refreshList();
+        ensureCatalogLoaded();
+    }
+
+    /** Menu latéral télécommande (touche Menu Formuler et
+     *  équivalents) : Chaînes / Films / Séries / Sources /
+     *  Paramètres / Quitter. D-pad, Retour ferme. */
+    private void buildSideMenu(FrameLayout root) {
+        sideMenu = new LinearLayout(this);
+        sideMenu.setOrientation(LinearLayout.VERTICAL);
+        sideMenu.setBackgroundColor(0xF2161D26);
+        sideMenu.setPadding(dp(18), dp(18), dp(18), dp(18));
+        sideMenu.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.gravity = Gravity.START;
+        sideMenu.setLayoutParams(lp);
+        TextView title = makeLabel("Donbonbon TV", 20, TEXT);
+        sideMenu.addView(title);
+        String[][] items = {
+                {"direct", "Chaînes"}, {"films", "Films"},
+                {"series", "Séries"}, {"sources", "Sources"},
+                {"settings", "Paramètres"},
+                {"quit", "Quitter l'application"}};
+        for (String[] item : items) {
+            Button b = makeButton(item[1]);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setTextSize(17);
+            b.setPadding(dp(14), dp(12), dp(14), dp(12));
+            b.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            b.setOnClickListener(v -> {
+                closeSideMenu();
+                switch (item[0]) {
+                    case "sources": showSourcesDialog(); break;
+                    case "settings": showSettingsDialog(); break;
+                    case "quit": finishAffinity(); break;
+                    default: selectTab(item[0]); break;
+                }
+            });
+            if (sideMenuFirst == null) sideMenuFirst = b;
+            sideMenu.addView(b);
+        }
+        root.addView(sideMenu);
+    }
+
+    private boolean sideMenuOpen() {
+        return sideMenu != null
+                && sideMenu.getVisibility() == View.VISIBLE;
+    }
+
+    private void openSideMenu() {
+        if (sideMenu == null) return;
+        sideMenu.setVisibility(View.VISIBLE);
+        if (sideMenuFirst != null) sideMenuFirst.requestFocus();
+    }
+
+    private void closeSideMenu() {
+        if (sideMenu != null) sideMenu.setVisibility(View.GONE);
+    }
+
+    private void showSettingsDialog() {
+        String[] items = {
+                previewEnabled()
+                        ? "◉ Aperçu des chaînes : activé"
+                        : "○ Aperçu des chaînes : désactivé",
+                "Confidentialité"};
+        new AlertDialog.Builder(this)
+                .setTitle("Paramètres")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        store.setPreviewEnabled(!previewEnabled());
+                        stopPreview();
+                        lastWideLayout = null;
+                        refreshList();
+                    } else {
+                        showPrivacyDialog();
+                    }
+                })
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Touche Menu des Formuler et équivalents télécommandes.
+        if (keyCode == KeyEvent.KEYCODE_MENU
+                || keyCode == KeyEvent.KEYCODE_SETTINGS
+                || keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
+            if (sideMenuOpen()) closeSideMenu();
+            else openSideMenu();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK && sideMenuOpen()) {
+            closeSideMenu();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     private boolean isCatalogTab() {
@@ -2711,6 +2859,12 @@ public class MainActivity extends Activity {
             labels.add((active != null && s.id.equals(active.id) ? "● " : "○ ") + s.displayLabel());
         }
         labels.add("⤓ Importer depuis USB/fichier…");
+        labels.add(previewEnabled()
+                ? "◉ Aperçu des chaînes : activé (toucher pour désactiver)"
+                : "○ Aperçu des chaînes : désactivé (toucher pour activer)");
+        if (new java.io.File(getFilesDir(), "crash.txt").exists()) {
+            labels.add("⚠ Journal de plantage");
+        }
         labels.add("⟳ Vérifier les mises à jour (version "
                 + installedVersionName() + ")");
         new AlertDialog.Builder(this)
@@ -2724,8 +2878,23 @@ public class MainActivity extends Activity {
                         checkForUpdate(true);
                         return;
                     }
-                    if (which == labels.size() - 2) {
+                    String chosen = labels.get(which);
+                    if (chosen.startsWith("⤓")) {
                         showImportSourcePicker();
+                        return;
+                    }
+                    if (chosen.contains("Aperçu des chaînes")) {
+                        store.setPreviewEnabled(!previewEnabled());
+                        stopPreview();
+                        lastWideLayout = null;
+                        refreshList();
+                        Toast.makeText(this, previewEnabled()
+                                ? "Aperçu activé" : "Aperçu désactivé",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (chosen.contains("Journal de plantage")) {
+                        showCrashJournal();
                         return;
                     }
                     showSourceActionsDialog(sources.get(which - 1));
@@ -2736,6 +2905,20 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+
+    private void showCrashJournal() {
+        String text = "Aucun journal.";
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "crash.txt");
+            text = new String(java.nio.file.Files.readAllBytes(
+                    f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {}
+        new AlertDialog.Builder(this)
+                .setTitle("Journal de plantage")
+                .setMessage(text)
+                .setPositiveButton("Fermer", null)
+                .show();
+    }
 
     /** Actions sur une source : utiliser, modifier (personnelles
      *  uniquement, jamais la source gratuite intégrée), supprimer. */
@@ -3558,6 +3741,17 @@ public class MainActivity extends Activity {
         return getResources().getConfiguration().screenWidthDp >= 600;
     }
 
+    private boolean previewEnabled() {
+        return PreviewPolicy.enabled(store.previewEnabled(),
+                getResources().getConfiguration().screenWidthDp);
+    }
+
+    private CatalogLayout catalogMetrics() {
+        android.content.res.Configuration c =
+                getResources().getConfiguration();
+        return CatalogLayout.forScreen(c.screenWidthDp, c.screenHeightDp);
+    }
+
     /** Bascule liste+aperçu / rangées catalogue et orientation
      *  selon la largeur : côte à côte si large (TV, paysage),
      *  aperçu en haut + liste dessous si étroit (téléphone). */
@@ -3566,6 +3760,59 @@ public class MainActivity extends Activity {
         boolean catalog = isCatalogTab();
         catalogLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
         directLayout.setVisibility(catalog ? View.GONE : View.VISIBLE);
+        // Boîtier TV (720p/1080p densité 2.0 = 360/540 dp de haut) :
+        // en Films/Séries, en-tête masqué et contrôles resserrés,
+        // sinon les rangées d'affiches sont écrasées hors écran.
+        CatalogLayout metrics = catalogMetrics();
+        boolean compactCatalog = catalog && metrics.compact;
+        if (tabsLayout != null) {
+            // Boîtier/TV : menu latéral télécommande, onglets masqués.
+            tabsLayout.setVisibility(isWideLayout()
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (headerLayout != null) {
+            headerLayout.setVisibility(compactCatalog
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (statusView != null) {
+            statusView.setVisibility(compactCatalog
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (resultCountView != null) {
+            resultCountView.setVisibility(compactCatalog
+                    ? View.GONE : View.VISIBLE);
+        }
+        int controlH = compactCatalog ? dp(38)
+                : ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (searchField != null) {
+            searchField.setPadding(dp(12), compactCatalog ? dp(4) : dp(10),
+                    dp(12), compactCatalog ? dp(4) : dp(10));
+            searchField.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, controlH, 1f));
+        }
+        for (Button b : tabButtons) {
+            b.setMinHeight(compactCatalog ? dp(36) : dp(48));
+            b.setPadding(dp(6), compactCatalog ? dp(2) : dp(8),
+                    dp(6), compactCatalog ? dp(2) : dp(8));
+        }
+        if (categorySpinner != null) {
+            categorySpinner.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, controlH));
+        }
+        if (heroLayout != null) {
+            heroLayout.setPadding(dp(6), compactCatalog ? dp(2) : dp(6),
+                    dp(6), compactCatalog ? dp(2) : dp(6));
+        }
+        if (heroTitle != null) {
+            heroTitle.setTextSize(metrics.compact ? 17 : 20);
+            heroTitle.setMaxLines(metrics.compact ? 1 : 2);
+        }
+        if (heroMeta != null) {
+            heroMeta.setMaxLines(metrics.compact ? 2 : 5);
+        }
+        heroPoster.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(metrics.heroPosterWidthDp),
+                dp(metrics.heroPosterHeightDp)));
         boolean wide = isWideLayout();
         if (lastWideLayout == null || lastWideLayout != wide) {
             lastWideLayout = wide;
@@ -3592,11 +3839,14 @@ public class MainActivity extends Activity {
                 directLayout.addView(previewPanel);
                 directLayout.addView(listView);
             }
-            heroPoster.setLayoutParams(new LinearLayout.LayoutParams(
-                    wide ? dp(120) : dp(84), wide ? dp(180) : dp(126)));
         }
         previewPanel.setVisibility("direct".equals(tab)
-                ? View.VISIBLE : View.GONE);
+                && previewEnabled() ? View.VISIBLE : View.GONE);
+        if (!previewEnabled()) {
+            // Smartphone par défaut : liste pleine largeur.
+            listView.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
     }
 
     /** Clic tactile sur une ligne : en Direct, premier toucher =
@@ -3604,7 +3854,7 @@ public class MainActivity extends Activity {
      *  l'aperçu) = plein écran. Autres onglets : ouverture directe.
      *  Le D-pad passe par onItemClick (OK = plein écran). */
     private void onRowTap(int pos) {
-        if (!"direct".equals(tab)) {
+        if (!"direct".equals(tab) || !previewEnabled()) {
             playAt(pos);
             return;
         }
@@ -3654,7 +3904,7 @@ public class MainActivity extends Activity {
      *  vite dans la liste, aucun flux intermédiaire ne démarre.
      *  L'aperçu précédent est arrêté dès le changement. */
     private void schedulePreview(Channel channel, long delayMs) {
-        if (channel == null) return;
+        if (channel == null || !previewEnabled()) return;
         if (!playableUrl(channel.url)) {
             stopPreview();
             showPreviewInfo(channel,
@@ -3834,9 +4084,16 @@ public class MainActivity extends Activity {
         Map<String, View> cardByKey = new HashMap<>();
         View firstCard = null;
         Channel firstChannel = null;
+        // Stabilité boîtier 2 Go : plafond de cartes construites.
+        int cardsBuilt = 0;
+        boolean truncated = false;
         for (CatalogRows.Row row : rows) {
-            TextView rowTitle = makeLabel(row.title, 17, TEXT);
-            rowTitle.setPadding(dp(6), dp(10), dp(6), dp(4));
+            if (cardsBuilt >= 180) { truncated = true; break; }
+            CatalogLayout metrics = catalogMetrics();
+            TextView rowTitle = makeLabel(row.title,
+                    metrics.compact ? 15 : 17, TEXT);
+            rowTitle.setPadding(dp(6), metrics.compact ? dp(5) : dp(10),
+                    dp(6), dp(2));
             catalogRowsLayout.addView(rowTitle);
             HorizontalScrollView scroller = new HorizontalScrollView(this);
             scroller.setFocusable(false);
@@ -3845,7 +4102,9 @@ public class MainActivity extends Activity {
             strip.setOrientation(LinearLayout.HORIZONTAL);
             strip.setPadding(dp(2), dp(2), dp(2), dp(2));
             for (Channel channel : row.items) {
-                View card = makePosterCard(channel);
+                if (cardsBuilt >= 180) { truncated = true; break; }
+                cardsBuilt++;
+                View card = makePosterCard(channel, scroller);
                 strip.addView(card);
                 if (!cardByKey.containsKey(channel.key())) {
                     cardByKey.put(channel.key(), card);
@@ -3857,6 +4116,13 @@ public class MainActivity extends Activity {
             }
             scroller.addView(strip);
             catalogRowsLayout.addView(scroller);
+        }
+        if (truncated) {
+            TextView note = makeLabel("Affichage limité pour la "
+                    + "fluidité : affine par catégorie ou recherche.",
+                    12, MUTED);
+            note.setPadding(dp(6), dp(8), dp(6), dp(8));
+            catalogRowsLayout.addView(note);
         }
         // Détail par défaut : l'affiche au focus si elle existe
         // encore, sinon la première de la première rangée.
@@ -3877,12 +4143,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private View makePosterCard(Channel channel) {
-        boolean wide = isWideLayout();
-        int cardWidth = wide ? dp(132) : dp(108);
+    private View makePosterCard(Channel channel,
+                                HorizontalScrollView scroller) {
+        CatalogLayout metrics = catalogMetrics();
+        int cardWidth = dp(metrics.cardWidthDp);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        card.setPadding(dp(5), dp(5), dp(5), dp(5));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(3), dp(3), dp(3), dp(3));
@@ -3897,7 +4164,7 @@ public class MainActivity extends Activity {
         ImageView poster = new ImageView(this);
         poster.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                wide ? dp(176) : dp(144)));
+                dp(metrics.posterHeightDp)));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         poster.setBackgroundColor(PANEL);
         poster.setFocusable(false);
@@ -3906,7 +4173,8 @@ public class MainActivity extends Activity {
             loadPoster(channel.logo, poster);
         }
         card.addView(poster);
-        TextView name = makeLabel(channel.name, 13, TEXT);
+        TextView name = makeLabel(channel.name,
+                metrics.compact ? 12 : 13, TEXT);
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setFocusable(false);
@@ -3927,6 +4195,12 @@ public class MainActivity extends Activity {
             if (hasFocus) {
                 catalogFocusedKey = channel.key();
                 updateHero(channel);
+                // D-pad : faire défiler la rangée pour garder
+                // l'affiche au focus entièrement visible.
+                if (scroller != null) {
+                    scroller.post(() -> scroller.smoothScrollTo(
+                            Math.max(0, card.getLeft() - dp(12)), 0));
+                }
             }
         });
         card.setOnClickListener(v -> {
@@ -4170,7 +4444,10 @@ public class MainActivity extends Activity {
 
     /** Affiche Films/Séries : décodage plus grand que les logos. */
     private void loadPoster(String url, ImageView target) {
-        loadImage(url, target, 360, 540);
+        // Affiches réduites : mémoire boîtier 2 Go (1.6.6).
+        boolean compact = catalogMetrics().compact;
+        loadImage(url, target, compact ? 200 : 260,
+                compact ? 300 : 390);
     }
 
     private void loadImage(String url, ImageView target,

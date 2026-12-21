@@ -21,9 +21,9 @@ import java.util.Set;
  */
 public final class CatalogRows {
 
-    static final int MAX_SPECIAL = 30;
-    static final int MAX_CATEGORY = 80;
-    static final int MAX_SINGLE = 300;
+    static final int MAX_SPECIAL = 20;
+    static final int MAX_CATEGORY = 30;
+    static final int MAX_SINGLE = 60;
 
     public static final class Row {
         public final String title;

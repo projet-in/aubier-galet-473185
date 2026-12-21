@@ -75,6 +75,18 @@ public final class Store {
         plain.edit().putInt("catalog_year_" + tab, year).apply();
     }
 
+    // ---- Aperçu Direct (1.6.6, non sensible) ----
+
+    /** null = jamais réglé : défaut selon la taille d'écran. */
+    public Boolean previewEnabled() {
+        return plain.contains("preview_enabled")
+                ? plain.getBoolean("preview_enabled", true) : null;
+    }
+
+    public void setPreviewEnabled(boolean enabled) {
+        plain.edit().putBoolean("preview_enabled", enabled).apply();
+    }
+
     // ---- Vérificateur de mise à jour (1.6.1, non sensible) ----
 
     /** Dernière vérification automatique (epoch ms, 0 = jamais). */

@@ -9,6 +9,8 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/Channel.java \
   app/src/main/java/be/donbonbon/tv/CatalogFilter.java \
   app/src/main/java/be/donbonbon/tv/CatalogRows.java \
+  app/src/main/java/be/donbonbon/tv/CatalogLayout.java \
+  app/src/main/java/be/donbonbon/tv/PreviewPolicy.java \
   app/src/main/java/be/donbonbon/tv/Catchup.java \
   app/src/main/java/be/donbonbon/tv/Epg.java \
   app/src/main/java/be/donbonbon/tv/FreeSource.java \
