@@ -41,11 +41,23 @@ public final class CatalogRows {
                                   List<Channel> favorites,
                                   List<Channel> recents,
                                   String singleRowTitle) {
+        return build(displayed, favorites, recents, singleRowTitle,
+                MAX_SPECIAL, MAX_CATEGORY, MAX_SINGLE);
+    }
+
+    /** Variante plafonds réduits (mode léger boîtier faible,
+     *  voir PosterPolicy) : mêmes rangées, moins de cartes. */
+    public static List<Row> build(List<Channel> displayed,
+                                  List<Channel> favorites,
+                                  List<Channel> recents,
+                                  String singleRowTitle,
+                                  int maxSpecial, int maxCategory,
+                                  int maxSingle) {
         List<Row> rows = new ArrayList<>();
         if (displayed == null || displayed.isEmpty()) return rows;
         if (singleRowTitle != null) {
             rows.add(new Row(singleRowTitle,
-                    capped(displayed, MAX_SINGLE)));
+                    capped(displayed, maxSingle)));
             return rows;
         }
         // Récemment ajoutés : seulement si la source donne des dates
@@ -58,10 +70,10 @@ public final class CatalogRows {
             dated.sort(Comparator.comparingLong(
                     (Channel c) -> c.addedAtMs).reversed());
             rows.add(new Row("Récemment ajoutés",
-                    capped(dated, MAX_SPECIAL)));
+                    capped(dated, maxSpecial)));
         }
-        addIntersection(rows, "Favoris", favorites, displayed);
-        addIntersection(rows, "Récents", recents, displayed);
+        addIntersection(rows, "Favoris", favorites, displayed, maxSpecial);
+        addIntersection(rows, "Récents", recents, displayed, maxSpecial);
         // Rangées par catégorie, ordre d'apparition conservé.
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
         for (Channel c : displayed) {
@@ -72,7 +84,7 @@ public final class CatalogRows {
                 bucket = new ArrayList<>();
                 byCategory.put(group, bucket);
             }
-            if (bucket.size() < MAX_CATEGORY) bucket.add(c);
+            if (bucket.size() < maxCategory) bucket.add(c);
         }
         for (Map.Entry<String, List<Channel>> e : byCategory.entrySet()) {
             rows.add(new Row(e.getKey(), e.getValue()));
@@ -84,7 +96,8 @@ public final class CatalogRows {
      *  dans leur ordre d'origine, sans doublon. */
     private static void addIntersection(List<Row> rows, String title,
                                         List<Channel> candidates,
-                                        List<Channel> displayed) {
+                                        List<Channel> displayed,
+                                        int maxSpecial) {
         if (candidates == null || candidates.isEmpty()) return;
         Set<String> displayedKeys = new HashSet<>();
         for (Channel c : displayed) displayedKeys.add(c.key());
@@ -93,7 +106,7 @@ public final class CatalogRows {
         for (Channel c : candidates) {
             if (displayedKeys.contains(c.key()) && seen.add(c.key())) {
                 out.add(c);
-                if (out.size() >= MAX_SPECIAL) break;
+                if (out.size() >= maxSpecial) break;
             }
         }
         if (!out.isEmpty()) rows.add(new Row(title, out));

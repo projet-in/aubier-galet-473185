@@ -70,12 +70,21 @@ public final class Net {
      */
     public static Response open(String url, String authorization)
             throws Exception {
+        return open(url, authorization, 15000, 60000);
+    }
+
+    /** Comme {@link #open(String, String)}, délais explicites :
+     *  les affiches/logos utilisent des délais courts pour qu'un
+     *  hôte mort ne bloque pas le fil de téléchargement (1.6.7). */
+    public static Response open(String url, String authorization,
+                                int connectTimeoutMs, int readTimeoutMs)
+            throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         if (authorization != null && !authorization.isEmpty()) {
             conn.setRequestProperty("Authorization", authorization);
         }
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(60000);
+        conn.setConnectTimeout(connectTimeoutMs);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", "DonbonbonTV/1.6.3");
         // Actualisation au démarrage (1.6.2) : jamais de catalogue en cache HTTP.

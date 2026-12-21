@@ -2,6 +2,9 @@ import be.donbonbon.tv.AudioTrackChoice;
 import be.donbonbon.tv.CatalogFilter;
 import be.donbonbon.tv.CatalogLayout;
 import be.donbonbon.tv.PreviewPolicy;
+import be.donbonbon.tv.PosterPolicy;
+import be.donbonbon.tv.CatalogLoadProgress;
+import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.Catchup;
 import be.donbonbon.tv.Channel;
@@ -58,6 +61,9 @@ public class TestMain {
         testCatalogRows();
         testCatalogLayout();
         testPreviewPolicy();
+        testPosterPolicy();
+        testCatalogLoadProgress();
+        testCatalogCacheCodec();
         testRefonteStructure();
         testSourceCredentials();
         testAudioTrackChoice();
@@ -586,8 +592,8 @@ public class TestMain {
                 main.contains("vodCatalogComplete")
                         && main.contains("seriesCatalogComplete")
                         && main.contains("ensureCatalogLoaded()")
-                        && main.contains("catalogue films complet")
-                        && main.contains("catalogue séries complet"));
+                        && main.contains("Chargement Films…")
+                        && main.contains("Chargement Séries…"));
         check("Xtream catalogue: champs added/last_modified/année/note lus",
                 xtream.contains("case \"added\":")
                         && xtream.contains("case \"last_modified\":")
@@ -1487,7 +1493,7 @@ public class TestMain {
                 net.contains("setUseCaches(false)")
                         && net.contains("\"Cache-Control\", \"no-cache\""));
         check("ACTU: échec conserve l'ancien catalogue, pas de double chargement",
-                main.contains("ancien catalogue conservé")
+                main.contains("catalogue local/ancien conservé")
                         && main.contains("loadingSourceId"));
         // En-tête empilé (1.6.3) : titre une ligne, source en
         // sous-titre ellipsis, boutons sur leur propre rangée.
@@ -1637,6 +1643,244 @@ public class TestMain {
             check("Gros catalogue: rangée <= 30", r.items.size() <= 30);
         }
         check("Gros catalogue: total rangées borné", total <= 40 * 30 + 20);
+    }
+
+    // ---------------- Affiches boîtier faible (1.6.7)
+    // Formuler Z10 SE 2 Go : mode léger automatique, chargement
+    // paresseux, décodage 120x180 RGB_565, 1 téléchargement à la
+    // fois. Smartphone/tablette récents : réglages normaux.
+    private static void testPosterPolicy() throws IOException {
+        PosterPolicy formuler = PosterPolicy.forDevice(
+                2_000_000_000L, 192, false, true, true);
+        check("Affiches: Formuler 2 Go compact+leanback = mode léger",
+                formuler.light);
+        check("Affiches: TV 4 Go = mode normal",
+                !PosterPolicy.forDevice(3_800_000_000L, 256, false,
+                        true, true).light);
+        check("Affiches: smartphone 2 Go portrait = mode normal",
+                !PosterPolicy.forDevice(2_000_000_000L, 192, false,
+                        false, false).light);
+        check("Affiches: appareil low-RAM déclaré = mode léger",
+                PosterPolicy.forDevice(1_000_000_000L, 128, true,
+                        false, false).light);
+        check("Affiches: RAM inconnue + compact + petite classe = léger",
+                PosterPolicy.forDevice(0, 192, false, true, false).light
+                        && !PosterPolicy.forDevice(0, 256, false,
+                                true, false).light);
+
+        PosterPolicy light = PosterPolicy.light();
+        PosterPolicy normal = PosterPolicy.normal();
+        check("Affiches léger: décodage 120x180 RGB_565 = 43 200 octets",
+                light.posterWidth == 120 && light.posterHeight == 180
+                        && light.rgb565
+                        && light.decodedPosterBytes() == 43_200);
+        check("Affiches léger: 1 fil, file 16, téléchargement <= 384 Kio",
+                light.threads == 1 && light.queueCapacity == 16
+                        && light.posterMaxBytes == 384 * 1024);
+        check("Affiches léger: caches 2 Mio mémoire / 8 Mio disque",
+                light.memoryCacheBytes == 2 * 1024 * 1024
+                        && light.diskCacheBytes == 8 * 1024 * 1024);
+        check("Affiches léger: hero réutilise la carte, cartes plafonnées",
+                light.heroReuseOnly && light.maxCards == 120
+                        && light.initialRows == 2
+                        && light.initialRows * light.maxCategory <= 36);
+        check("Affiches normal: inchangé smartphone/tablette",
+                !normal.light && normal.posterWidth == 260
+                        && normal.threads == 2 && normal.maxCards == 180
+                        && !normal.rgb565 && !normal.heroReuseOnly);
+
+        // Échantillonnage : ne plus décoder au double de la cible.
+        check("Affiches: échantillon 500x750 -> cible 120x180 = 4",
+                PosterPolicy.sampleSize(500, 750, 120, 180) == 4);
+        check("Affiches: échantillon 600x900 -> cible 200x300 = 4",
+                PosterPolicy.sampleSize(600, 900, 200, 300) == 4);
+        check("Affiches: petite source non échantillonnée",
+                PosterPolicy.sampleSize(100, 150, 120, 180) == 1
+                        && PosterPolicy.sampleSize(0, 0, 120, 180) == 1);
+
+        // Géométrie paresseuse : visible + marge seulement.
+        // Rangée 1 (top 0..220), cartes de 148 px, écran 960x346,
+        // marge horizontale 1 carte, verticale 80 dp (unités dp).
+        check("Affiches: carte visible chargée",
+                PosterPolicy.shouldLoad(0, 148, 0, 220,
+                        0, 960, 0, 346, 148, 80));
+        check("Affiches: carte à 1 marge à droite chargée",
+                PosterPolicy.shouldLoad(1036, 1184, 0, 220,
+                        0, 960, 0, 346, 148, 80));
+        check("Affiches: carte loin à droite non chargée",
+                !PosterPolicy.shouldLoad(1480, 1628, 0, 220,
+                        0, 960, 0, 346, 148, 80));
+        check("Affiches: 3e rangée hors écran non chargée",
+                !PosterPolicy.shouldLoad(0, 148, 490, 710,
+                        0, 960, 0, 346, 148, 80));
+        check("Affiches: après défilement, la rangée devient visible",
+                PosterPolicy.shouldLoad(0, 148, 490, 710,
+                        0, 960, 300, 346, 148, 80));
+        check("Affiches: viewport inconnu = rien charger",
+                !PosterPolicy.shouldLoad(0, 148, 0, 220,
+                        0, 0, 0, 0, 148, 80));
+
+        // Rangées plafonnées plus bas en mode léger, mêmes titres.
+        List<Channel> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            many.add(film("Film" + i, "Action", i + 1));
+        }
+        List<CatalogRows.Row> lightRows = CatalogRows.build(many,
+                null, null, null, light.maxSpecial, light.maxCategory,
+                light.maxSingle);
+        check("Affiches léger: rangée spéciale <= 14, catégorie <= 18",
+                lightRows.get(0).items.size() == 14
+                        && lightRows.get(1).items.size() == 18);
+        check("Affiches léger: recherche bornée à 30",
+                CatalogRows.build(many, null, null, "Résultats",
+                        light.maxSpecial, light.maxCategory,
+                        light.maxSingle).get(0).items.size() == 30);
+
+        // Structure MainActivity : plus aucun téléchargement
+        // d'affiche à la construction des cartes.
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        int cardStart = main.indexOf("private View makePosterCard(");
+        int cardEnd = main.indexOf("private String posterMeta(");
+        String card = main.substring(cardStart, cardEnd);
+        check("Affiches: makePosterCard ne télécharge plus",
+                !card.contains("loadPoster(")
+                        && card.contains("new PosterSlot("));
+        check("Affiches: déclencheurs visibilité/focus/défilement",
+                main.contains("requestVisiblePosters()")
+                        && main.contains("schedulePosterScan()")
+                        && main.contains("requestPoster(slot)"));
+        check("Affiches: annulation hors écran + déduplication",
+                main.contains("cancelPosterRequest(slot)")
+                        && main.contains("imageInFlight"));
+        check("Affiches: hero léger sans téléchargement propre",
+                main.contains("posterPolicy.heroReuseOnly"));
+        check("Affiches: détection ActivityManager + leanback",
+                main.contains("isLowRamDevice()")
+                        && main.contains("FEATURE_LEANBACK")
+                        && main.contains("PosterPolicy.forDevice("));
+    }
+
+    // ---------------- Chargement catalogue + cache (1.6.7)
+    private static void testCatalogLoadProgress() throws IOException {
+        CatalogLoadProgress progress = new CatalogLoadProgress();
+        progress.reset();
+        progress.begin(CatalogLoadProgress.DIRECT);
+        check("Catalogue: 0 % tant qu'aucune section n'est terminée",
+                progress.percent() == 0 && !progress.isComplete()
+                        && progress.label().contains("Direct en cours")
+                        && progress.label().contains("Films en attente"));
+        progress.done(CatalogLoadProgress.DIRECT, 1234);
+        progress.begin(CatalogLoadProgress.FILMS);
+        check("Catalogue: Direct terminé = 33 %, Films en cours",
+                progress.percent() == 33
+                        && progress.label().contains("Direct ✓ 1234")
+                        && progress.label().contains("Films en cours"));
+        progress.done(CatalogLoadProgress.FILMS, 5678);
+        progress.begin(CatalogLoadProgress.SERIES);
+        check("Catalogue: Films terminé = 66 %, Séries en cours",
+                progress.percent() == 66
+                        && progress.label().contains("Séries en cours"));
+        progress.done(CatalogLoadProgress.SERIES, 901);
+        check("Catalogue: 100 % seulement à la fin des 3 sections",
+                progress.percent() == 100 && progress.isComplete()
+                        && !progress.hasError());
+        progress.reset();
+        progress.done(CatalogLoadProgress.DIRECT, 10);
+        progress.error(CatalogLoadProgress.FILMS);
+        progress.done(CatalogLoadProgress.SERIES, 5);
+        check("Catalogue: échec Films signalé, progression terminée",
+                progress.isComplete() && progress.hasError()
+                        && progress.percent() == 100
+                        && progress.label().contains("Films ⚠"));
+
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("Catalogue: préchargement Films puis Séries en séquence",
+                main.contains("preloadCatalogSections(source)")
+                        && main.contains("maybeLoadVod(\"\", true,")
+                        && main.contains("maybeLoadSeries(\"\", true,"));
+        check("Catalogue: barre horizontale + libellé par section",
+                main.contains("progressBarStyleHorizontal")
+                        && main.contains("Chargement du catalogue — ")
+                        && main.contains("catalogProgress.percent()"));
+        check("Catalogue: cache local affiché puis actualisé",
+                main.contains("displayCachedCatalog(cached, source)")
+                        && main.contains("actualisation en arrière-plan"));
+    }
+
+    private static void testCatalogCacheCodec() throws IOException {
+        CatalogCacheCodec.Snapshot snapshot =
+                new CatalogCacheCodec.Snapshot();
+        snapshot.sourceId = "source-1";
+        snapshot.savedAtMs = 1_700_000_000_000L;
+        snapshot.vodComplete = true;
+        snapshot.seriesComplete = true;
+        Channel live = new Channel("Chaîne\tUne\n",
+                "https://exemple.invalid/live/u/p/1.ts",
+                "https://exemple.invalid/logo.png", "Général", "c1");
+        live.sourceId = "source-1";
+        live.streamId = "1";
+        live.archiveDays = 3;
+        snapshot.live.add(live);
+        Channel movie = film("Film Cache", "Action", 42_000);
+        movie.sourceId = "source-1";
+        movie.releaseYear = 2024;
+        movie.rating = 7.5;
+        snapshot.vod.add(movie);
+        Channel show = new Channel("Série Cache", "", "", "Drame", "");
+        show.series = true;
+        show.seriesId = "9";
+        show.sourceId = "source-1";
+        snapshot.series.add(show);
+        Channel episode = new Channel("Épisode 1",
+                "https://exemple.invalid/series/u/p/2.mkv", "", "", "");
+        episode.series = true;
+        episode.seasonNumber = 1;
+        episode.episodeNumber = 1;
+        snapshot.episodes.put(show.key(),
+                java.util.Arrays.asList(episode));
+        snapshot.vodCategories.put("5", "Action");
+
+        String encoded = CatalogCacheCodec.encode(snapshot);
+        CatalogCacheCodec.Snapshot decoded =
+                CatalogCacheCodec.decode(encoded, "source-1");
+        check("Cache catalogue: aller-retour complet",
+                decoded != null && decoded.live.size() == 1
+                        && decoded.vod.size() == 1
+                        && decoded.series.size() == 1
+                        && decoded.vodComplete && decoded.seriesComplete
+                        && decoded.savedAtMs == 1_700_000_000_000L);
+        check("Cache catalogue: champs et échappements préservés",
+                decoded != null
+                        && decoded.live.get(0).name.equals("Chaîne\tUne\n")
+                        && decoded.live.get(0).archiveDays == 3
+                        && decoded.vod.get(0).releaseYear == 2024
+                        && decoded.vod.get(0).rating == 7.5
+                        && "Action".equals(decoded.vodCategories.get("5")));
+        check("Cache catalogue: épisodes rattachés à leur série",
+                decoded != null
+                        && decoded.episodes.get(show.key()) != null
+                        && decoded.episodes.get(show.key()).size() == 1
+                        && decoded.episodes.get(show.key()).get(0)
+                                .episodeNumber == 1);
+        check("Cache catalogue: autre source rejetée",
+                CatalogCacheCodec.decode(encoded, "autre") == null);
+        check("Cache catalogue: contenu invalide rejeté sans crash",
+                CatalogCacheCodec.decode("n'importe quoi", "source-1")
+                        == null
+                        && CatalogCacheCodec.decode(null, "source-1")
+                                == null
+                        && CatalogCacheCodec.decode(
+                                "DONBONBON-CATALOG-1" + "\tx\t0\t1\t1\n"
+                                        + "Z\tbad\n", "x") == null);
+
+        String cache = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/CatalogCache.java"));
+        check("Cache catalogue: fichier chiffré AES-GCM Keystore",
+                cache.contains("AES/GCM/NoPadding")
+                        && cache.contains("AndroidKeyStore")
+                        && cache.contains("catalog-cache"));
     }
 
     // ---------------- Case « Utiliser des identifiants » (2026-12-21)

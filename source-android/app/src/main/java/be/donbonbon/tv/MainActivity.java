@@ -1,8 +1,10 @@
 package be.donbonbon.tv;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -89,12 +91,31 @@ public class MainActivity extends Activity {
 
     private Store store;
     private final ExecutorService io = Executors.newFixedThreadPool(3);
-    private final LruCache<String, Bitmap> logoCache = new LruCache<String, Bitmap>(6 * 1024 * 1024) {
-        @Override
-        protected int sizeOf(String key, Bitmap value) {
-            return value.getByteCount();
-        }
-    };
+    // Affiches/logos (1.6.7) : politique selon l'appareil — mode
+    // léger automatique sur boîtier faible (RAM + écran TV compact),
+    // réglages normaux sur smartphone/tablette. Voir PosterPolicy.
+    private PosterPolicy posterPolicy = PosterPolicy.normal();
+    private LruCache<String, Bitmap> logoCache;
+    private java.util.concurrent.ThreadPoolExecutor logoIo;
+    /** Téléchargements d'images en cours, dédupliqués par clé :
+     *  carte + grande affiche + doublons Favoris/catégorie ne
+     *  téléchargent plus la même affiche plusieurs fois. */
+    private final Map<String, ImageRequest> imageInFlight = new HashMap<>();
+    /** Cartes Films/Séries construites, pour le chargement
+     *  paresseux des affiches visibles (voir requestVisiblePosters). */
+    private final List<PosterSlot> posterSlots = new ArrayList<>();
+    private final Handler posterHandler =
+            new Handler(Looper.getMainLooper());
+    private boolean posterScanScheduled;
+    private String heroPosterUrl = "";
+    // Rangées construites par tranches en mode léger : la suite
+    // s'ajoute au défilement/focus, sans perdre l'accès au reste.
+    private List<CatalogRows.Row> pendingCatalogRows = new ArrayList<>();
+    private int builtCatalogRows;
+    private int builtCatalogCards;
+    private boolean catalogTruncated;
+    private TextView catalogTruncatedNote;
+    private final Map<String, View> catalogCardByKey = new HashMap<>();
 
     private List<Source> sources = new ArrayList<>();
     private Source active;
@@ -141,14 +162,6 @@ public class MainActivity extends Activity {
     private Button moreButton;
     private int displayLimit = PAGE_SIZE;
     private final Handler searchHandler = new Handler(Looper.getMainLooper());
-    // File bornée : sur boîtier 2 Go, des centaines de téléchargements
-    // d'affiches en attente faisaient planter l'app (1.6.6).
-    private final java.util.concurrent.ExecutorService logoIo =
-            new java.util.concurrent.ThreadPoolExecutor(2, 2, 30,
-                    java.util.concurrent.TimeUnit.SECONDS,
-                    new java.util.concurrent.ArrayBlockingQueue<>(48),
-                    new java.util.concurrent.ThreadPoolExecutor
-                            .DiscardOldestPolicy());
     private final Set<String> logoFailures = java.util.Collections
             .synchronizedSet(new HashSet<>());
     private String category = "";
@@ -172,6 +185,17 @@ public class MainActivity extends Activity {
     private Spinner sortSpinner;
     private Spinner yearSpinner;
     private TextView resultCountView;
+    // Chargement catalogue en arrière-plan (1.6.7 / 1.7.4) :
+    // progression par section Direct/Films/Séries, cache local
+    // chiffré affiché tout de suite puis actualisé. Données
+    // seulement : les affiches restent paresseuses.
+    private CatalogCache catalogCache;
+    private final CatalogLoadProgress catalogProgress =
+            new CatalogLoadProgress();
+    private LinearLayout loadProgressLayout;
+    private TextView loadProgressLabel;
+    private boolean genericLoading;
+    private boolean catalogFromCache;
     private LinearLayout emptyLayout;
     private LinearLayout mainLayout;
     private final List<Button> tabButtons = new ArrayList<>();
@@ -239,7 +263,38 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         installCrashJournal();
+        posterPolicy = detectPosterPolicy();
+        logoCache = new LruCache<String, Bitmap>(
+                posterPolicy.memoryCacheBytes) {
+            @Override
+            protected int sizeOf(String key, Bitmap value) {
+                return value.getByteCount();
+            }
+        };
+        // File courte bornée : 1 téléchargement simultané et 16 en
+        // attente en mode léger boîtier, 2/32 sinon (avant : 2/48
+        // pour les 180 affiches lancées d'un coup).
+        logoIo = new java.util.concurrent.ThreadPoolExecutor(
+                posterPolicy.threads, posterPolicy.threads, 30,
+                java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(
+                        posterPolicy.queueCapacity),
+                (task, executor) -> {
+                    // File pleine : jeter la plus ancienne demande
+                    // (probablement hors écran) plutôt que la nouvelle,
+                    // en réarmant ses cartes pour un prochain passage.
+                    Runnable oldest = executor.getQueue().poll();
+                    if (oldest instanceof ImageRequest) {
+                        ImageRequest dropped = (ImageRequest) oldest;
+                        imageInFlight.remove(dropped.cacheKey);
+                        for (PosterSlot slot : dropped.slots) {
+                            slot.requested = false;
+                        }
+                    }
+                    if (!executor.isShutdown()) executor.execute(task);
+                });
         store = new Store(this);
+        catalogCache = new CatalogCache(this);
         sortFilms = store.catalogSort("films");
         sortSeries = store.catalogSort("series");
         yearFilms = store.catalogYear("films");
@@ -276,8 +331,34 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    /** Mode léger affiches : RAM faible + écran TV compact ou
+     *  leanback, ou appareil low-RAM déclaré par Android. */
+    private PosterPolicy detectPosterPolicy() {
+        long totalRam = 0;
+        int memoryClass = 0;
+        boolean lowRam = false;
+        ActivityManager am = (ActivityManager)
+                getSystemService(ACTIVITY_SERVICE);
+        if (am != null) {
+            memoryClass = am.getMemoryClass();
+            lowRam = am.isLowRamDevice();
+            ActivityManager.MemoryInfo info =
+                    new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(info);
+            totalRam = info.totalMem;
+        }
+        Configuration c = getResources().getConfiguration();
+        boolean compact = CatalogLayout.forScreen(
+                c.screenWidthDp, c.screenHeightDp).compact;
+        boolean leanback = getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_LEANBACK);
+        return PosterPolicy.forDevice(totalRam, memoryClass, lowRam,
+                compact, leanback);
+    }
+
     @Override
     protected void onDestroy() {
+        if (logoIo != null) logoIo.shutdownNow();
         stopPreview();
         if (previewPlayer != null) {
             previewPlayer.release();
@@ -314,7 +395,7 @@ public class MainActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         // Boîtier faible : libérer affiches et aperçu dès la pression.
-        logoCache.evictAll();
+        if (logoCache != null) logoCache.evictAll();
         if (level >= TRIM_MEMORY_RUNNING_LOW) stopPreview();
     }
 
@@ -323,6 +404,14 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         // Rotation sans recréation (configChanges du manifeste) :
         // basculer liste/aperçu côte à côte ou empilés.
+        // Passage en paysage TV compact sur appareil faible :
+        // activer le mode léger affiches (jamais l'inverse en
+        // cours de session, les tailles de cache/fil restent
+        // celles du démarrage).
+        PosterPolicy detected = detectPosterPolicy();
+        if (detected.light && !posterPolicy.light) {
+            posterPolicy = detected;
+        }
         lastWideLayout = null;
         refreshList();
     }
@@ -560,9 +649,21 @@ public class MainActivity extends Activity {
         catalogFiltersLayout.setVisibility(View.GONE);
         mainLayout.addView(catalogFiltersLayout);
 
-        progress = new ProgressBar(this);
-        progress.setVisibility(View.GONE);
-        mainLayout.addView(progress);
+        loadProgressLayout = new LinearLayout(this);
+        loadProgressLayout.setOrientation(LinearLayout.VERTICAL);
+        loadProgressLayout.setVisibility(View.GONE);
+        loadProgressLabel = makeLabel("", 13, TEXT);
+        loadProgressLabel.setMaxLines(2);
+        loadProgressLabel.setEllipsize(TextUtils.TruncateAt.END);
+        loadProgressLayout.addView(loadProgressLabel);
+        progress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setProgress(0);
+        progress.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+        loadProgressLayout.addView(progress);
+        mainLayout.addView(loadProgressLayout);
 
         statusView = makeLabel("", 13, MUTED);
         mainLayout.addView(statusView);
@@ -709,6 +810,11 @@ public class MainActivity extends Activity {
         catalogLayout.addView(hero);
         catalogScroll = new ScrollView(this);
         catalogScroll.setFocusable(false);
+        catalogScroll.setOnScrollChangeListener(
+                (v, x, y, oldX, oldY) -> {
+                    schedulePosterScan();
+                    maybeAppendCatalogRows();
+                });
         catalogScroll.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         catalogRowsLayout = new LinearLayout(this);
@@ -1200,9 +1306,124 @@ public class MainActivity extends Activity {
 
     private void setLoading(boolean loading, String status) {
         runOnUiThread(() -> {
-            progress.setVisibility(loading ? View.VISIBLE : View.GONE);
+            genericLoading = loading;
             if (status != null) statusView.setText(status);
+            renderLoadProgress();
         });
+    }
+
+    /** Barre + libellé de chargement : sections catalogue si un
+     *  chargement catalogue est en cours, sinon indicateur
+     *  générique (EPG, Internet Archive, ouverture…). Le
+     *  pourcentage = sections terminées / 3, sans faux progrès. */
+    private void renderLoadProgress() {
+        if (loadProgressLayout == null) return;
+        boolean catalogActive = catalogProgress.isActive()
+                && !catalogProgress.isComplete();
+        if (catalogActive) {
+            loadProgressLayout.setVisibility(View.VISIBLE);
+            progress.setIndeterminate(false);
+            progress.setProgress(catalogProgress.percent());
+            loadProgressLabel.setText("Chargement du catalogue — "
+                    + catalogProgress.label());
+        } else if (genericLoading) {
+            loadProgressLayout.setVisibility(View.VISIBLE);
+            progress.setIndeterminate(true);
+            String status = statusView == null ? ""
+                    : String.valueOf(statusView.getText());
+            loadProgressLabel.setText(status.isEmpty()
+                    ? "Chargement…" : status);
+        } else if (catalogProgress.isActive()
+                && catalogProgress.isComplete()) {
+            loadProgressLayout.setVisibility(View.VISIBLE);
+            progress.setIndeterminate(false);
+            progress.setProgress(100);
+            loadProgressLabel.setText(catalogProgress.hasError()
+                    ? "Catalogue chargé avec un échec — "
+                            + catalogProgress.label()
+                    : "Catalogue prêt — " + catalogProgress.label());
+            loadProgressLayout.postDelayed(() -> {
+                if (!genericLoading && catalogProgress.isComplete()) {
+                    loadProgressLayout.setVisibility(View.GONE);
+                }
+            }, 1500);
+        } else {
+            loadProgressLayout.setVisibility(View.GONE);
+        }
+    }
+
+    private void catalogSectionBegin(int section) {
+        runOnUiThread(() -> {
+            catalogProgress.begin(section);
+            renderLoadProgress();
+        });
+    }
+
+    /** Affiche le catalogue local chiffré (réouverture rapide)
+     *  pendant que l'actualisation réseau suit en arrière-plan. */
+    private void displayCachedCatalog(
+            CatalogCacheCodec.Snapshot snapshot, Source source) {
+        live = snapshot.live;
+        vod = snapshot.vod;
+        series = snapshot.series;
+        m3uSeriesContainers = "xtream".equals(source.type)
+                ? new ArrayList<>() : snapshot.series;
+        m3uEpisodes.clear();
+        m3uEpisodes.putAll(snapshot.episodes);
+        liveCategories = snapshot.liveCategories;
+        vodCategories = snapshot.vodCategories;
+        seriesCategories = snapshot.seriesCategories;
+        loadedVodCategory = snapshot.vodComplete ? "" : null;
+        loadedSeriesCategory = snapshot.seriesComplete ? "" : null;
+        vodCatalogComplete = snapshot.vodComplete;
+        seriesCatalogComplete = snapshot.seriesComplete;
+        catalogFromCache = true;
+        rebuildChannelIndex();
+        updateReplayTabVisibility();
+        String when = snapshot.savedAtMs > 0
+                ? new java.text.SimpleDateFormat("dd/MM HH:mm",
+                        java.util.Locale.FRANCE).format(
+                        new java.util.Date(snapshot.savedAtMs))
+                : "?";
+        statusView.setText("Catalogue local du " + when
+                + " affiché — actualisation en arrière-plan…");
+        refreshCategories();
+        updateCatalogControls();
+        refreshList();
+    }
+
+    /** Écrit le cache catalogue chiffré une fois les sections
+     *  dans un état terminal. */
+    private void maybeWriteCatalogCache(Source source) {
+        if (catalogCache == null || source == null) return;
+        if (!catalogProgress.isComplete()) return;
+        CatalogCacheCodec.Snapshot snapshot =
+                new CatalogCacheCodec.Snapshot();
+        snapshot.sourceId = source.id;
+        snapshot.savedAtMs = System.currentTimeMillis();
+        snapshot.vodComplete = vodCatalogComplete;
+        snapshot.seriesComplete = seriesCatalogComplete;
+        snapshot.live = new ArrayList<>(live);
+        snapshot.vod = new ArrayList<>(vod);
+        snapshot.series = new ArrayList<>(series);
+        for (Map.Entry<String, List<Channel>> e
+                : m3uEpisodes.entrySet()) {
+            snapshot.episodes.put(e.getKey(),
+                    new ArrayList<>(e.getValue()));
+        }
+        snapshot.liveCategories = new HashMap<>(liveCategories);
+        snapshot.vodCategories = new HashMap<>(vodCategories);
+        snapshot.seriesCategories = new HashMap<>(seriesCategories);
+        io.execute(() -> catalogCache.write(snapshot));
+    }
+
+    /** Préchargement Films puis Séries en arrière-plan, en
+     *  séquence (boîtier faible : une requête catalogue à la
+     *  fois). Données seulement, aucune affiche préchargée. */
+    private void preloadCatalogSections(Source source) {
+        maybeLoadVod("", true, () ->
+                maybeLoadSeries("", true, () ->
+                        maybeWriteCatalogCache(source)));
     }
 
     // ------------------------------------------------------------- Sources
@@ -1285,9 +1506,30 @@ public class MainActivity extends Activity {
         final Source source = active;
         final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
                 || !series.isEmpty();
+        catalogFromCache = false;
+        catalogProgress.reset();
+        catalogProgress.begin(CatalogLoadProgress.DIRECT);
+        renderLoadProgress();
         setLoading(true, hadCatalog ? "Actualisation de la source…"
                 : "Chargement de la source…");
         io.execute(() -> {
+            // Réouverture rapide : catalogue local chiffré affiché
+            // tout de suite, actualisation réseau juste après dans
+            // ce même fil d'arrière-plan.
+            if (!hadCatalog && catalogCache != null) {
+                CatalogCacheCodec.Snapshot cached =
+                        catalogCache.read(source.id);
+                if (cached != null && (!cached.live.isEmpty()
+                        || !cached.vod.isEmpty()
+                        || !cached.series.isEmpty())) {
+                    runOnUiThread(() -> {
+                        if (active != null
+                                && source.id.equals(active.id)) {
+                            displayCachedCatalog(cached, source);
+                        }
+                    });
+                }
+            }
             try {
                 List<Channel> newLive = new ArrayList<>();
                 List<Channel> newVod = new ArrayList<>();
@@ -1362,22 +1604,42 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (source.id.equals(loadingSourceId)) loadingSourceId = null;
                     if (active == null || !source.id.equals(active.id)) return;
+                    boolean xtream = "xtream".equals(source.type);
                     live = loadedLive;
-                    vod = loadedVod;
-                    series = loadedSeries;
-                    m3uSeriesContainers = "xtream".equals(source.type)
+                    // Xtream : garder les Films/Séries déjà affichés
+                    // (cache local ou actualisation) jusqu'à leur
+                    // remplacement par le préchargement en cours.
+                    if (!xtream || vod.isEmpty()) vod = loadedVod;
+                    if (!xtream || series.isEmpty()) {
+                        series = loadedSeries;
+                    }
+                    m3uSeriesContainers = xtream
                             ? new ArrayList<>() : loadedSeries;
-                    m3uEpisodes.clear();
-                    m3uEpisodes.putAll(loadedEpisodes);
+                    if (!xtream) {
+                        m3uEpisodes.clear();
+                        m3uEpisodes.putAll(loadedEpisodes);
+                    }
                     liveCategories = loadedLiveCats;
                     vodCategories = loadedVodCats;
                     seriesCategories = loadedSeriesCats;
-                    loadedVodCategory = "xtream".equals(source.type) ? null : "";
-                    loadedSeriesCategory = "xtream".equals(source.type) ? null : "";
-                    vodCatalogComplete = !"xtream".equals(source.type);
-                    seriesCatalogComplete = !"xtream".equals(source.type);
+                    loadedVodCategory = xtream ? null : "";
+                    loadedSeriesCategory = xtream ? null : "";
+                    vodCatalogComplete = !xtream;
+                    seriesCatalogComplete = !xtream;
                     vodCatalogLoading = false;
                     seriesCatalogLoading = false;
+                    catalogFromCache = false;
+                    catalogProgress.done(CatalogLoadProgress.DIRECT,
+                            live.size());
+                    if (!xtream) {
+                        // M3U/gratuite : une seule lecture donne les
+                        // trois sections (Internet Archive reste
+                        // paginé à la demande, hors préchargement).
+                        catalogProgress.done(CatalogLoadProgress.FILMS,
+                                vod.size());
+                        catalogProgress.done(CatalogLoadProgress.SERIES,
+                                series.size());
+                    }
                     rebuildChannelIndex();
                     updateReplayTabVisibility();
                     epg = null;
@@ -1388,7 +1650,15 @@ public class MainActivity extends Activity {
                     refreshCategories();
                     updateCatalogControls();
                     refreshList();
-                    ensureCatalogLoaded();
+                    if (xtream) {
+                        // Films puis Séries en arrière-plan, Direct
+                        // déjà utilisable ; affiches non préchargées.
+                        preloadCatalogSections(source);
+                    } else {
+                        renderLoadProgress();
+                        maybeWriteCatalogCache(source);
+                        ensureCatalogLoaded();
+                    }
                 });
                 loadEpg(source, loadedLive, loadedVod, loadWarning,
                         loadDiscoveredEpgUrl);
@@ -1397,6 +1667,9 @@ public class MainActivity extends Activity {
                 // Filet de sécurité : une source démesurée ne doit plus
                 // fermer l'app (crash 1.0.0), message clair à la place.
                 runOnUiThread(() -> {
+                    catalogProgress.error(CatalogLoadProgress.DIRECT);
+                    catalogProgress.error(CatalogLoadProgress.FILMS);
+                    catalogProgress.error(CatalogLoadProgress.SERIES);
                     setLoading(false, "");
                     showErrorDialog("Source trop volumineuse",
                             "Cette source est trop volumineuse pour la mémoire "
@@ -1407,13 +1680,19 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 if (source.id.equals(loadingSourceId)) loadingSourceId = null;
                 runOnUiThread(() -> {
-                    setLoading(false, hadCatalog
-                            ? "Actualisation impossible — ancien catalogue conservé."
+                    boolean keepShown = hadCatalog || catalogFromCache
+                            || !live.isEmpty() || !vod.isEmpty()
+                            || !series.isEmpty();
+                    catalogProgress.error(CatalogLoadProgress.DIRECT);
+                    catalogProgress.error(CatalogLoadProgress.FILMS);
+                    catalogProgress.error(CatalogLoadProgress.SERIES);
+                    setLoading(false, keepShown
+                            ? "Actualisation impossible — catalogue local/ancien conservé."
                             : "");
-                    showErrorDialog("Impossible de charger la source",
-                            friendlyError(e) + (hadCatalog
-                                    ? "\n\nL’ancien catalogue reste affiché."
-                                    : ""));
+                    if (!keepShown) {
+                        showErrorDialog("Impossible de charger la source",
+                                friendlyError(e));
+                    }
                 });
             }
         });
@@ -1495,38 +1774,62 @@ public class MainActivity extends Activity {
      * une catégorie. Les catégories filtrent ensuite localement.
      */
     private void maybeLoadVod(String categoryId) {
-        if (active == null || !"xtream".equals(active.type)) return;
-        if (vodCatalogComplete || vodCatalogLoading) return;
+        maybeLoadVod(categoryId, false, null);
+    }
+
+    private void maybeLoadVod(String categoryId, boolean background,
+                              Runnable onDone) {
+        if (active == null || !"xtream".equals(active.type)) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        if (vodCatalogComplete || vodCatalogLoading) {
+            if (onDone != null) onDone.run();
+            return;
+        }
         final Source source = active;
         vodCatalogLoading = true;
-        setLoading(true, "Chargement du catalogue films complet…");
+        catalogSectionBegin(CatalogLoadProgress.FILMS);
+        setLoading(true, "Chargement Films…");
         io.execute(() -> {
             try {
                 List<Channel> films = XtreamClient.loadVod(
                         source, vodCategories, "");
                 runOnUiThread(() -> {
                     vodCatalogLoading = false;
-                    if (active == null || !source.id.equals(active.id)) return;
-                    vod = films;
-                    loadedVodCategory = "";
-                    vodCatalogComplete = true;
-                    rebuildChannelIndex();
-                    setLoading(false, films.size()
-                            + " film(s) dans le catalogue");
-                    updateCatalogControls();
-                    refreshList();
+                    if (active != null && source.id.equals(active.id)) {
+                        vod = films;
+                        loadedVodCategory = "";
+                        vodCatalogComplete = true;
+                        rebuildChannelIndex();
+                        catalogProgress.done(
+                                CatalogLoadProgress.FILMS, films.size());
+                        setLoading(false, films.size()
+                                + " film(s) dans le catalogue");
+                        updateCatalogControls();
+                        refreshList();
+                        maybeWriteCatalogCache(source);
+                    }
+                    if (onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
                 runOnUiThread(() -> {
                     vodCatalogLoading = false;
-                    setLoading(false, "");
-                    showErrorDialog("Films non chargés",
-                            "Le fournisseur n'a pas renvoyé le catalogue "
-                                    + "films complet (ou il est trop "
-                                    + "volumineux). Le direct reste "
-                                    + "utilisable ; réessaie en rouvrant "
-                                    + "l'onglet Films.");
+                    catalogProgress.error(CatalogLoadProgress.FILMS);
+                    setLoading(false, background
+                            ? "Films non chargés — réessai à l'ouverture "
+                                    + "de l'onglet Films."
+                            : "");
+                    if (!background) {
+                        showErrorDialog("Films non chargés",
+                                "Le fournisseur n'a pas renvoyé le catalogue "
+                                        + "films complet (ou il est trop "
+                                        + "volumineux). Le direct reste "
+                                        + "utilisable ; réessaie en rouvrant "
+                                        + "l'onglet Films.");
+                    }
                     refreshList();
+                    if (onDone != null) onDone.run();
                 });
             }
         });
@@ -1534,37 +1837,62 @@ public class MainActivity extends Activity {
 
     /** Catalogue séries complet borné, même principe que les films. */
     private void maybeLoadSeries(String categoryId) {
-        if (active == null || !"xtream".equals(active.type)) return;
-        if (seriesCatalogComplete || seriesCatalogLoading) return;
+        maybeLoadSeries(categoryId, false, null);
+    }
+
+    private void maybeLoadSeries(String categoryId, boolean background,
+                                 Runnable onDone) {
+        if (active == null || !"xtream".equals(active.type)) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        if (seriesCatalogComplete || seriesCatalogLoading) {
+            if (onDone != null) onDone.run();
+            return;
+        }
         final Source source = active;
         seriesCatalogLoading = true;
-        setLoading(true, "Chargement du catalogue séries complet…");
+        catalogSectionBegin(CatalogLoadProgress.SERIES);
+        setLoading(true, "Chargement Séries…");
         io.execute(() -> {
             try {
                 List<Channel> loaded = XtreamClient.loadSeries(
                         source, seriesCategories, "");
                 runOnUiThread(() -> {
                     seriesCatalogLoading = false;
-                    if (active == null || !source.id.equals(active.id)) return;
-                    series = loaded;
-                    loadedSeriesCategory = "";
-                    seriesCatalogComplete = true;
-                    setLoading(false, loaded.size()
-                            + " série(s) dans le catalogue");
-                    updateCatalogControls();
-                    refreshList();
+                    if (active != null && source.id.equals(active.id)) {
+                        series = loaded;
+                        loadedSeriesCategory = "";
+                        seriesCatalogComplete = true;
+                        rebuildChannelIndex();
+                        catalogProgress.done(
+                                CatalogLoadProgress.SERIES, loaded.size());
+                        setLoading(false, loaded.size()
+                                + " série(s) dans le catalogue");
+                        updateCatalogControls();
+                        refreshList();
+                        maybeWriteCatalogCache(source);
+                    }
+                    if (onDone != null) onDone.run();
                 });
             } catch (Throwable e) {
                 runOnUiThread(() -> {
                     seriesCatalogLoading = false;
-                    setLoading(false, "");
-                    showErrorDialog("Séries non chargées",
-                            "Le fournisseur n'a pas renvoyé le catalogue "
-                                    + "séries complet (ou il est trop "
-                                    + "volumineux). Le direct reste "
-                                    + "utilisable ; réessaie en rouvrant "
-                                    + "l'onglet Séries.");
+                    catalogProgress.error(CatalogLoadProgress.SERIES);
+                    setLoading(false, background
+                            ? "Séries non chargées — réessai à l'ouverture "
+                                    + "de l'onglet Séries."
+                            : "");
+                    if (!background) {
+                        showErrorDialog("Séries non chargées",
+                                "Le fournisseur n'a pas renvoyé le catalogue "
+                                        + "séries complet (ou il est trop "
+                                        + "volumineux). Le direct reste "
+                                        + "utilisable ; réessaie en rouvrant "
+                                        + "l'onglet Séries.");
+                    }
                     refreshList();
+                    if (onDone != null) onDone.run();
                 });
             }
         });
@@ -2959,6 +3287,9 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Supprimer", (d2, w2) -> {
                     sources.remove(victim);
                     store.saveSources(sources);
+                    if (catalogCache != null) {
+                        catalogCache.remove(victim.id);
+                    }
                     if (active != null && active.id.equals(victim.id)) {
                         store.setActiveSourceId("");
                         live = new ArrayList<>();
@@ -3427,7 +3758,10 @@ public class MainActivity extends Activity {
                 + "• Tes sources, identifiants Xtream, favoris et récents restent "
                 + "uniquement sur cet appareil, dans un stockage chiffré "
                 + "(clé Android Keystore). Ils ne sont jamais affichés après saisie "
-                + "et ne sont pas inclus dans les sauvegardes Android.\n"
+                + "et ne sont pas inclus dans les sauvegardes Android. "
+                + "Le catalogue de ta source est aussi gardé en cache local "
+                + "chiffré sur l'appareil (réouverture rapide, actualisé en "
+                + "arrière-plan) et effacé si tu supprimes la source.\n"
                 + "• Le réseau ne va que vers les serveurs que TU choisis : "
                 + "playlist M3U, serveur Xtream, guide EPG, logos et flux vidéo. "
                 + "Si tu touches « Source gratuite Donbonbon », l'application "
@@ -3641,7 +3975,9 @@ public class MainActivity extends Activity {
             stopPreview();
         }
         if (active != null && displayed.isEmpty()
-                && progress.getVisibility() != View.VISIBLE) {
+                && (loadProgressLayout == null
+                        || loadProgressLayout.getVisibility()
+                                != View.VISIBLE)) {
             if ("films".equals(tab)) {
                 statusView.setText(vod.isEmpty()
                         ? "Aucun film chargé pour l'instant (catalogue en chargement, ou source sans films)."
@@ -4064,7 +4400,12 @@ public class MainActivity extends Activity {
 
     /** Reconstruit les rangées d'affiches depuis la liste filtrée
      *  (recherche/tri/année/catégorie déjà appliqués). Le focus
-     *  D-pad est restauré sur la même affiche après reconstruction. */
+     *  D-pad est restauré sur la même affiche après reconstruction.
+     *  Mode léger boîtier (1.6.7) : seules les premières rangées
+     *  sont construites, la suite s'ajoute au défilement/focus
+     *  (maybeAppendCatalogRows) ; les affiches ne se téléchargent
+     *  que visibles + petite marge (requestVisiblePosters), plus
+     *  les 180 d'un coup qui faisaient ramer le Formuler. */
     private void buildCatalogRows() {
         if (catalogRowsLayout == null) return;
         boolean hadFocus = false;
@@ -4074,56 +4415,21 @@ public class MainActivity extends Activity {
             if (!(v.getParent() instanceof View)) break;
         }
         catalogRowsLayout.removeAllViews();
+        posterSlots.clear();
+        catalogCardByKey.clear();
+        catalogTruncatedNote = null;
         String singleTitle = !query.isEmpty()
                 ? "Résultats pour « " + query + " »"
                 : !category.isEmpty() ? category : null;
-        List<CatalogRows.Row> rows = CatalogRows.build(displayed,
+        pendingCatalogRows = CatalogRows.build(displayed,
                 catalogTypeOnly(resolve(store.favorites())),
                 catalogTypeOnly(resolve(store.recents())),
-                singleTitle);
-        Map<String, View> cardByKey = new HashMap<>();
-        View firstCard = null;
-        Channel firstChannel = null;
-        // Stabilité boîtier 2 Go : plafond de cartes construites.
-        int cardsBuilt = 0;
-        boolean truncated = false;
-        for (CatalogRows.Row row : rows) {
-            if (cardsBuilt >= 180) { truncated = true; break; }
-            CatalogLayout metrics = catalogMetrics();
-            TextView rowTitle = makeLabel(row.title,
-                    metrics.compact ? 15 : 17, TEXT);
-            rowTitle.setPadding(dp(6), metrics.compact ? dp(5) : dp(10),
-                    dp(6), dp(2));
-            catalogRowsLayout.addView(rowTitle);
-            HorizontalScrollView scroller = new HorizontalScrollView(this);
-            scroller.setFocusable(false);
-            scroller.setHorizontalScrollBarEnabled(false);
-            LinearLayout strip = new LinearLayout(this);
-            strip.setOrientation(LinearLayout.HORIZONTAL);
-            strip.setPadding(dp(2), dp(2), dp(2), dp(2));
-            for (Channel channel : row.items) {
-                if (cardsBuilt >= 180) { truncated = true; break; }
-                cardsBuilt++;
-                View card = makePosterCard(channel, scroller);
-                strip.addView(card);
-                if (!cardByKey.containsKey(channel.key())) {
-                    cardByKey.put(channel.key(), card);
-                }
-                if (firstCard == null) {
-                    firstCard = card;
-                    firstChannel = channel;
-                }
-            }
-            scroller.addView(strip);
-            catalogRowsLayout.addView(scroller);
-        }
-        if (truncated) {
-            TextView note = makeLabel("Affichage limité pour la "
-                    + "fluidité : affine par catégorie ou recherche.",
-                    12, MUTED);
-            note.setPadding(dp(6), dp(8), dp(6), dp(8));
-            catalogRowsLayout.addView(note);
-        }
+                singleTitle, posterPolicy.maxSpecial,
+                posterPolicy.maxCategory, posterPolicy.maxSingle);
+        builtCatalogRows = 0;
+        builtCatalogCards = 0;
+        catalogTruncated = false;
+        appendCatalogRows(posterPolicy.initialRows);
         // Détail par défaut : l'affiche au focus si elle existe
         // encore, sinon la première de la première rangée.
         Channel heroChannel = null;
@@ -4133,18 +4439,221 @@ public class MainActivity extends Activity {
                 break;
             }
         }
-        if (heroChannel == null) heroChannel = firstChannel;
+        if (heroChannel == null && !pendingCatalogRows.isEmpty()
+                && !pendingCatalogRows.get(0).items.isEmpty()) {
+            heroChannel = pendingCatalogRows.get(0).items.get(0);
+        }
         updateHero(heroChannel);
+        View firstCard = pendingCatalogRows.isEmpty()
+                || pendingCatalogRows.get(0).items.isEmpty() ? null
+                : catalogCardByKey.get(
+                        pendingCatalogRows.get(0).items.get(0).key());
         if (focusCatalogOnNextBuild && firstCard != null) {
             focusCatalogOnNextBuild = false;
             firstCard.requestFocus();
-        } else if (hadFocus && cardByKey.containsKey(catalogFocusedKey)) {
-            cardByKey.get(catalogFocusedKey).requestFocus();
+        } else if (hadFocus
+                && catalogCardByKey.containsKey(catalogFocusedKey)) {
+            catalogCardByKey.get(catalogFocusedKey).requestFocus();
+        }
+        // Premier affichage : uniquement les affiches visibles.
+        if (catalogScroll != null) {
+            catalogScroll.post(this::requestVisiblePosters);
         }
     }
 
+    /** Construit les prochaines rangées en attente (mode léger),
+     *  dans la limite du plafond total de cartes. */
+    private void appendCatalogRows(int maxRows) {
+        int added = 0;
+        while (builtCatalogRows < pendingCatalogRows.size()
+                && added < maxRows) {
+            if (builtCatalogCards >= posterPolicy.maxCards) {
+                catalogTruncated = true;
+                break;
+            }
+            CatalogRows.Row row =
+                    pendingCatalogRows.get(builtCatalogRows);
+            CatalogLayout metrics = catalogMetrics();
+            TextView rowTitle = makeLabel(row.title,
+                    metrics.compact ? 15 : 17, TEXT);
+            rowTitle.setPadding(dp(6), metrics.compact ? dp(5) : dp(10),
+                    dp(6), dp(2));
+            if (catalogTruncatedNote != null) {
+                catalogRowsLayout.removeView(catalogTruncatedNote);
+                catalogTruncatedNote = null;
+            }
+            catalogRowsLayout.addView(rowTitle);
+            HorizontalScrollView scroller = new HorizontalScrollView(this);
+            scroller.setFocusable(false);
+            scroller.setHorizontalScrollBarEnabled(false);
+            scroller.setOnScrollChangeListener(
+                    (v, x, y, oldX, oldY) -> schedulePosterScan());
+            LinearLayout strip = new LinearLayout(this);
+            strip.setOrientation(LinearLayout.HORIZONTAL);
+            strip.setPadding(dp(2), dp(2), dp(2), dp(2));
+            for (Channel channel : row.items) {
+                if (builtCatalogCards >= posterPolicy.maxCards) {
+                    catalogTruncated = true;
+                    break;
+                }
+                builtCatalogCards++;
+                View card = makePosterCard(channel, scroller,
+                        builtCatalogRows);
+                strip.addView(card);
+                if (!catalogCardByKey.containsKey(channel.key())) {
+                    catalogCardByKey.put(channel.key(), card);
+                }
+            }
+            scroller.addView(strip);
+            catalogRowsLayout.addView(scroller);
+            builtCatalogRows++;
+            added++;
+        }
+        if (builtCatalogRows < pendingCatalogRows.size()
+                && builtCatalogCards >= posterPolicy.maxCards) {
+            catalogTruncated = true;
+        }
+        if (catalogTruncated && catalogTruncatedNote == null) {
+            catalogTruncatedNote = makeLabel("Affichage limité pour la "
+                    + "fluidité : affine par catégorie ou recherche.",
+                    12, MUTED);
+            catalogTruncatedNote.setPadding(dp(6), dp(8), dp(6), dp(8));
+            catalogRowsLayout.addView(catalogTruncatedNote);
+        }
+    }
+
+    /** Défilement vertical proche du bas des rangées construites :
+     *  construire la tranche suivante (mode léger). */
+    private void maybeAppendCatalogRows() {
+        if (catalogScroll == null
+                || builtCatalogRows >= pendingCatalogRows.size()) return;
+        int viewport = catalogScroll.getHeight();
+        if (viewport <= 0) return;
+        int bottom = catalogScroll.getScrollY() + viewport;
+        if (bottom >= catalogRowsLayout.getHeight() - viewport) {
+            appendCatalogRows(posterPolicy.rowsPerAppend);
+            schedulePosterScan();
+        }
+    }
+
+    /** Focus D-pad sur une des dernières rangées construites :
+     *  construire la suite avant que le focus ne cherche plus bas. */
+    private void maybeAppendForFocusRow(int rowIndex) {
+        if (rowIndex >= builtCatalogRows - 2
+                && builtCatalogRows < pendingCatalogRows.size()) {
+            appendCatalogRows(posterPolicy.rowsPerAppend);
+            schedulePosterScan();
+        }
+    }
+
+    /** Une carte Films/Séries et son affiche, pour le chargement
+     *  paresseux : rien n'est téléchargé tant que la carte n'est
+     *  pas visible (ou presque). */
+    private static final class PosterSlot {
+        final Channel channel;
+        final View card;
+        final ImageView poster;
+        final HorizontalScrollView scroller;
+        final int rowIndex;
+        boolean requested;
+        boolean loaded;
+
+        PosterSlot(Channel channel, View card, ImageView poster,
+                   HorizontalScrollView scroller, int rowIndex) {
+            this.channel = channel;
+            this.card = card;
+            this.poster = poster;
+            this.scroller = scroller;
+            this.rowIndex = rowIndex;
+        }
+    }
+
+    private void schedulePosterScan() {
+        if (posterScanScheduled) return;
+        posterScanScheduled = true;
+        posterHandler.postDelayed(() -> {
+            posterScanScheduled = false;
+            requestVisiblePosters();
+        }, 60);
+    }
+
+    /** Lance les affiches visibles + marge, annule (avant départ)
+     *  celles redevenues hors écran. Appelé au premier affichage,
+     *  au défilement vertical/horizontal et après ajout de rangées ;
+     *  le focus D-pad demande en plus sa propre carte directement. */
+    private void requestVisiblePosters() {
+        if (catalogScroll == null || catalogLayout == null
+                || catalogLayout.getVisibility() != View.VISIBLE) return;
+        int viewportW = catalogScroll.getWidth();
+        int viewportH = catalogScroll.getHeight();
+        if (viewportW <= 0 || viewportH <= 0) return;
+        int scrollY = catalogScroll.getScrollY();
+        int marginY = dp(posterPolicy.verticalMarginDp);
+        // Annulation hors écran : demandes encore en file seulement
+        // (un téléchargement commencé finit dans le cache).
+        for (PosterSlot slot : posterSlots) {
+            if (!slot.requested || slot.loaded) continue;
+            if (!slotNearViewport(slot, viewportW, viewportH,
+                    scrollY, marginY)) {
+                cancelPosterRequest(slot);
+            }
+        }
+        for (PosterSlot slot : posterSlots) {
+            if (slot.requested || slot.loaded) continue;
+            if (slot.channel.logo == null
+                    || !slot.channel.logo.startsWith("http")) {
+                slot.loaded = true;
+                continue;
+            }
+            if (slotNearViewport(slot, viewportW, viewportH,
+                    scrollY, marginY)) {
+                requestPoster(slot);
+            }
+        }
+    }
+
+    private boolean slotNearViewport(PosterSlot slot, int viewportW,
+                                     int viewportH, int scrollY,
+                                     int marginY) {
+        View rowView = slot.scroller;
+        int rowTop = rowView.getTop();
+        int marginX = posterPolicy.horizontalMarginCards
+                * Math.max(1, slot.card.getWidth());
+        return PosterPolicy.shouldLoad(
+                slot.card.getLeft(), slot.card.getRight(),
+                rowTop, rowTop + rowView.getHeight(),
+                slot.scroller.getScrollX(), slot.scroller.getWidth(),
+                scrollY, viewportH, marginX, marginY);
+    }
+
+    private void requestPoster(PosterSlot slot) {
+        slot.requested = true;
+        loadPoster(slot.channel.logo, slot.poster, slot);
+    }
+
+    /** Retire de la file une demande pas encore commencée et
+     *  réarme ses cartes : elles redemanderont si elles reviennent
+     *  à l'écran. */
+    private void cancelPosterRequest(PosterSlot slot) {
+        String key = posterCacheKey(slot.channel.logo);
+        ImageRequest request = imageInFlight.get(key);
+        if (request == null || request.started) return;
+        request.slots.remove(slot);
+        request.targets.remove(slot.poster);
+        slot.requested = false;
+        if (request.slots.isEmpty() && request.targets.isEmpty()
+                && logoIo != null && logoIo.remove(request)) {
+            imageInFlight.remove(key);
+        }
+    }
+
+    private String posterCacheKey(String url) {
+        return url + "|" + posterPolicy.posterWidth;
+    }
+
     private View makePosterCard(Channel channel,
-                                HorizontalScrollView scroller) {
+                                HorizontalScrollView scroller,
+                                int rowIndex) {
         CatalogLayout metrics = catalogMetrics();
         int cardWidth = dp(metrics.cardWidthDp);
         LinearLayout card = new LinearLayout(this);
@@ -4169,9 +4678,11 @@ public class MainActivity extends Activity {
         poster.setBackgroundColor(PANEL);
         poster.setFocusable(false);
         poster.setClickable(false);
-        if (channel.logo != null && channel.logo.startsWith("http")) {
-            loadPoster(channel.logo, poster);
-        }
+        // Placeholder léger (fond uni) : l'affiche ne se charge
+        // que lorsque la carte devient visible ou prend le focus.
+        PosterSlot slot = new PosterSlot(channel, card, poster,
+                scroller, rowIndex);
+        posterSlots.add(slot);
         card.addView(poster);
         TextView name = makeLabel(channel.name,
                 metrics.compact ? 12 : 13, TEXT);
@@ -4194,6 +4705,12 @@ public class MainActivity extends Activity {
             card.setBackground(focused);
             if (hasFocus) {
                 catalogFocusedKey = channel.key();
+                if (!slot.requested && !slot.loaded
+                        && channel.logo != null
+                        && channel.logo.startsWith("http")) {
+                    requestPoster(slot);
+                }
+                maybeAppendForFocusRow(rowIndex);
                 updateHero(channel);
                 // D-pad : faire défiler la rangée pour garder
                 // l'affiche au focus entièrement visible.
@@ -4244,6 +4761,7 @@ public class MainActivity extends Activity {
             heroTitle.setText("");
             heroMeta.setText("");
             heroPoster.setImageBitmap(null);
+            heroPosterUrl = "";
             return;
         }
         heroTitle.setText(channel.name);
@@ -4279,10 +4797,38 @@ public class MainActivity extends Activity {
                 : "OK/clic : lecture plein écran")
                 .append("  •  Appui long : favori");
         heroMeta.setText(sb.toString());
-        heroPoster.setImageBitmap(null);
         heroPoster.setBackgroundColor(PANEL);
+        heroPosterUrl = channel.logo == null ? "" : channel.logo;
         if (channel.logo != null && channel.logo.startsWith("http")) {
-            loadPoster(channel.logo, heroPoster);
+            if (posterPolicy.heroReuseOnly) {
+                // Boîtier faible : pas de grande affiche séparée,
+                // on réutilise le bitmap de la carte (cache ou
+                // téléchargement déjà en cours pour la carte).
+                // Sinon placeholder : la carte visible/focalisée
+                // déclenchera le seul téléchargement, et son
+                // arrivée remplira aussi cette grande affiche.
+                String key = posterCacheKey(channel.logo);
+                Bitmap cached = logoCache == null ? null
+                        : logoCache.get(key);
+                if (cached != null) {
+                    heroPoster.setTag(key);
+                    heroPoster.setImageBitmap(cached);
+                } else {
+                    heroPoster.setImageBitmap(null);
+                    ImageRequest pending = imageInFlight.get(key);
+                    if (pending != null
+                            && !pending.targets.contains(heroPoster)) {
+                        heroPoster.setTag(key);
+                        pending.targets.add(heroPoster);
+                    }
+                }
+            } else {
+                // Même clé que les cartes : cache/déduplication,
+                // jamais un second téléchargement simultané.
+                loadPoster(channel.logo, heroPoster, null);
+            }
+        } else {
+            heroPoster.setImageBitmap(null);
         }
     }
 
@@ -4433,71 +4979,268 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Logo borné et réduit (optimisation 1.1.0) : téléchargement plafonné
-     * à 1 Mio, décodage sous-échantillonné à la taille d'affichage
-     * (max ~168x120 px), cache mémoire 8 Mio, échecs mémorisés pour ne
-     * pas re-télécharger en boucle pendant le défilement.
+     * Logo Direct borné et réduit : téléchargement plafonné
+     * (256 Kio mode léger, 1 Mio sinon), décodage échantillonné à
+     * la taille d'affichage, caches mémoire/disque bornés, échecs
+     * mémorisés pour ne pas re-télécharger en boucle.
      */
     private void loadLogo(String url, ImageView target) {
-        loadImage(url, target, 168, 120);
+        loadImage(url, target, posterPolicy.logoWidth,
+                posterPolicy.logoHeight, posterPolicy.logoMaxBytes,
+                null);
     }
 
-    /** Affiche Films/Séries : décodage plus grand que les logos. */
-    private void loadPoster(String url, ImageView target) {
-        // Affiches réduites : mémoire boîtier 2 Go (1.6.6).
-        boolean compact = catalogMetrics().compact;
-        loadImage(url, target, compact ? 200 : 260,
-                compact ? 300 : 390);
+    /** Affiche Films/Séries : 120x180 RGB_565 en mode léger
+     *  boîtier (43 200 octets décodés), 260x390 sinon. */
+    private void loadPoster(String url, ImageView target,
+                            PosterSlot slot) {
+        loadImage(url, target, posterPolicy.posterWidth,
+                posterPolicy.posterHeight, posterPolicy.posterMaxBytes,
+                slot);
+    }
+
+    /** Demande d'image dédupliquée (une par URL+taille). */
+    private final class ImageRequest implements Runnable {
+        final String url;
+        final String cacheKey;
+        final int maxWidth;
+        final int maxHeight;
+        final int maxBytes;
+        final List<ImageView> targets = new ArrayList<>();
+        final List<PosterSlot> slots = new ArrayList<>();
+        volatile boolean started;
+
+        ImageRequest(String url, String cacheKey, int maxWidth,
+                     int maxHeight, int maxBytes) {
+            this.url = url;
+            this.cacheKey = cacheKey;
+            this.maxWidth = maxWidth;
+            this.maxHeight = maxHeight;
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public void run() {
+            started = true;
+            Bitmap bmp = null;
+            try {
+                bmp = fetchAndDecode(this);
+            } catch (Throwable ignored) {
+                // Image inaccessible : on garde le fond neutre.
+            }
+            final Bitmap result = bmp;
+            runOnUiThread(() -> finishImageRequest(this, result));
+        }
     }
 
     private void loadImage(String url, ImageView target,
-                           int maxWidth, int maxHeight) {
+                           int maxWidth, int maxHeight, int maxBytes,
+                           PosterSlot slot) {
         String cacheKey = url + "|" + maxWidth;
-        Bitmap cached = logoCache.get(cacheKey);
+        target.setTag(cacheKey);
+        Bitmap cached = logoCache == null ? null
+                : logoCache.get(cacheKey);
         if (cached != null) {
             target.setImageBitmap(cached);
+            if (slot != null) slot.loaded = true;
             return;
         }
-        target.setTag(cacheKey);
-        if (logoFailures.contains(url)) return;
-        logoIo.execute(() -> {
-            try {
-                byte[] data;
-                try (Net.Response response = Net.open(url)) {
-                    java.io.ByteArrayOutputStream buffer =
-                            new java.io.ByteArrayOutputStream();
-                    InputStream in = Net.bounded(response.stream, 1024L * 1024);
-                    byte[] chunk = new byte[8192];
-                    int n;
-                    while ((n = in.read(chunk)) >= 0) buffer.write(chunk, 0, n);
-                    data = buffer.toByteArray();
-                }
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                int sample = 1;
-                while (bounds.outWidth / (sample * 2) >= maxWidth
-                        && bounds.outHeight / (sample * 2) >= maxHeight) {
-                    sample *= 2;
-                }
-                opts.inSampleSize = sample;
-                Bitmap bmp = BitmapFactory.decodeByteArray(
-                        data, 0, data.length, opts);
-                if (bmp == null) {
-                    logoFailures.add(url);
-                    return;
-                }
-                logoCache.put(cacheKey, bmp);
-                runOnUiThread(() -> {
-                    if (cacheKey.equals(target.getTag())) {
-                        target.setImageBitmap(bmp);
-                    }
-                });
-            } catch (Throwable ignored) {
-                if (logoFailures.size() < 2000) logoFailures.add(url);
-                // Logo inaccessible : on garde le fond neutre.
+        if (logoFailures.contains(cacheKey)) {
+            if (slot != null) slot.loaded = true;
+            return;
+        }
+        ImageRequest pending = imageInFlight.get(cacheKey);
+        if (pending != null) {
+            if (!pending.targets.contains(target)) {
+                pending.targets.add(target);
             }
-        });
+            if (slot != null && !pending.slots.contains(slot)) {
+                pending.slots.add(slot);
+            }
+            return;
+        }
+        if (logoIo == null) {
+            if (slot != null) slot.requested = false;
+            return;
+        }
+        ImageRequest request = new ImageRequest(url, cacheKey,
+                maxWidth, maxHeight, maxBytes);
+        request.targets.add(target);
+        if (slot != null) request.slots.add(slot);
+        imageInFlight.put(cacheKey, request);
+        try {
+            logoIo.execute(request);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            imageInFlight.remove(cacheKey);
+            if (slot != null) slot.requested = false;
+        }
     }
+
+    private void finishImageRequest(ImageRequest request, Bitmap bmp) {
+        imageInFlight.remove(request.cacheKey);
+        if (bmp == null) {
+            if (logoFailures.size() < 2000) {
+                logoFailures.add(request.cacheKey);
+            }
+            for (PosterSlot slot : request.slots) slot.loaded = true;
+            return;
+        }
+        if (logoCache != null) logoCache.put(request.cacheKey, bmp);
+        for (ImageView target : request.targets) {
+            if (request.cacheKey.equals(target.getTag())) {
+                target.setImageBitmap(bmp);
+            }
+        }
+        for (PosterSlot slot : request.slots) slot.loaded = true;
+        // Grande affiche en mode léger : remplie par l'arrivée du
+        // bitmap de carte, sans téléchargement propre.
+        if (posterPolicy.heroReuseOnly && heroPoster != null
+                && request.url.equals(heroPosterUrl)
+                && request.maxWidth == posterPolicy.posterWidth) {
+            heroPoster.setTag(request.cacheKey);
+            heroPoster.setImageBitmap(bmp);
+        }
+    }
+
+    /** Cache disque borné (interne, effaçable par Android) puis
+     *  réseau borné, décodage échantillonné + réduction exacte. */
+    private Bitmap fetchAndDecode(ImageRequest request) throws Exception {
+        File diskFile = posterDiskFile(request.cacheKey);
+        byte[] data = readDiskCache(diskFile, request.maxBytes);
+        if (data != null) {
+            Bitmap bmp = decodeBounded(data, request);
+            if (bmp != null) return bmp;
+            // Fichier corrompu/tronqué : le jeter et retenter réseau.
+            //noinspection ResultOfMethodCallIgnored
+            diskFile.delete();
+        }
+        try (Net.Response response = Net.open(request.url, null,
+                posterPolicy.connectTimeoutMs,
+                posterPolicy.readTimeoutMs)) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            InputStream in = Net.bounded(response.stream,
+                    request.maxBytes);
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) >= 0) {
+                buffer.write(chunk, 0, n);
+            }
+            data = buffer.toByteArray();
+        }
+        Bitmap bmp = decodeBounded(data, request);
+        if (bmp != null) writeDiskCache(diskFile, data);
+        return bmp;
+    }
+
+    private Bitmap decodeBounded(byte[] data, ImageRequest request) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = PosterPolicy.sampleSize(bounds.outWidth,
+                bounds.outHeight, request.maxWidth, request.maxHeight);
+        if (posterPolicy.rgb565) {
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inDither = true;
+        }
+        Bitmap bmp = BitmapFactory.decodeByteArray(
+                data, 0, data.length, opts);
+        if (bmp == null) return null;
+        // Réduction exacte à la cible si l'échantillonnage laisse
+        // encore trop grand : borne dure des octets décodés.
+        float scale = Math.min(
+                request.maxWidth / (float) bmp.getWidth(),
+                request.maxHeight / (float) bmp.getHeight());
+        if (scale < 0.92f) {
+            int w = Math.max(1, Math.round(bmp.getWidth() * scale));
+            int h = Math.max(1, Math.round(bmp.getHeight() * scale));
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
+            if (scaled != bmp) bmp.recycle();
+            bmp = scaled;
+        }
+        return bmp;
+    }
+
+    private File posterDiskFile(String cacheKey) {
+        File dir = new File(getCacheDir(), "posters");
+        String name;
+        try {
+            byte[] hash = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(cacheKey
+                            .getBytes(java.nio.charset
+                                    .StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) sb.append(String.format(
+                    java.util.Locale.ROOT, "%02x", b));
+            name = sb.toString();
+        } catch (Exception e) {
+            name = String.valueOf(cacheKey.hashCode());
+        }
+        return new File(dir, name + ".img");
+    }
+
+    private byte[] readDiskCache(File file, int maxBytes) {
+        try {
+            if (!file.isFile() || file.length() <= 0
+                    || file.length() > maxBytes) return null;
+            byte[] data = new byte[(int) file.length()];
+            try (java.io.FileInputStream in =
+                         new java.io.FileInputStream(file)) {
+                int off = 0;
+                int n;
+                while (off < data.length
+                        && (n = in.read(data, off,
+                                data.length - off)) >= 0) {
+                    off += n;
+                }
+                if (off != data.length) return null;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            file.setLastModified(System.currentTimeMillis());
+            return data;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void writeDiskCache(File file, byte[] data) {
+        try {
+            File dir = file.getParentFile();
+            if (dir != null && !dir.isDirectory()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            File tmp = new File(dir, file.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(data);
+            }
+            if (!tmp.renameTo(file)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                return;
+            }
+            pruneDiskCache(dir);
+        } catch (Exception ignored) {
+            // Cache disque best-effort : l'affiche est déjà en mémoire.
+        }
+    }
+
+    /** Borne le cache disque : supprime les plus anciennes images
+     *  au-delà du plafond (8 Mio léger, 16 Mio sinon). */
+    private void pruneDiskCache(File dir) {
+        File[] files = dir == null ? null : dir.listFiles();
+        if (files == null) return;
+        long total = 0;
+        for (File f : files) total += f.length();
+        if (total <= posterPolicy.diskCacheBytes) return;
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(
+                a.lastModified(), b.lastModified()));
+        for (File f : files) {
+            if (total <= posterPolicy.diskCacheBytes) break;
+            long len = f.length();
+            if (f.delete()) total -= len;
+        }
+    }
+
 }
