@@ -81,6 +81,62 @@ li.item .grow{flex:1;min-width:0}
 .help ol{line-height:1.55;color:var(--txt);padding-left:22px}
 .help p,.help li{color:var(--mut)}
 .help b{color:var(--txt)}
+/* --- Refonte affichage : Direct liste+aperçu, Films/Séries rangées --- */
+:root{--headerH:132px}
+body{overflow-x:hidden}
+#liveLayout[hidden],#vodLayout[hidden]{display:none!important}
+#liveLayout{display:flex;flex-direction:column;gap:12px}
+.previewPane{order:-1;width:100%;position:sticky;top:var(--headerH);z-index:12;background:var(--bg);padding:6px 0 10px}
+.previewBox{position:relative;background:#000;border:2px solid #33291f;border-radius:var(--rad);overflow:hidden;aspect-ratio:16/9;min-height:170px;max-height:34vh;max-height:34dvh;width:100%;cursor:pointer}
+#previewVideo{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+.previewIdle{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--mut);padding:16px;background:#1a130e;line-height:1.4}
+.previewMsg{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.8);color:var(--acc2);padding:8px 12px;font-size:13px;line-height:1.35}
+.previewTitle{font-weight:700;font-size:18px;margin-top:10px;word-break:break-word}
+.previewSub{color:var(--mut);font-size:13px;margin-top:2px}
+.previewActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.previewHint{color:var(--mut);font-size:12.5px;margin-top:8px;line-height:1.4}
+#chanList{display:flex;flex-direction:column;gap:8px;width:100%}
+li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
+.chan{scroll-margin-top:calc(var(--headerH) + 320px)}
+#vodHero{position:sticky;top:var(--headerH);z-index:12;background:linear-gradient(180deg,#261b12,#1a130e);border:1px solid #3a2b1e;border-radius:18px;padding:14px;display:flex;gap:16px;margin-bottom:8px}
+.heroPoster{width:112px;height:168px;border-radius:12px;object-fit:cover;background:#000;flex:0 0 auto;display:block}
+.heroPh{width:112px;height:168px;border-radius:12px;background:#3a2b1e;color:var(--acc2);display:flex;align-items:center;justify-content:center;font-size:44px;flex:0 0 auto}
+.heroText{flex:1;min-width:0}
+.heroTitle{font-size:22px;font-weight:800;line-height:1.15;word-break:break-word}
+.heroSub{color:var(--acc2);font-size:13.5px;margin-top:6px;line-height:1.4;word-break:break-word}
+.heroMeta{color:var(--mut);font-size:13px;margin-top:4px;line-height:1.4}
+.heroActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.rowSection{margin:16px 0 4px}
+.rowTitle{font-size:17px;margin:0 0 4px}
+.rowTrack{display:flex;gap:12px;overflow-x:auto;overflow-y:hidden;padding:8px 4px 14px;list-style:none;margin:0;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.cardItem{flex:0 0 124px;background:var(--card);border-radius:12px;padding:8px;cursor:pointer;position:relative;scroll-snap-align:start;scroll-margin-top:calc(var(--headerH) + 240px);outline:none}
+.cardItem .poster{width:100%;height:168px;object-fit:cover;border-radius:9px;background:#000;display:block}
+.cardItem .ph{width:100%;height:168px;border-radius:9px;background:#3a2b1e;color:var(--acc2);display:flex;align-items:center;justify-content:center;font-size:40px}
+.cardItem .t{font-weight:600;font-size:13.5px;line-height:1.25;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;word-break:break-word}
+.cardItem .s{color:var(--mut);font-size:12px;margin-top:2px}
+.cardItem .star{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.55);border-radius:999px;padding:4px 8px}
+.cardItem.selected{outline:3px solid var(--acc);background:var(--card2)}
+#seriesPoster{width:120px;height:180px;object-fit:cover;border-radius:12px;float:right;margin:0 0 10px 14px;background:#000}
+#epList{clear:both}
+@media(max-width:699px){
+.previewBox{max-height:26vh;max-height:26dvh}
+.previewHint{display:none}
+#vodHero{padding:10px;gap:12px}
+.heroPoster,.heroPh{width:84px;height:126px}
+.heroTitle{font-size:19px}
+.cardItem{scroll-margin-top:calc(var(--headerH) + 180px)}
+.chan{scroll-margin-top:calc(var(--headerH) + 270px)}
+}
+@media(min-width:700px){
+#liveLayout{display:grid;grid-template-columns:minmax(280px,42%) 1fr;gap:18px;align-items:start}
+.previewPane{order:0;top:calc(var(--headerH) + 10px)}
+.previewBox{max-height:none}
+.chan{scroll-margin-top:calc(var(--headerH) + 16px)}
+.cardItem{flex-basis:150px}
+.cardItem .poster,.cardItem .ph{height:204px}
+.heroPoster,.heroPh{width:140px;height:210px}
+.heroTitle{font-size:28px}
+}
 @media(min-width:700px){.modal{align-items:center}.sheet{border-radius:18px}}
 </style>
 </head>
@@ -119,7 +175,40 @@ li.item .grow{flex:1;min-width:0}
       <input type="number" id="year" placeholder="Année" min="1900" max="2100" inputmode="numeric">
     </div>
     <div id="status"></div>
-    <ul class="list" id="list"></ul>
+    <div id="liveLayout" hidden>
+      <ul class="list" id="chanList"></ul>
+      <div class="previewPane" id="previewPane">
+        <div class="previewBox" id="previewBox" title="Plein écran">
+          <video id="previewVideo" muted playsinline webkit-playsinline></video>
+          <div class="previewIdle" id="previewIdle">Sélectionne une chaîne : l’aperçu démarre après un court instant, sans zapping sauvage.</div>
+          <div class="previewMsg" id="previewMsg" hidden></div>
+        </div>
+        <div class="previewTitle" id="previewTitle"></div>
+        <div class="previewSub" id="previewSub"></div>
+        <div class="previewActions">
+          <button id="btnPreviewFull" class="primary" hidden>▶ Plein écran</button>
+          <button id="btnPreviewFav" hidden>☆ Favori</button>
+          <button id="btnPreviewStop" class="ghost" hidden>Arrêter l’aperçu</button>
+        </div>
+        <div class="previewHint">Aperçu muet après sélection stable (~1 s), une seule connexion à la fois. Validation (OK, touche à nouveau la chaîne ou touche l’aperçu) = plein écran avec le son. Retour = liste.</div>
+      </div>
+    </div>
+    <div id="vodLayout" hidden>
+      <div id="vodHero">
+        <div id="heroPosterWrap"><div class="heroPh">🎬</div></div>
+        <div class="heroText">
+          <div class="heroTitle" id="heroTitle"></div>
+          <div class="heroSub" id="heroSub"></div>
+          <div class="heroMeta" id="heroMeta"></div>
+          <div class="heroActions">
+            <button id="btnHeroPlay" class="primary">▶ Lire</button>
+            <button id="btnHeroFav">☆ Favori</button>
+          </div>
+          <div class="previewHint">Rangées par catégorie : sélectionne une affiche pour le détail ci-dessus, valide (OK ou touche à nouveau) pour ouvrir.</div>
+        </div>
+      </div>
+      <div id="rows"></div>
+    </div>
     <button id="btnMoreLocal" class="more" hidden>Afficher plus</button>
     <button id="btnMoreIA" class="more primary" hidden>Charger plus Internet Archive</button>
   </section>
@@ -148,6 +237,7 @@ li.item .grow{flex:1;min-width:0}
 </div></div>
 
 <div class="modal" id="modalSeries"><div class="sheet">
+  <img id="seriesPoster" alt="" hidden>
   <h2 id="seriesTitle"></h2>
   <div id="seriesMeta" style="color:var(--mut);font-size:13px;margin-bottom:8px"></div>
   <div class="seasons" id="seasonChips"></div>
@@ -165,6 +255,8 @@ li.item .grow{flex:1;min-width:0}
     <li>L’icône <b>Donbonbon TV</b> apparaît comme une app, en plein écran.</li>
   </ol>
   <p>Chaque appareil garde ses propres sources, favoris et récents, uniquement en local. Aucune publicité, aucun suivi, aucun compte.</p>
+  <h2>Direct et rangées</h2>
+  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
   <h2>Limites Safari (iPhone)</h2>
   <p>• Les sources en <b>http non chiffré</b> et les serveurs qui n’autorisent pas les requêtes web (<b>CORS</b>) peuvent être <b>bloqués par Safari</b>, alors qu’ils marchent dans l’app Android. Ce n’est pas un bug de ta source : c’est une règle de sécurité du navigateur. Aucun proxy n’est utilisé, pour que tes identifiants ne passent jamais par un tiers.</p>
   <p>• Safari lit le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi</b> ne sont pas lus par Safari.</p>
@@ -336,12 +428,49 @@ function pickArchiveFile(files){
   return vids;
 }
 function isSafariBlockedUrl(u){return /^http:\/\//i.test(u||"");}
+/* Refonte affichage : aperçu Direct anti-rebond + rangées Films/Séries. */
+var PREVIEW_DELAY_MS=900;
+function isPreviewable(it){return !!(it&&it.kind==="live"&&(it.url||it.archiveId));}
+/* Regroupe en rangées par catégorie, ordre de première apparition
+   (la liste reçue est déjà filtrée/triée/paginée par l'appelant). */
+function buildRows(items){
+  var rows=[],by={};
+  (items||[]).forEach(function(it){
+    var title=(it.group||"").toString().trim()||"Autres";
+    if(!by[title]){by[title]={title:title,items:[]};rows.push(by[title]);}
+    by[title].items.push(it);
+  });
+  return rows;
+}
+/* Porte de stabilité : le rappel ne part que si la sélection n'a pas
+   changé pendant tout le délai. Chaque schedule/cancel invalide le
+   rappel précédent (anti zapping sauvage, une seule connexion). */
+function makeStableGate(delay,setT,clearT){
+  setT=setT||setTimeout;clearT=clearT||clearTimeout;
+  var timer=null,pendingKey=null,gen=0;
+  return{
+    schedule:function(key,cb){
+      gen++;var g=gen;pendingKey=key;
+      if(timer!==null)clearT(timer);
+      timer=setT(function(){
+        if(g===gen&&pendingKey===key){timer=null;cb(key);}
+      },delay);
+    },
+    cancel:function(){
+      gen++;pendingKey=null;
+      if(timer!==null)clearT(timer);
+      timer=null;
+    },
+    pending:function(){return pendingKey;}
+  };
+}
 function extOf(u){var m=(u||"").split("?")[0].match(/\.([a-z0-9]{2,5})$/i);return m?m[1].toLowerCase():"";}
 if(typeof module!=="undefined"&&module.exports){
   module.exports={norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
     seasonLabel:seasonLabel,seasonsOf:seasonsOf,filterSort:filterSort,iaSearchUrl:iaSearchUrl,
-    iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf};
+    iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
+    PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate};
 }
 </script>
 
@@ -356,6 +485,12 @@ var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=
 var shown=300, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
 var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
 var displayedSourceId=null, loading=false;
+var IS_TV=false;
+var selectedLive=null, selectedLiveIdx=-1, selectedVod=null;
+var previewGen=0, previewPlaying=false, previewUrl=null, previewItemKey=null;
+var previewState="idle"; /* idle|pending|playing|stopped|error */
+var previewGate=makeStableGate(PREVIEW_DELAY_MS);
+var modalReturnFocus=null, playerReturnFocus=null;
 
 var FREE_PLAYLISTS=[
  {prefix:"Belgique",forceKind:"live",url:"https://iptv-org.github.io/iptv/countries/be.m3u"},
@@ -530,6 +665,7 @@ function loadXtream(src,gen){
   });
 }
 function loadActive(){
+  stopPreview(true);
   generation++;var gen=generation;
   var src=activeSource();
   loading=!!src;updateReloadBtn();
@@ -546,11 +682,24 @@ function loadActive(){
 
 function favKey(it){return activeId+"|"+(it.id||it.url);}
 function isFav(it){return !!favs[favKey(it)];}
+function updateFavButtons(){
+  document.querySelectorAll(".star[data-favkey]").forEach(function(b){
+    var on=!!favs[b.getAttribute("data-favkey")];
+    b.classList.toggle("on",on);b.textContent=on?"★":"☆";
+  });
+  if(selectedLive)
+    $("btnPreviewFav").textContent=isFav(selectedLive)?"★ Favori":"☆ Favori";
+  if(selectedVod)
+    $("btnHeroFav").textContent=isFav(selectedVod)?"★ Favori":"☆ Favori";
+}
 function toggleFav(it){
   var k=favKey(it);
   if(favs[k])delete favs[k];
   else favs[k]={sourceId:activeId,tab:tab,item:snapshot(it)};
-  LS.set("favs",favs);render();
+  LS.set("favs",favs);
+  /* Pas de re-rendu complet (aperçu et sélection conservés), sauf en vue
+     Favoris où l'élément retiré doit disparaître de la liste. */
+  if(view==="fav")render();else updateFavButtons();
 }
 function snapshot(it){
   return{id:it.id,name:it.name,url:it.url,logo:it.logo,group:it.group,kind:it.kind,
@@ -592,31 +741,265 @@ function subLine(it){
   }
   return parts.filter(Boolean).join(" • ");
 }
-function itemLi(it,idx){
-  var li=document.createElement("li");li.className="item";
+/* ---------- Refonte affichage : Direct liste+aperçu, VOD rangées ---------- */
+function itemKey(it){return favKey(it);}
+function syncHeaderH(){
+  var h=document.querySelector("header");
+  if(h)document.documentElement.style.setProperty("--headerH",h.offsetHeight+"px");
+}
+function wireImgFallback(el,fallbackClass){
+  var img=el.querySelector("img");
+  if(img)img.onerror=function(){
+    var d=document.createElement("div");d.className=fallbackClass;d.textContent="▶";
+    if(img.parentNode)img.parentNode.replaceChild(d,img);
+  };
+}
+function starBtn(it){
+  return '<button class="star'+(isFav(it)?" on":"")+'" data-favkey="'+esc(itemKey(it))+
+    '" aria-label="Favori">'+(isFav(it)?"★":"☆")+"</button>";
+}
+function wireStar(li,it){
+  var b=li.querySelector(".star");
+  if(b)b.addEventListener("click",function(ev){ev.stopPropagation();toggleFav(it);});
+}
+function chanLi(it,idx){
+  var li=document.createElement("li");li.className="item chan";
+  li.setAttribute("data-key",itemKey(it));
+  if(IS_TV){li.tabIndex=0;li.setAttribute("role","button");}
   li.innerHTML=(it.logo?'<img loading="lazy" alt="" src="'+esc(it.logo)+'">'
-                         :'<div class="ph">'+(tab==="live"?"📺":tab==="movies"?"🎬":"📚")+"</div>")+
-    '<div class="grow"><div class="t">'+esc(it.name)+'</div><div class="s">'+esc(subLine(it))+"</div></div>"+
-    '<button class="star'+(isFav(it)?" on":"")+'" aria-label="Favori">'+(isFav(it)?"★":"☆")+"</button>";
-  var img=li.querySelector("img");
-  if(img)img.onerror=function(){img.outerHTML='<div class="ph">▶</div>';};
-  li.querySelector(".star").addEventListener("click",function(ev){
-    ev.stopPropagation();toggleFav(it);});
+                         :'<div class="ph">📺</div>')+
+    '<div class="grow"><div class="t">'+esc(it.name)+'</div><div class="s">'+
+    esc(subLine(it))+"</div></div>"+starBtn(it);
+  wireImgFallback(li,"ph");wireStar(li,it);
+  li.addEventListener("focus",function(){selectLive(it,idx);});
+  li.addEventListener("mouseenter",function(){selectLive(it,idx);});
   li.addEventListener("click",function(){
-    if(it.kind==="seriesGroup")openSeries(it);
-    else playItem(it,currentList,idx);
+    if(selectedLive&&itemKey(selectedLive)===itemKey(it))validateLive();
+    else selectLive(it,idx);
   });
   return li;
 }
+function cardSub(it){
+  var p=[];
+  if(it.year)p.push(it.year);
+  if(it.rating)p.push("★ "+(+it.rating).toFixed(1));
+  if(it.kind==="seriesGroup"&&it.episodes)
+    p.push(it.episodes.length+" épisode"+(it.episodes.length>1?"s":""));
+  return p.join(" • ")||it.group||"";
+}
+function cardLi(it,idx){
+  var li=document.createElement("li");li.className="cardItem";
+  li.setAttribute("data-key",itemKey(it));
+  if(IS_TV){li.tabIndex=0;li.setAttribute("role","button");}
+  li.innerHTML=(it.logo?'<img class="poster" loading="lazy" alt="" src="'+esc(it.logo)+'">'
+                         :'<div class="ph">'+(tab==="movies"?"🎬":"📚")+"</div>")+
+    starBtn(it)+
+    '<div class="t">'+esc(it.name)+'</div><div class="s">'+esc(cardSub(it))+"</div>";
+  wireImgFallback(li,"ph");wireStar(li,it);
+  li.addEventListener("focus",function(){selectVod(it);});
+  li.addEventListener("mouseenter",function(){selectVod(it);});
+  li.addEventListener("click",function(){
+    if(selectedVod&&itemKey(selectedVod)===itemKey(it))validateVod(it);
+    else selectVod(it);
+  });
+  return li;
+}
+function markSelectedLive(){
+  var key=selectedLive?itemKey(selectedLive):null;
+  document.querySelectorAll("#chanList .chan").forEach(function(li){
+    li.classList.toggle("selected",li.getAttribute("data-key")===key);
+  });
+}
+function markSelectedVod(){
+  var key=selectedVod?itemKey(selectedVod):null;
+  document.querySelectorAll("#rows .cardItem").forEach(function(li){
+    li.classList.toggle("selected",li.getAttribute("data-key")===key);
+  });
+}
+function setPreviewIdle(text){
+  var idle=$("previewIdle");idle.textContent=text;idle.style.display="flex";
+  $("previewMsg").hidden=true;
+}
+function showPreviewMsg(text){
+  var m=$("previewMsg");m.textContent=text;m.hidden=false;
+}
+function updatePreviewButtons(){
+  var b=$("btnPreviewStop");
+  b.hidden=!selectedLive;
+  b.textContent=(previewState==="playing"||previewState==="pending")?
+    "Arrêter l’aperçu":"Relancer l’aperçu";
+}
+/* Arrêt net du flux d'aperçu : pause + retrait de la source, pour ne
+   jamais garder deux connexions ouvertes. */
+function stopPreviewStream(){
+  previewGen++;
+  var v=$("previewVideo");
+  try{v.pause();}catch(e){}
+  v.removeAttribute("src");
+  try{v.load();}catch(e){}
+  previewPlaying=false;previewUrl=null;previewItemKey=null;
+  updatePreviewButtons();
+}
+function stopPreview(resetSelection){
+  previewGate.cancel();
+  stopPreviewStream();
+  if(resetSelection){
+    selectedLive=null;selectedLiveIdx=-1;previewState="idle";
+    $("previewTitle").textContent="";$("previewSub").textContent="";
+    $("btnPreviewFull").hidden=true;$("btnPreviewFav").hidden=true;
+    $("btnPreviewStop").hidden=true;
+    setPreviewIdle("Sélectionne une chaîne : l’aperçu démarre après un court instant, sans zapping sauvage.");
+    markSelectedLive();
+  }
+}
+function schedulePreview(){
+  if(!selectedLive)return;
+  previewGate.cancel();
+  if(!isPreviewable(selectedLive)){
+    previewState="error";
+    setPreviewIdle("Aperçu indisponible pour cette chaîne. Valide pour essayer en plein écran.");
+    updatePreviewButtons();return;
+  }
+  previewState="pending";
+  setPreviewIdle("Aperçu dans un instant…");
+  updatePreviewButtons();
+  var key=itemKey(selectedLive);
+  previewGate.schedule(key,function(k){startPreview(k);});
+}
+function selectLive(it,idx){
+  if(selectedLive&&itemKey(selectedLive)===itemKey(it)){
+    selectedLive=it;selectedLiveIdx=idx;markSelectedLive();return;
+  }
+  /* Changement de sélection : l'ancien aperçu est arrêté tout de suite,
+     le nouveau ne démarre qu'après sélection stable (anti-rebond). */
+  previewGate.cancel();
+  stopPreviewStream();
+  selectedLive=it;selectedLiveIdx=idx;
+  markSelectedLive();
+  $("previewTitle").textContent=it.name;
+  $("previewSub").textContent=subLine(it);
+  $("btnPreviewFull").hidden=false;$("btnPreviewFav").hidden=false;
+  updateFavButtons();
+  schedulePreview();
+}
+function startPreview(key){
+  if(!selectedLive||itemKey(selectedLive)!==key||tab!=="live")return;
+  if($("player").classList.contains("open"))return;
+  if(document.querySelector(".modal.open"))return;
+  var it=selectedLive,gen=++previewGen;
+  previewState="pending";updatePreviewButtons();
+  setPreviewIdle("Chargement de l’aperçu…");
+  resolveUrl(it).then(function(url){
+    if(gen!==previewGen||!selectedLive||itemKey(selectedLive)!==key)return;
+    var v=$("previewVideo");
+    v.muted=true;v.defaultMuted=true;
+    previewUrl=url;previewItemKey=key;
+    v.src=url;
+    var p=v.play();
+    if(p&&p.catch)p.catch(function(){
+      if(gen!==previewGen)return;
+      previewState="error";previewPlaying=false;
+      setPreviewIdle("Aperçu indisponible (flux bloqué, format ou chaîne morte). Valide pour essayer en plein écran.");
+      updatePreviewButtons();
+    });
+  }).catch(function(){
+    if(gen!==previewGen)return;
+    previewState="error";
+    setPreviewIdle("Aperçu indisponible. Valide pour essayer en plein écran.");
+    updatePreviewButtons();
+  });
+}
+/* Validation : plein écran. Si l'aperçu joue déjà cette chaîne, on
+   reprend la même URL de flux (et la position si possible) après avoir
+   arrêté l'aperçu : une seule connexion à la fois. */
+function validateLive(){
+  if(!selectedLive)return;
+  var it=selectedLive,idx=selectedLiveIdx;
+  previewGate.cancel();
+  if(previewPlaying&&previewUrl&&previewItemKey===itemKey(it)){
+    var url=previewUrl,t=0;
+    try{t=$("previewVideo").currentTime||0;}catch(e){}
+    stopPreviewStream();
+    playItem(it,currentList,idx,url,t);
+    return;
+  }
+  stopPreviewStream();
+  playItem(it,currentList,idx);
+}
+function fillHero(it){
+  var wrap=$("heroPosterWrap");
+  if(!it){
+    wrap.innerHTML='<div class="heroPh">'+(tab==="movies"?"🎬":"📚")+"</div>";
+    $("heroTitle").textContent="Aucun résultat";
+    $("heroSub").textContent="Essaie une autre recherche ou une autre catégorie.";
+    $("heroMeta").textContent="";
+    $("btnHeroPlay").hidden=true;$("btnHeroFav").hidden=true;
+    return;
+  }
+  wrap.innerHTML=it.logo?'<img class="heroPoster" alt="" src="'+esc(it.logo)+'">'
+                        :'<div class="heroPh">'+(tab==="movies"?"🎬":"📚")+"</div>";
+  wireImgFallback(wrap,"heroPh");
+  $("heroTitle").textContent=it.name;
+  $("heroSub").textContent=subLine(it);
+  $("heroMeta").textContent=it.kind==="seriesGroup"?
+    "Série — valide pour choisir la saison et l’épisode.":"Film — valide pour lancer la lecture.";
+  $("btnHeroPlay").hidden=false;$("btnHeroFav").hidden=false;
+  $("btnHeroPlay").textContent=it.kind==="seriesGroup"?"▶ Ouvrir la série":"▶ Lire";
+  updateFavButtons();
+}
+function selectVod(it){
+  selectedVod=it;
+  markSelectedVod();
+  fillHero(it);
+}
+function validateVod(it){
+  if(!it)return;
+  if(it.kind==="seriesGroup")openSeries(it);
+  else playItem(it,currentList,currentList.indexOf(it));
+}
 function render(){
-  var src=activeSource();if(!src)return;
+  var src=activeSource();
+  var prevVodKey=selectedVod?itemKey(selectedVod):null;
+  var ae=document.activeElement;
+  var focusKey=IS_TV&&ae&&ae.getAttribute?ae.getAttribute("data-key"):null;
+  var focusCls=IS_TV&&ae&&ae.classList?
+    (ae.classList.contains("cardItem")?"cardItem":
+     ae.classList.contains("chan")?"chan":null):null;
+  stopPreview(true);
+  if(!src)return;
   var items=filterSort(tabItems(),{q:$("q").value,cat:$("cat").value,
     sort:$("sort").value,year:$("year").value.trim()});
   currentList=items;
-  var ul=$("list");ul.innerHTML="";
-  var frag=document.createDocumentFragment();
-  items.slice(0,shown).forEach(function(it,i){frag.appendChild(itemLi(it,i));});
-  ul.appendChild(frag);
+  var live=tab==="live";
+  $("liveLayout").hidden=!live;
+  $("vodLayout").hidden=live;
+  if(live){
+    selectedVod=null;
+    var ul=$("chanList");ul.innerHTML="";
+    var frag=document.createDocumentFragment();
+    items.slice(0,shown).forEach(function(it,i){frag.appendChild(chanLi(it,i));});
+    ul.appendChild(frag);
+  }else{
+    var rowsBox=$("rows");rowsBox.innerHTML="";
+    var visible=items.slice(0,shown);
+    buildRows(visible).forEach(function(row){
+      var sec=document.createElement("section");sec.className="rowSection";
+      var h=document.createElement("h3");h.className="rowTitle";
+      h.textContent=row.title;
+      var track=document.createElement("ul");track.className="rowTrack";
+      row.items.forEach(function(it){
+        track.appendChild(cardLi(it,items.indexOf(it)));
+      });
+      sec.appendChild(h);sec.appendChild(track);
+      rowsBox.appendChild(sec);
+    });
+    selectedVod=null;
+    if(prevVodKey)visible.forEach(function(it){
+      if(itemKey(it)===prevVodKey)selectedVod=it;});
+    if(!selectedVod&&visible.length)selectedVod=visible[0];
+    markSelectedVod();
+    fillHero(selectedVod);
+  }
   var label=tab==="live"?"chaîne(s)":tab==="movies"?"film(s)":"série(s)";
   var extra="";
   if(src.type==="free"&&(tab==="movies"||tab==="series")&&ia[tab].total)
@@ -628,6 +1011,13 @@ function render(){
     ia[tab].items.length<ia[tab].total);
   if(src.type==="free"&&(tab==="movies"||tab==="series"))
     $("btnMoreIA").textContent="Charger plus Internet Archive ("+ia[tab].items.length+" / "+ia[tab].total+")";
+  syncHeaderH();
+  if(focusKey&&focusCls){
+    var target=document.querySelector(
+      (focusCls==="cardItem"?"#rows .cardItem":"#chanList .chan")+
+      '[data-key="'+focusKey.replace(/"/g,"")+'"]');
+    if(target)try{target.focus();}catch(e){}
+  }
 }
 function renderWelcome(){
   var w=$("welcome"),src=activeSource();
@@ -657,29 +1047,46 @@ function resolveUrl(it){
   }
   return Promise.reject(new Error("Aucun flux pour cet élément."));
 }
-function playItem(it,list,idx){
+function startPlayerUrl(it,url,presetTime){
+  var msg=$("playerMsg"),v=$("video");
+  var ext=extOf(url);
+  if(ext==="mkv"||ext==="avi"||ext==="ts"){
+    msg.style.display="block";
+    msg.textContent="Format ."+ext+" : Safari ne lit pas ce format sur iPhone (l’app Android, oui). Tentative quand même…";
+  }
+  if(isSafariBlockedUrl(url)){
+    msg.style.display="block";
+    msg.textContent="Flux en http non chiffré : Safari peut le bloquer dans cette page https.";
+  }
+  v.muted=false;
+  v.src=url;
+  if(presetTime&&presetTime>1){
+    var seek=function(){
+      try{if(isFinite(v.duration)&&presetTime<v.duration-2)v.currentTime=presetTime;}catch(e){}
+      v.removeEventListener("loadedmetadata",seek);
+    };
+    v.addEventListener("loadedmetadata",seek);
+  }
+  var p=v.play();if(p&&p.catch)p.catch(function(){});
+  pushRecent(it);
+}
+function playItem(it,list,idx,presetUrl,presetTime){
   currentList=list||currentList;playerIdx=(idx==null?-1:idx);
+  previewGate.cancel();
+  stopPreviewStream();
+  var ae=document.activeElement;
+  playerReturnFocus=(ae&&ae!==document.body&&document.contains(ae))?ae:
+    (document.querySelector(".chan.selected,.cardItem.selected")||null);
   $("player").classList.add("open");
   $("playerTitle").textContent=it.name;
   var msg=$("playerMsg");msg.style.display="none";msg.textContent="";
   var v=$("video");v.removeAttribute("src");v.load();
+  if(presetUrl){startPlayerUrl(it,presetUrl,presetTime);return;}
   resolveUrl(it).then(function(url){
-    var ext=extOf(url);
-    if(ext==="mkv"||ext==="avi"||ext==="ts"){
-      msg.style.display="block";
-      msg.textContent="Format ."+ext+" : Safari ne lit pas ce format sur iPhone (l’app Android, oui). Tentative quand même…";
-    }
-    if(isSafariBlockedUrl(url)){
-      msg.style.display="block";
-      msg.textContent="Flux en http non chiffré : Safari peut le bloquer dans cette page https.";
-    }
-    v.src=url;
-    var p=v.play();if(p&&p.catch)p.catch(function(){});
-    pushRecent(it);
+    startPlayerUrl(it,url,0);
   }).catch(function(e){
     msg.style.display="block";
-    msg.textContent=(e&&e.message?e.message:"Lecture impossible.")+
-      "\nSi le flux marche sur Android, Safari bloque peut-être http/CORS ou le format.";
+    msg.textContent=(e&&e.message?e.message:"Lecture impossible.")+"\nSi le flux marche sur Android, Safari bloque peut-être http/CORS ou le format.";
   });
 }
 function zap(dir){
@@ -688,11 +1095,28 @@ function zap(dir){
   if(i<0)i=currentList.length-1;if(i>=currentList.length)i=0;
   var it=currentList[i];
   if(it.kind==="seriesGroup"){closePlayer();openSeries(it);return;}
+  if(it.kind==="live"){
+    selectedLive=it;selectedLiveIdx=i;markSelectedLive();
+    $("previewTitle").textContent=it.name;
+    $("previewSub").textContent=subLine(it);
+    $("btnPreviewFull").hidden=false;$("btnPreviewFav").hidden=false;
+    updateFavButtons();
+  }else if(it.kind==="movies"){
+    selectedVod=it;markSelectedVod();fillHero(it);
+  }
   playItem(it,currentList,i);
 }
+/* Retour liste : focus restauré sur l'élément d'origine et, en Direct,
+   aperçu relancé après le même délai de stabilité. */
 function closePlayer(){
   var v=$("video");v.pause();v.removeAttribute("src");v.load();
   $("player").classList.remove("open");
+  if(playerReturnFocus&&document.contains(playerReturnFocus)){
+    try{playerReturnFocus.focus();}catch(e){}
+  }
+  playerReturnFocus=null;
+  if(tab==="live"&&selectedLive&&!document.querySelector(".modal.open"))
+    schedulePreview();
 }
 
 /* ---------- Séries : saisons / épisodes ---------- */
@@ -700,6 +1124,9 @@ function openSeries(group){
   currentSeries=group;
   $("seriesTitle").textContent=group.name;
   $("seriesMeta").textContent=subLine(group);
+  var sp=$("seriesPoster");
+  if(group.logo){sp.src=group.logo;sp.hidden=false;sp.onerror=function(){sp.hidden=true;};}
+  else{sp.removeAttribute("src");sp.hidden=true;}
   $("epList").innerHTML="";$("seasonChips").innerHTML="";$("seriesStatus").textContent="Chargement…";
   openModal("modalSeries");
   var src=activeSource();
@@ -794,7 +1221,7 @@ function renderEpisodes(group){
   var ul=$("epList");ul.innerHTML="";
   var playables=eps.map(function(e){return e.item;});
   eps.forEach(function(e,i){
-    var li=document.createElement("li");li.className="item";
+    var li=document.createElement("li");li.className="item epItem";
     var label=e.episode!=null?("E"+(e.episode<10?"0":"")+e.episode):"Épisode";
     var title=e.epTitle||cleanTitle(e.item.name.replace(group.name,""))||e.item.name;
     li.innerHTML='<div class="ph">▶</div><div class="grow"><div class="t">'+
@@ -806,9 +1233,25 @@ function renderEpisodes(group){
 }
 
 /* ---------- Sources ---------- */
-function openModal(id){$(id).classList.add("open");}
+function openModal(id){
+  var ae=document.activeElement;
+  if(ae&&ae!==document.body&&!$(id).contains(ae))modalReturnFocus=ae;
+  previewGate.cancel();
+  stopPreviewStream();
+  if(selectedLive){previewState="stopped";setPreviewIdle("Aperçu en pause.");updatePreviewButtons();}
+  $(id).classList.add("open");
+}
 function closeModals(){
+  var wasOpen=!!document.querySelector(".modal.open");
   document.querySelectorAll(".modal").forEach(function(m){m.classList.remove("open");});
+  if(!wasOpen)return;
+  if(modalReturnFocus&&document.contains(modalReturnFocus)){
+    try{modalReturnFocus.focus();}catch(e){}
+  }
+  modalReturnFocus=null;
+  if(tab==="live"&&selectedLive&&displayedSourceId===activeId&&
+     !$("player").classList.contains("open"))
+    schedulePreview();
 }
 function renderSources(){
   var box=$("srcList");box.innerHTML="";
@@ -962,8 +1405,47 @@ document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
 });
 document.querySelectorAll(".modal").forEach(function(m){
-  m.addEventListener("click",function(ev){if(ev.target===m)m.classList.remove("open");});
+  m.addEventListener("click",function(ev){if(ev.target===m)closeModals();});
 });
+/* Aperçu Direct : boutons, événements vidéo, arrêt si onglet caché. */
+$("previewBox").addEventListener("click",function(){validateLive();});
+$("btnPreviewFull").onclick=function(){validateLive();};
+$("btnPreviewFav").onclick=function(){if(selectedLive)toggleFav(selectedLive);};
+$("btnPreviewStop").onclick=function(){
+  if(previewState==="playing"||previewState==="pending"){
+    previewGate.cancel();stopPreviewStream();
+    previewState="stopped";
+    setPreviewIdle("Aperçu arrêté. Valide pour le plein écran, ou relance l’aperçu.");
+    updatePreviewButtons();
+  }else schedulePreview();
+};
+$("btnHeroPlay").onclick=function(){validateVod(selectedVod);};
+$("btnHeroFav").onclick=function(){if(selectedVod)toggleFav(selectedVod);};
+$("previewVideo").addEventListener("playing",function(){
+  if(!previewItemKey||!selectedLive||previewItemKey!==itemKey(selectedLive))return;
+  previewPlaying=true;previewState="playing";
+  $("previewIdle").style.display="none";
+  $("previewMsg").hidden=true;
+  updatePreviewButtons();
+});
+$("previewVideo").addEventListener("error",function(){
+  var v=$("previewVideo");
+  if(!v.getAttribute("src"))return;
+  if(previewState!=="pending"&&previewState!=="playing")return;
+  previewPlaying=false;previewState="error";
+  setPreviewIdle("Aperçu indisponible (flux bloqué, format ou chaîne morte). Valide pour essayer en plein écran.");
+  updatePreviewButtons();
+});
+document.addEventListener("visibilitychange",function(){
+  if(document.hidden){
+    previewGate.cancel();stopPreviewStream();
+    if(selectedLive){previewState="stopped";setPreviewIdle("Aperçu arrêté.");updatePreviewButtons();}
+  }
+});
+window.addEventListener("pagehide",function(){
+  previewGate.cancel();stopPreviewStream();
+});
+window.addEventListener("resize",syncHeaderH);
 $("btnClosePlayer").onclick=closePlayer;
 $("btnPrev").onclick=function(){zap(-1);};
 $("btnNext").onclick=function(){zap(1);};
