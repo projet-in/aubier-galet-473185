@@ -1,5 +1,5 @@
 /* Donbonbon TV : cache de l'app uniquement, jamais des flux ni des identifiants. */
-const CACHE = "donbonbon-tv-v2";
+const CACHE = "donbonbon-tv-v3";
 const ASSETS = ["./", "index.html", "manifest.webmanifest", "icon.svg", "robots.txt"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
