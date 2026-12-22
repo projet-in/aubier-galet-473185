@@ -56,8 +56,15 @@ li.item .ph{width:52px;height:52px;border-radius:9px;background:#3a2b1e;color:va
 li.item .t{font-weight:600;word-break:break-word}
 li.item .s{color:var(--mut);font-size:12.5px;margin-top:2px;word-break:break-word}
 li.item .grow{flex:1;min-width:0}
-.star{font-size:20px;color:#6b5a48;background:none;padding:6px}
+.star{font-size:22px;color:#6b5a48;background:none;padding:6px;min-width:44px;min-height:44px;flex:0 0 auto}
 .star.on{color:#ffc53d}
+/* 1.6.20 : favori visible (état pressé), reprise films/séries */
+button.favBtn[aria-pressed="true"]{background:#4a3517;color:#ffc53d;border:1px solid #ffc53d}
+.progress{height:5px;background:#3a2e23;border-radius:99px;margin-top:6px;overflow:hidden}
+.progress i{display:block;height:100%;background:var(--acc)}
+.resumeLine{color:var(--acc2);font-size:12.5px;margin-top:3px;font-weight:600}
+#favToast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));z-index:80;background:#2c231c;border:1px solid var(--acc);color:var(--txt);padding:10px 16px;border-radius:999px;font-size:14px;box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:92vw;text-align:center}
+#favToast[hidden]{display:none}
 .card{background:var(--card);border-radius:var(--rad);padding:16px;margin-bottom:12px}
 .card h2{margin:0 0 8px;font-size:17px}
 .card p{color:var(--mut);line-height:1.45;margin:6px 0}
@@ -137,7 +144,7 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
 .cardItem .ph{width:100%;height:168px;border-radius:9px;background:#3a2b1e;color:var(--acc2);display:flex;align-items:center;justify-content:center;font-size:40px}
 .cardItem .t{font-weight:600;font-size:13.5px;line-height:1.25;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;word-break:break-word}
 .cardItem .s{color:var(--mut);font-size:12px;margin-top:2px}
-.cardItem .star{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.55);border-radius:999px;padding:4px 8px}
+.cardItem .star{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.62);border-radius:999px;padding:4px 8px;z-index:2}
 .cardItem.selected{outline:3px solid var(--acc);background:var(--card2)}
 #seriesPoster{width:120px;height:180px;object-fit:cover;border-radius:12px;float:right;margin:0 0 10px 14px;background:#000}
 /* --- Chargement catalogue bloquant (1.6.9) --- */
@@ -328,7 +335,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.19</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.20</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -386,7 +393,7 @@ main{max-width:none;padding:12px 28px 64px}
         <div class="previewSub" id="previewSub"></div>
         <div class="previewActions">
           <button id="btnPreviewFull" class="primary" hidden>▶ Plein écran</button>
-          <button id="btnPreviewFav" hidden>☆ Favori</button>
+          <button id="btnPreviewFav" class="favBtn" aria-pressed="false" hidden>☆ Favori</button>
           <button id="btnPreviewStop" class="ghost" hidden>Arrêter l’aperçu</button>
         </div>
         <div class="previewHint">Aperçu muet après sélection stable (~1 s), une seule connexion à la fois. Validation (OK, touche à nouveau la chaîne ou touche l’aperçu) = plein écran avec le son. Retour = liste.</div>
@@ -402,7 +409,7 @@ main{max-width:none;padding:12px 28px 64px}
           <div class="heroMeta" id="heroMeta"></div>
           <div class="heroActions">
             <button id="btnHeroPlay" class="primary">▶ Lire</button>
-            <button id="btnHeroFav">☆ Favori</button>
+            <button id="btnHeroFav" class="favBtn" aria-pressed="false">☆ Favori</button>
           </div>
           <div class="previewHint">Rangées par catégorie : sélectionne une affiche pour le détail ci-dessus, valide (OK ou touche à nouveau) pour ouvrir.</div>
         </div>
@@ -413,6 +420,7 @@ main{max-width:none;padding:12px 28px 64px}
     <button id="btnMoreIA" class="more primary" hidden>Charger plus Internet Archive</button>
   </section>
 </main>
+<div id="favToast" role="status" aria-live="polite" hidden></div>
 <nav id="bottomNav" aria-label="Navigation">
   <button data-tab="live" class="on"><span class="ic">📺</span>Direct</button>
   <button data-tab="movies"><span class="ic">🎬</span>Films</button>
@@ -485,6 +493,7 @@ main{max-width:none;padding:12px 28px 64px}
   <img id="seriesPoster" alt="" hidden>
   <h2 id="seriesTitle"></h2>
   <div id="seriesMeta" style="color:var(--mut);font-size:13px;margin-bottom:8px"></div>
+  <button id="btnSeriesFav" class="favBtn" aria-pressed="false" style="margin-bottom:10px">☆ Favori</button>
   <div class="seasons" id="seasonChips"></div>
   <div id="seriesStatus" style="color:var(--mut);font-size:13px"></div>
   <ul class="list" id="epList"></ul>
@@ -504,6 +513,8 @@ main{max-width:none;padding:12px 28px 64px}
   <p>Dans <b>Mes sources</b>, le bouton d’import (aussi présent dans les formulaires M3U et Xtream) lit un fichier <b>donbonbon-source.txt</b> ou <b>.json</b> choisi sur l’appareil, ajoute ou met à jour la source, puis lance la connexion vérifiée avant le catalogue. Aucun fichier n’est envoyé à Donbonbon ; un fichier rempli avec identifiants reste privé.</p>
   <h2>Direct et rangées</h2>
   <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
+  <h2>Favoris, récents et reprise</h2>
+  <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer reprend où tu t’étais arrêté (position effacée quand c’est terminé). Tout reste en local sur cet appareil.</p>
   <h2>Reprise rapide</h2>
   <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
   <h2>Limites Safari (iPhone)</h2>
@@ -518,6 +529,7 @@ main{max-width:none;padding:12px 28px 64px}
     <button id="btnPrev" class="small">⏮</button>
     <div class="t" id="playerTitle"></div>
     <button id="btnNext" class="small">⏭</button>
+    <button id="btnPlayerFav" class="small favBtn" aria-pressed="false">☆ Favori</button>
     <button id="btnClosePlayer" class="primary small">Fermer</button>
   </div>
   <div id="playerMsg"></div>
@@ -762,6 +774,9 @@ function filterSort(items,opts){
   });
   var sort=opts.sort||"added";
   out.sort(function(a,b){
+    if(sort==="recent")return (b._recentAt||0)-(a._recentAt||0);
+    if(sort==="fav")return (b._favAt||0)-(a._favAt||0);
+    if(sort==="none")return 0;
     if(sort==="az")return normName(a)<normName(b)?-1:(normName(a)>normName(b)?1:0);
     if(sort==="year")return (b.year||0)-(a.year||0)||normName(a).localeCompare(normName(b));
     if(sort==="rating")return (b.rating||0)-(a.rating||0);
@@ -1280,6 +1295,158 @@ function basicAuthHeader(user,pass){
   return "Basic "+b64;
 }
 function extOf(u){var m=(u||"").split("?")[0].match(/\.([a-z0-9]{2,5})$/i);return m?m[1].toLowerCase():"";}
+
+/* --- Favoris / récents / reprise de position (1.6.20) ---
+   Logique pure : identité par source + type + id (un film, une chaîne
+   et une série du même id numérique ne se confondent plus), migration
+   des anciennes clés « source|id », dédoublonnage, plafond par source,
+   position de reprise films/épisodes (jamais le Direct). */
+function shallowCopy(o){var c={};for(var k in o)if(Object.prototype.hasOwnProperty.call(o,k))c[k]=o[k];return c;}
+function itemTabOf(it){
+  var k=it&&it.kind;
+  return k==="series"||k==="seriesGroup"?"series":(k==="movies"?"movies":"live");
+}
+function itemIdentity(it){
+  if(!it)return "";
+  var raw=(it.id!=null&&it.id!=="")?String(it.id):
+    (it.url||(it.archiveId?"ia:"+it.archiveId:"")||it.name||"");
+  return (it.kind||"")+"|"+raw;
+}
+function favKeyFor(sourceId,it){return String(sourceId||"")+"|"+itemIdentity(it);}
+/* Position reprenable : au moins 10 s regardées, pas dans les
+   30 dernières secondes ni au-delà de 95 % (terminé = reprise effacée). */
+function cleanPosition(pos,dur){
+  pos=+pos;dur=+dur;
+  if(!isFinite(pos)||pos<10)return 0;
+  if(isFinite(dur)&&dur>0&&(pos>=dur-30||pos/dur>=0.95))return 0;
+  return Math.floor(pos);
+}
+function formatClock(sec){
+  sec=Math.max(0,Math.floor(+sec||0));
+  var h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;
+  var mm=(h&&m<10?"0":"")+m,ss=(s<10?"0":"")+s;
+  return h?h+":"+mm+":"+ss:mm+":"+ss;
+}
+function progressPercent(pos,dur){
+  pos=+pos;dur=+dur;
+  if(!isFinite(pos)||pos<=0||!isFinite(dur)||dur<=0)return null;
+  return Math.max(0,Math.min(100,Math.round(pos/dur*100)));
+}
+function capRecentsPerSource(list,cap){
+  var counts={},out=[];
+  (list||[]).forEach(function(r){
+    counts[r.sourceId]=(counts[r.sourceId]||0)+1;
+    if(counts[r.sourceId]<=(cap||60))out.push(r);
+  });
+  return out;
+}
+/* Normalise favoris + récents stockés (anciens formats compris) :
+   re-clés par source+type+id, doublons fusionnés (le plus récent
+   gagne), entrées illisibles écartées, récents triés et plafonnés
+   par source. Ne touche jamais aux autres sources. */
+function normalizeFavRecents(favsIn,recentsIn){
+  var favs={},changed=false;
+  if(favsIn&&typeof favsIn==="object"&&!Array.isArray(favsIn)){
+    Object.keys(favsIn).forEach(function(k){
+      var f=favsIn[k];
+      if(!f||typeof f!=="object"||!f.item||typeof f.item!=="object"){
+        changed=true;return;
+      }
+      var sourceId=f.sourceId||k.split("|")[0]||"";
+      if(!sourceId){changed=true;return;}
+      var item=f.item;
+      if(!item.kind){
+        item=shallowCopy(item);
+        item.kind=f.tab==="series"?"seriesGroup":(f.tab==="movies"?"movies":"live");
+        changed=true;
+      }
+      var key=favKeyFor(sourceId,item);
+      var entry={sourceId:sourceId,tab:itemTabOf(item),item:item,at:+f.at||0};
+      if(key!==k||entry.at!==(+f.at||0)||entry.tab!==f.tab)changed=true;
+      if(!favs[key]||entry.at>=favs[key].at){
+        if(favs[key])changed=true;
+        favs[key]=entry;
+      }else changed=true;
+    });
+  }else if(favsIn!=null)changed=true;
+  var seen={},out=[];
+  var sorted=(Array.isArray(recentsIn)?recentsIn:[]).slice()
+    .sort(function(a,b){return (+(b&&b.at)||0)-(+(a&&a.at)||0);});
+  sorted.forEach(function(r){
+    if(!r||typeof r!=="object"||!r.item||typeof r.item!=="object"||!r.sourceId){
+      changed=true;return;
+    }
+    var item=r.item;
+    if(!item.kind){
+      item=shallowCopy(item);
+      item.kind=r.tab==="series"?"series":(r.tab==="movies"?"movies":"live");
+      changed=true;
+    }
+    var key=favKeyFor(r.sourceId,item);
+    if(seen[key]){changed=true;return;}
+    seen[key]=1;
+    var dur=(isFinite(+r.duration)&&+r.duration>0)?Math.floor(+r.duration):0;
+    var pos=cleanPosition(r.position,dur);
+    if(pos!==(Math.floor(+r.position)||0)||dur!==(Math.floor(+r.duration)||0))
+      changed=true;
+    out.push({sourceId:r.sourceId,tab:itemTabOf(item),item:item,
+      at:+r.at||0,position:pos,duration:dur});
+  });
+  var capped=capRecentsPerSource(out,60);
+  if(capped.length!==out.length)changed=true;
+  if(Array.isArray(recentsIn)&&capped.length!==recentsIn.length)changed=true;
+  return{favs:favs,recents:capped,changed:changed};
+}
+/* Ajoute/remonte un récent sans doublon (même source+type+id).
+   position=null conserve la position déjà connue : relancer un film
+   ne doit pas effacer la reprise avant le seek. */
+function upsertRecent(list,entry){
+  var key=favKeyFor(entry.sourceId,entry.item),old=null,out=[];
+  (list||[]).forEach(function(r){
+    if(r&&r.item&&favKeyFor(r.sourceId,r.item)===key){if(!old)old=r;}
+    else if(r&&r.item)out.push(r);
+  });
+  var dur=(entry.duration>0)?Math.floor(entry.duration):(old?old.duration||0:0);
+  var pos=(entry.position==null)?
+    (old?cleanPosition(old.position,old.duration):0):
+    cleanPosition(entry.position,dur);
+  out.unshift({sourceId:entry.sourceId,tab:itemTabOf(entry.item),
+    item:entry.item,at:entry.at||0,position:pos,duration:dur});
+  return capRecentsPerSource(out,60);
+}
+function favItemsFor(favs,sourceId,tab){
+  return Object.keys(favs||{}).map(function(k){return favs[k];})
+    .filter(function(f){return f&&f.sourceId===sourceId&&f.item&&
+      itemTabOf(f.item)===tab;})
+    .sort(function(a,b){return (+b.at||0)-(+a.at||0);})
+    .map(function(f){var it=shallowCopy(f.item);it._favAt=+f.at||0;return it;});
+}
+function recentItemsFor(recents,sourceId,tab){
+  var seen={},out=[];
+  (recents||[]).slice()
+    .sort(function(a,b){return (+(b&&b.at)||0)-(+(a&&a.at)||0);})
+    .forEach(function(r){
+      if(!r||r.sourceId!==sourceId||!r.item||itemTabOf(r.item)!==tab)return;
+      var key=favKeyFor(r.sourceId,r.item);
+      if(seen[key])return;
+      seen[key]=1;
+      var it=shallowCopy(r.item);
+      it._recentAt=+r.at||0;
+      it._position=cleanPosition(r.position,r.duration);
+      it._duration=(+r.duration>0)?Math.floor(+r.duration):0;
+      out.push(it);
+    });
+  return out;
+}
+function purgeSourceFavRecents(favs,recents,sourceId){
+  var outFavs={};
+  Object.keys(favs||{}).forEach(function(k){
+    if(favs[k]&&favs[k].sourceId!==sourceId)outFavs[k]=favs[k];
+  });
+  return{favs:outFavs,
+    recents:(recents||[]).filter(function(r){return r&&r.sourceId!==sourceId;})};
+}
+
 if(typeof module!=="undefined"&&module.exports){
   module.exports={norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -1299,7 +1466,12 @@ if(typeof module!=="undefined"&&module.exports){
     catalogCacheUsable:catalogCacheUsable,catalogCacheAgeLabel:catalogCacheAgeLabel,
     sourceFingerprint:sourceFingerprint,encodeCatalogCache:encodeCatalogCache,
     decodeCatalogCache:decodeCatalogCache,shouldRetryLoad:shouldRetryLoad,
-    seasonsOf:seasonsOf,normName:normName};
+    seasonsOf:seasonsOf,normName:normName,
+    itemTabOf:itemTabOf,itemIdentity:itemIdentity,favKeyFor:favKeyFor,
+    cleanPosition:cleanPosition,formatClock:formatClock,
+    progressPercent:progressPercent,normalizeFavRecents:normalizeFavRecents,
+    upsertRecent:upsertRecent,favItemsFor:favItemsFor,
+    recentItemsFor:recentItemsFor,purgeSourceFavRecents:purgeSourceFavRecents};
 }
 </script>
 
@@ -1363,6 +1535,13 @@ function storedStr(v){return typeof v==="string"?v:"";}
     if(recents.length!==before)storedStateRecovered=true;
   }
 })();
+/* 1.6.20 : migration favoris/récents (anciennes clés, doublons,
+   positions) dès le démarrage, persistance par source. */
+(function normalizeStoredFavRecents(){
+  var n=normalizeFavRecents(favs,recents);
+  favs=n.favs;recents=n.recents;
+  if(n.changed){LS.set("favs",favs);LS.set("recents",recents);}
+})();
 var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=[];
 var SHOWN_FIRST=180;
 var shown=SHOWN_FIRST, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
@@ -1373,6 +1552,8 @@ var progressiveShown=false, committedKinds={};
 var pendingCatalogRender=false, bgBarTimer=null;
 var IS_TV=false;
 var selectedLive=null, selectedLiveIdx=-1, selectedVod=null;
+var currentPlaying=null, lastPlayPos=0, lastPlayDur=0, lastPosSaveAt=0;
+var resumePendingTarget=0;
 var previewGen=0, previewPlaying=false, previewUrl=null, previewItemKey=null;
 var previewState="idle"; /* idle|pending|playing|stopped|error */
 var previewGate=makeStableGate(PREVIEW_DELAY_MS);
@@ -2749,50 +2930,130 @@ function ensurePreconnect(src){
     });
   }catch(e){}
 }
-function favKey(it){return activeId+"|"+(it.id||it.url);}
-function isFav(it){return !!favs[favKey(it)];}
+function favKey(it){return favKeyFor(activeId,it);}
+function isFav(it){return !!(it&&favs[favKey(it)]);}
+var favToastTimer=null;
+function showFavToast(msg){
+  var t=$("favToast");if(!t)return;
+  t.textContent=msg;t.hidden=false;
+  if(favToastTimer)clearTimeout(favToastTimer);
+  favToastTimer=setTimeout(function(){t.hidden=true;},2400);
+}
+function setFavBtn(b,it){
+  if(!b)return;
+  var on=isFav(it);
+  b.textContent=(on?"★ Favori":"☆ Favori");
+  b.setAttribute("aria-pressed",on?"true":"false");
+  b.title=on?"Retirer des favoris":"Ajouter aux favoris";
+}
+function updateViewChips(){
+  var f=favItemsFor(favs,activeId,tab).length;
+  var r=recentItemsFor(recents,activeId,tab).length;
+  document.querySelectorAll("#viewChips button").forEach(function(b){
+    b.textContent=b.dataset.view==="fav"?"★ Favoris"+(f?" ("+f+")":""):
+      b.dataset.view==="recent"?"Récents"+(r?" ("+r+")":""):"Tout";
+  });
+}
 function updateFavButtons(){
   document.querySelectorAll(".star[data-favkey]").forEach(function(b){
     var on=!!favs[b.getAttribute("data-favkey")];
     b.classList.toggle("on",on);b.textContent=on?"★":"☆";
+    b.setAttribute("aria-pressed",on?"true":"false");
+    b.setAttribute("aria-label",on?"Retirer des favoris":"Ajouter aux favoris");
+    b.title=on?"Retirer des favoris":"Ajouter aux favoris";
   });
-  if(selectedLive)
-    $("btnPreviewFav").textContent=isFav(selectedLive)?"★ Favori":"☆ Favori";
-  if(selectedVod)
-    $("btnHeroFav").textContent=isFav(selectedVod)?"★ Favori":"☆ Favori";
+  if(selectedLive)setFavBtn($("btnPreviewFav"),selectedLive);
+  if(selectedVod)setFavBtn($("btnHeroFav"),selectedVod);
+  if(currentSeries)setFavBtn($("btnSeriesFav"),currentSeries);
+  if(currentPlaying)setFavBtn($("btnPlayerFav"),currentPlaying.item);
+  updateViewChips();
 }
+/* Ajout/retrait favori visible partout (étoile tactile, boutons
+   aperçu/détail/série/lecteur, télécommande via ces boutons) :
+   confirmation immédiate, persistance locale par source. */
 function toggleFav(it){
-  if(loading)return;
-  var k=favKey(it);
-  if(favs[k])delete favs[k];
-  else favs[k]={sourceId:activeId,tab:tab,item:snapshot(it)};
+  if(loading||!it||!activeId)return;
+  var k=favKey(it),added;
+  if(favs[k]){delete favs[k];added=false;}
+  else{
+    favs[k]={sourceId:activeId,tab:itemTabOf(it),item:snapshot(it),at:Date.now()};
+    added=true;
+  }
   LS.set("favs",favs);
-  /* Pas de re-rendu complet (aperçu et sélection conservés), sauf en vue
-     Favoris où l'élément retiré doit disparaître de la liste. */
-  if(view==="fav")render();else updateFavButtons();
+  showFavToast((added?"★ Ajouté aux favoris : ":"☆ Retiré des favoris : ")+(it.name||""));
+  /* Re-rendu seulement en vue Favoris hors fenêtre/lecteur, pour que
+     l'élément retiré disparaisse ; ailleurs aperçu/sélection/focus
+     sont conservés et seuls les boutons changent d'état. */
+  if(view==="fav"&&!document.querySelector(".modal.open")&&
+     !$("player").classList.contains("open"))render();
+  else updateFavButtons();
 }
 function snapshot(it){
-  return{id:it.id,name:it.name,url:it.url,logo:it.logo,group:it.group,kind:it.kind,
-    year:it.year,added:it.added,rating:it.rating,archiveId:it.archiveId,xtreamId:it.xtreamId,
-    episodes:it.episodes||null,key:it.key||null};
+  var eps=null;
+  /* Série Xtream : épisodes rechargés à l'ouverture (les URL d'épisodes
+     contiennent les identifiants, inutile de les stocker en favori).
+     Série M3U/gratuite : épisodes conservés, sinon favori inutilisable. */
+  if(it.kind==="seriesGroup"&&it.episodes&&!it.xtreamId){
+    eps=it.episodes.map(function(e){
+      return{item:snapshot(e.item),season:e.season,episode:e.episode,
+        epTitle:e.epTitle||""};
+    });
+  }
+  return{id:it.id,name:it.name,url:it.url||null,logo:it.logo||"",
+    group:it.group||"",kind:it.kind,year:it.year||null,years:it.years||null,
+    added:it.added||0,rating:it.rating||null,archiveId:it.archiveId||null,
+    xtreamId:it.xtreamId!=null?it.xtreamId:null,episodes:eps,
+    key:it.key||null,seasonCount:it.seasonCount||null};
 }
 function pushRecent(it){
-  recents=recents.filter(function(r){return !(r&&r.item&&r.sourceId===activeId&&r.item.id===it.id);});
-  recents.unshift({sourceId:activeId,tab:tab,item:snapshot(it),at:Date.now()});
-  recents=recents.slice(0,60);LS.set("recents",recents);
+  if(!it||!activeId)return;
+  recents=upsertRecent(recents,{sourceId:activeId,item:snapshot(it),
+    at:Date.now(),position:null});
+  LS.set("recents",recents);
+  updateViewChips();
+}
+function recentEntryFor(it){
+  if(!it)return null;
+  var k=favKey(it);
+  for(var i=0;i<recents.length;i++)
+    if(recents[i]&&recents[i].item&&
+       favKeyFor(recents[i].sourceId,recents[i].item)===k)return recents[i];
+  return null;
+}
+function resumePositionFor(it){
+  if(!it||(it.kind!=="movies"&&it.kind!=="series"))return 0;
+  var r=recentEntryFor(it);
+  return r?cleanPosition(r.position,r.duration):0;
+}
+/* Sauvegarde de position (films/épisodes uniquement) : périodique
+   pendant la lecture, à la pause, à la fermeture, au zapping, quand
+   l'app passe en arrière-plan. finished=true efface la reprise. */
+function savePlaybackPosition(finished){
+  if(!currentPlaying)return;
+  var it=currentPlaying.item;
+  if(it.kind!=="movies"&&it.kind!=="series")return;
+  var v=$("video"),pos=lastPlayPos,dur=lastPlayDur;
+  try{
+    if(v&&v.getAttribute("src")&&isFinite(v.currentTime)&&v.currentTime>0)
+      pos=v.currentTime;
+    if(v&&isFinite(v.duration)&&v.duration>0)dur=v.duration;
+  }catch(e){}
+  if(!finished&&resumePendingTarget&&pos<resumePendingTarget-5)return;
+  recents=upsertRecent(recents,{sourceId:currentPlaying.sourceId,
+    item:snapshot(it),at:Date.now(),
+    position:finished?0:pos,duration:dur});
+  LS.set("recents",recents);
 }
 function tabItems(){
-  if(view==="fav")return Object.keys(favs).filter(function(k){return favs[k]&&favs[k].sourceId===activeId&&favs[k].item;})
-    .map(function(k){return favs[k].item;})
-    .filter(function(it){return tab==="series"?it.kind==="seriesGroup":it.kind===tab;});
-  if(view==="recent")return recents.filter(function(r){return r&&r.sourceId===activeId&&r.item;})
-    .map(function(r){return r.item;})
-    .filter(function(it){return tab==="series"?it.kind==="seriesGroup":it.kind===tab;});
+  if(view==="fav")return favItemsFor(favs,activeId,tab);
+  if(view==="recent")return recentItemsFor(recents,activeId,tab);
   return tab==="series"?seriesGroups:catalog[tab];
 }
 function buildCats(){
   var sel=$("cat"),cur=sel.value,groups={};
-  (tab==="series"?seriesGroups:catalog[tab]).forEach(function(it){groups[it.group]=1;});
+  (tab==="series"?seriesGroups:catalog[tab])
+    .concat(favItemsFor(favs,activeId,tab),recentItemsFor(recents,activeId,tab))
+    .forEach(function(it){if(it.group)groups[it.group]=1;});
   sel.innerHTML='<option value="">Toutes catégories</option>'+
     Object.keys(groups).sort().map(function(g){
       return '<option value="'+esc(g)+'">'+esc(g)+"</option>";}).join("");
@@ -2825,8 +3086,18 @@ function wireImgFallback(el,fallbackClass){
   };
 }
 function starBtn(it){
-  return '<button class="star'+(isFav(it)?" on":"")+'" data-favkey="'+esc(itemKey(it))+
-    '" aria-label="Favori">'+(isFav(it)?"★":"☆")+"</button>";
+  var on=isFav(it);
+  return '<button class="star'+(on?" on":"")+'" data-favkey="'+esc(itemKey(it))+
+    '" aria-pressed="'+(on?"true":"false")+'" aria-label="'+
+    (on?"Retirer des favoris":"Ajouter aux favoris")+'" title="'+
+    (on?"Retirer des favoris":"Ajouter aux favoris")+'">'+(on?"★":"☆")+"</button>";
+}
+function progressHtml(it){
+  var p=progressPercent(it&&it._position,it&&it._duration);
+  if(!it||!it._position)return "";
+  return (p==null?"":'<div class="progress" aria-hidden="true"><i style="width:'+p+'%"></i></div>')+
+    '<div class="resumeLine">▶ Reprendre à '+formatClock(it._position)+
+    (it._duration?" / "+formatClock(it._duration):"")+"</div>";
 }
 function wireStar(li,it){
   var b=li.querySelector(".star");
@@ -2839,7 +3110,7 @@ function chanLi(it,idx){
   li.innerHTML=(it.logo?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+esc(it.logo)+'">'
                          :'<div class="ph">📺</div>')+
     '<div class="grow"><div class="t">'+esc(it.name)+'</div><div class="s">'+
-    esc(subLine(it))+"</div></div>"+starBtn(it);
+    esc(subLine(it))+"</div>"+progressHtml(it)+"</div>"+starBtn(it);
   wireImgFallback(li,"ph");wireStar(li,it);
   li.addEventListener("focus",function(){selectLive(it,idx);});
   li.addEventListener("mouseenter",function(){selectLive(it,idx);});
@@ -2864,7 +3135,8 @@ function cardLi(it,idx){
   li.innerHTML=(it.logo?'<img class="poster" loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+esc(it.logo)+'">'
                          :'<div class="ph">'+(tab==="movies"?"🎬":"📚")+"</div>")+
     starBtn(it)+
-    '<div class="t">'+esc(it.name)+'</div><div class="s">'+esc(cardSub(it))+"</div>";
+    '<div class="t">'+esc(it.name)+'</div><div class="s">'+esc(cardSub(it))+"</div>"+
+    progressHtml(it);
   wireImgFallback(li,"ph");wireStar(li,it);
   li.addEventListener("focus",function(){selectVod(it);});
   li.addEventListener("mouseenter",function(){selectVod(it);});
@@ -3014,10 +3286,14 @@ function fillHero(it){
   wireImgFallback(wrap,"heroPh");
   $("heroTitle").textContent=it.name;
   $("heroSub").textContent=subLine(it);
+  var resume=resumePositionFor(it);
   $("heroMeta").textContent=it.kind==="seriesGroup"?
-    "Série — valide pour choisir la saison et l’épisode.":"Film — valide pour lancer la lecture.";
+    "Série — valide pour choisir la saison et l’épisode.":
+    (resume?"▶ Reprise à "+formatClock(resume)+" — valide pour continuer.":
+     "Film — valide pour lancer la lecture.");
   $("btnHeroPlay").hidden=false;$("btnHeroFav").hidden=false;
-  $("btnHeroPlay").textContent=it.kind==="seriesGroup"?"▶ Ouvrir la série":"▶ Lire";
+  $("btnHeroPlay").textContent=it.kind==="seriesGroup"?"▶ Ouvrir la série":
+    (resume?"▶ Reprendre":"▶ Lire");
   updateFavButtons();
 }
 function selectVod(it){
@@ -3043,8 +3319,12 @@ function render(){
      ae.classList.contains("chan")?"chan":null):null;
   stopPreview(true);
   if(!src)return;
+  updateViewChips();
+  var sortSel=$("sort").value;
+  var sortMode=(view==="recent"&&sortSel==="added")?"recent":
+    (view==="fav"&&sortSel==="added")?"fav":sortSel;
   var items=filterSort(tabItems(),{q:$("q").value,cat:$("cat").value,
-    sort:$("sort").value,year:$("year").value.trim()});
+    sort:sortMode,year:$("year").value.trim()});
   currentList=items;
   var live=tab==="live";
   $("liveLayout").hidden=!live;
@@ -3080,8 +3360,14 @@ function render(){
   var extra="";
   if(src.type==="free"&&(tab==="movies"||tab==="series")&&ia[tab].total)
     extra=" • Internet Archive : "+ia[tab].items.length+" / "+ia[tab].total+" chargé(s)";
-  if(!$("status").classList.contains("err"))
-    setStatus(items.length+" "+label+(items.length>shown?" (affichés : "+shown+")":"")+extra);
+  if(!$("status").classList.contains("err")){
+    if(!items.length&&view==="fav")
+      setStatus("Aucun favori dans cet onglet pour cette source. Touche ☆ sur une chaîne, un film ou une série pour l’ajouter.");
+    else if(!items.length&&view==="recent")
+      setStatus("Aucun récent dans cet onglet pour cette source. Les films et épisodes regardés apparaîtront ici, avec leur position de reprise.");
+    else
+      setStatus(items.length+" "+label+(items.length>shown?" (affichés : "+shown+")":"")+extra);
+  }
   $("btnMoreLocal").hidden=items.length<=shown;
   $("btnMoreIA").hidden=!(src.type==="free"&&view==="all"&&(tab==="movies"||tab==="series")&&
     ia[tab].items.length<ia[tab].total);
@@ -3093,6 +3379,13 @@ function render(){
       (focusCls==="cardItem"?"#rows .cardItem":"#chanList .chan")+
       '[data-key="'+focusKey.replace(/"/g,"")+'"]');
     if(target)try{target.focus();}catch(e){}
+    else{
+      /* Élément focalisé retiré (favori enlevé en vue Favoris) :
+         focus sur le premier élément restant, sinon le filtre Favoris. */
+      var first=document.querySelector("#rows .cardItem,#chanList .chan")||
+        document.querySelector('#viewChips button[data-view="fav"]');
+      if(first)try{first.focus();}catch(e){}
+    }
   }
 }
 function renderWelcome(){
@@ -3137,10 +3430,51 @@ function startPlayerUrl(it,url,presetTime){
   v.muted=false;
   v.src=url;
   if(presetTime&&presetTime>1){
-    var seek=function(){
-      try{if(isFinite(v.duration)&&presetTime<v.duration-2)v.currentTime=presetTime;}catch(e){}
+    var seekStart=Date.now(),seekTimer=null;
+    var cleanupSeek=function(){
+      resumePendingTarget=0;
       v.removeEventListener("loadedmetadata",seek);
+      v.removeEventListener("durationchange",seek);
+      v.removeEventListener("canplay",seek);
+      if(seekTimer)clearInterval(seekTimer);
     };
+    var seek=function(){
+      try{
+        if(it.kind==="live"){
+          if(isFinite(v.duration)&&presetTime<v.duration-2)v.currentTime=presetTime;
+          cleanupSeek();return;
+        }
+        var dur=(isFinite(v.duration)&&v.duration>0)?v.duration:0;
+        var target=cleanPosition(presetTime,dur);
+        if(!target){cleanupSeek();return;}
+        var seekEnd=0;
+        try{if(v.seekable&&v.seekable.length)
+          seekEnd=v.seekable.end(v.seekable.length-1);}catch(e2){}
+        if((dur&&target<dur-2)||seekEnd>=target-2){
+          v.currentTime=target;lastPlayPos=target;cleanupSeek();
+          if(!msg.textContent){
+            msg.style.display="block";
+            msg.textContent="▶ Reprise à "+formatClock(target)+".";
+          }
+          var p2=v.play();if(p2&&p2.catch)p2.catch(function(){});
+          return;
+        }
+        /* Flux converti à la volée (relais) pas encore arrivé à la
+           position : pause et attente bornée plutôt que repartir
+           du début puis sauter. */
+        if(Date.now()-seekStart<90000){
+          try{v.pause();}catch(e3){}
+          msg.style.display="block";
+          msg.textContent="Reprise à "+formatClock(target)+
+            " : attente que le flux atteigne cette position…";
+          return;
+        }
+        cleanupSeek();
+      }catch(e){cleanupSeek();}
+    };
+    seekTimer=setInterval(seek,2000);
+    v.addEventListener("durationchange",seek);
+    v.addEventListener("canplay",seek);
     v.addEventListener("loadedmetadata",seek);
   }
   var p=v.play();if(p&&p.catch)p.catch(function(){});
@@ -3148,6 +3482,13 @@ function startPlayerUrl(it,url,presetTime){
 }
 function playItem(it,list,idx,presetUrl,presetTime){
   if(loading)return;
+  savePlaybackPosition();
+  currentPlaying={item:it,sourceId:activeId};
+  lastPlayPos=0;lastPlayDur=0;lastPosSaveAt=Date.now();
+  if(!(presetTime>1))presetTime=resumePositionFor(it);
+  resumePendingTarget=(presetTime>1&&(it.kind==="movies"||it.kind==="series"))?
+    presetTime:0;
+  setFavBtn($("btnPlayerFav"),it);
   currentList=list||currentList;playerIdx=(idx==null?-1:idx);
   previewGate.cancel();
   stopPreviewStream();
@@ -3160,7 +3501,7 @@ function playItem(it,list,idx,presetUrl,presetTime){
   var v=$("video");v.removeAttribute("src");v.load();
   if(presetUrl){startPlayerUrl(it,presetUrl,presetTime);return;}
   resolveUrl(it).then(function(url){
-    startPlayerUrl(it,url,0);
+    startPlayerUrl(it,url,presetTime||0);
   }).catch(function(e){
     msg.style.display="block";
     msg.textContent=(e&&e.message?e.message:"Lecture impossible.")+"\nSi le flux marche sur Android, Safari bloque peut-être http/CORS ou le format.";
@@ -3187,6 +3528,8 @@ function zap(dir){
    aperçu relancé après le même délai de stabilité. */
 function closePlayer(){
   var v=$("video");v.pause();v.removeAttribute("src");v.load();
+  savePlaybackPosition();
+  currentPlaying=null;resumePendingTarget=0;
   $("player").classList.remove("open");
   if(playerReturnFocus&&document.contains(playerReturnFocus)){
     try{playerReturnFocus.focus();}catch(e){}
@@ -3204,6 +3547,7 @@ function closePlayer(){
 function openSeries(group){
   if(loading)return;
   currentSeries=group;
+  setFavBtn($("btnSeriesFav"),group);
   $("seriesTitle").textContent=group.name;
   $("seriesMeta").textContent=subLine(group);
   var sp=$("seriesPoster");
@@ -3308,12 +3652,22 @@ function renderEpisodes(group){
     var li=document.createElement("li");li.className="item epItem";
     var label=e.episode!=null?("E"+(e.episode<10?"0":"")+e.episode):"Épisode";
     var title=e.epTitle||cleanTitle(e.item.name.replace(group.name,""))||e.item.name;
+    var epRecent=recentEntryFor(e.item);
+    var epPos=epRecent?cleanPosition(epRecent.position,epRecent.duration):0;
     li.innerHTML='<div class="ph">▶</div><div class="grow"><div class="t">'+
-      esc(label+" — "+title)+'</div><div class="s">'+esc(seasonLabel(e.season))+"</div></div>";
+      esc(label+" — "+title)+'</div><div class="s">'+esc(seasonLabel(e.season))+
+      (epPos?" • ▶ Reprendre à "+formatClock(epPos):"")+"</div>"+
+      progressHtml({_position:epPos,_duration:epRecent?epRecent.duration:0})+
+      "</div>"+starBtn(e.item);
+    wireStar(li,e.item);
     li.addEventListener("click",function(){playItem(e.item,playables,i);});
     ul.appendChild(li);
   });
   if(!eps.length)$("seriesStatus").textContent="Aucun épisode dans cette saison.";
+  if(IS_TV&&document.activeElement===$("btnSeriesFav")){
+    var firstEp=ul.querySelector(".epItem");
+    if(firstEp)try{firstEp.focus();}catch(e){}
+  }
 }
 
 /* ---------- Sources ---------- */
@@ -3360,6 +3714,9 @@ function renderSources(){
     bDel.onclick=function(){
       if(editingId===s.id)cancelEdit();
       sources=sources.filter(function(x){return x.id!==s.id;});
+      var purged=purgeSourceFavRecents(favs,recents,s.id);
+      favs=purged.favs;recents=purged.recents;
+      LS.set("favs",favs);LS.set("recents",recents);
       deleteCatalogCache(s.id);
       if(activeId===s.id)activeId=sources.length?sources[0].id:null;
       saveSources();renderSources();loadActive();
@@ -3690,6 +4047,8 @@ $("btnPreviewStop").onclick=function(){
 };
 $("btnHeroPlay").onclick=function(){validateVod(selectedVod);};
 $("btnHeroFav").onclick=function(){if(selectedVod)toggleFav(selectedVod);};
+$("btnSeriesFav").onclick=function(){if(currentSeries)toggleFav(currentSeries);};
+$("btnPlayerFav").onclick=function(){if(currentPlaying)toggleFav(currentPlaying.item);};
 $("previewVideo").addEventListener("playing",function(){
   if(!previewItemKey||!selectedLive||previewItemKey!==itemKey(selectedLive))return;
   previewPlaying=true;previewState="playing";
@@ -3707,12 +4066,35 @@ $("previewVideo").addEventListener("error",function(){
 });
 document.addEventListener("visibilitychange",function(){
   if(document.hidden){
+    savePlaybackPosition();
     previewGate.cancel();stopPreviewStream();
     if(selectedLive){previewState="stopped";setPreviewIdle("Aperçu arrêté.");updatePreviewButtons();}
   }
 });
 window.addEventListener("pagehide",function(){
+  savePlaybackPosition();
   previewGate.cancel();stopPreviewStream();
+});
+/* Position films/épisodes : suivi continu, sauvegarde toutes les 5 s
+   et aux moments clés (pause, seek, fin = reprise effacée). */
+$("video").addEventListener("timeupdate",function(){
+  var v=$("video");
+  try{
+    if(isFinite(v.currentTime))lastPlayPos=v.currentTime;
+    if(isFinite(v.duration)&&v.duration>0)lastPlayDur=v.duration;
+  }catch(e){}
+  var now=Date.now();
+  if(now-lastPosSaveAt>=5000){lastPosSaveAt=now;savePlaybackPosition();}
+});
+$("video").addEventListener("pause",function(){savePlaybackPosition();});
+$("video").addEventListener("seeked",function(){
+  var v=$("video");
+  try{if(isFinite(v.currentTime))lastPlayPos=v.currentTime;}catch(e){}
+  savePlaybackPosition();
+});
+$("video").addEventListener("ended",function(){
+  lastPlayPos=0;savePlaybackPosition(true);
+  showFavToast("Terminé — reprise effacée.");
 });
 window.addEventListener("resize",syncHeaderH);
 $("btnClosePlayer").onclick=closePlayer;
@@ -3726,7 +4108,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=19",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=20",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
