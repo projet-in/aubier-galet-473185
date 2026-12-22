@@ -1,8 +1,8 @@
-/* Donbonbon TV v1.6.29 : cache de l'app uniquement, jamais des flux ni des identifiants.
+/* Donbonbon TV v1.6.30 : cache de l'app uniquement, jamais des flux ni des identifiants.
    Démarrage rapide : la page en cache s'affiche si le réseau met plus
    de 800 ms à répondre (mise à jour du cache en arrière-plan) ; si le
    réseau répond vite, la version fraîche est servie directement. */
-const CACHE = "donbonbon-tv-v29";
+const CACHE = "donbonbon-tv-v30";
 const ASSETS = ["./", "index.html", "manifest.webmanifest", "icon.svg", "robots.txt"];
 /* Cache absent/corrompu ou stockage refusé (1.6.13) : le service
    worker ne doit jamais empêcher la page de charger depuis le réseau. */
@@ -30,10 +30,8 @@ self.addEventListener("activate", e => {
         .map(k => caches.delete(k).catch(() => {})));
     } catch (err) {}
     await self.clients.claim().catch(() => {});
-    if (hadOld) {
-      const clients = await self.clients.matchAll({type: "window"});
-      await Promise.all(clients.map(c => c.navigate(c.url).catch(() => {})));
-    }
+    /* 1.6.30 anti-boucle : pas de navigate() ici ; la page recharge
+       une seule fois sur controllerchange (garde 60 s côté page). */
   })());
 });
 self.addEventListener("fetch", e => {
