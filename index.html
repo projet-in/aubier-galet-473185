@@ -552,7 +552,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.33</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.34</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -822,7 +822,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <h2>Dépannage connexion</h2>
   <p>Si la connexion semble boucler, <b>⚡ Connexion directe (secours)</b> (en-tête, menu, Mes sources ou écran de chargement) repart en direct : cache catalogue ignoré et effacé au départ pour cette source, aucune actualisation automatique, aucun réessai automatique ; en cas de succès, le catalogue frais remplace le cache local. Le <b>Journal</b> montre les étapes sans identifiants et peut être copié ou exporté en .txt pour le dépannage. Le compte à rebours de connexion est conservé : à zéro, la connexion s’arrête et ne recommence jamais toute seule — tu choisis cache, secours, sources ou journal. Après un chargement interrompu, rien ne repart tout seul à la réouverture (anti-boucle) : même choix manuel.</p>
   <h2>Reprise rapide</h2>
-  <p>Après un chargement, le catalogue et la session (sections chargées, dernière connexion vérifiée, jeton Stalker le cas échéant) sont gardés en <b>local sur cet appareil</b> : à la réouverture, le cache s’affiche tout de suite <b>sans aucune reconnexion automatique</b> et sans recharger les sections déjà chargées. Seul le bouton <b>Actualiser</b> (ou la connexion directe de secours, ou l’enregistrement d’une source) relance une connexion, une seule requête à la fois. Après un échec, un refus 401/403 ou un 429, une pause de protection (cooldown) bloque toute nouvelle tentative pendant un délai affiché, pour ne pas dégrader la connexion du fournisseur. Le mot de passe n’est pas mis dans le cache catalogue.</p>
+  <p>Après un chargement, le catalogue et la session (sections chargées, dernière connexion vérifiée, jeton Stalker le cas échéant) sont gardés en <b>local sur cet appareil</b> : à la réouverture, le cache s’affiche tout de suite <b>sans aucune reconnexion automatique</b> et sans recharger les sections déjà chargées. Seul le bouton <b>Actualiser</b> (ou la connexion directe de secours, ou l’enregistrement d’une source) relance une connexion, une seule requête à la fois. Après un échec, un refus 401/403 ou un 429, une pause de protection (cooldown) bloque toute nouvelle tentative pendant un délai affiché, pour ne pas dégrader la connexion du fournisseur. Le mot de passe n’est pas mis dans le cache catalogue. Le cache est enregistré par section (Direct/Films/Séries) en morceaux bornés : si le stockage est plein pour une section, le journal l’indique (code cache-quota, sans identifiants) et les autres sections restent relisibles à la réouverture. Cache absent : sortie immédiate, Actualiser à la main.</p>
   <h2>Limites Safari (iPhone)</h2>
   <p>• Les sources en <b>http non chiffré</b> et les serveurs qui n’autorisent pas les requêtes web (<b>CORS</b>) peuvent être <b>bloqués par Safari</b>, alors qu’ils marchent dans l’app Android. Ce n’est pas un bug de ta source : c’est une règle de sécurité du navigateur. Aucun proxy n’est utilisé, pour que tes identifiants ne passent jamais par un tiers.</p>
   <p>• Safari lit le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi</b> ne sont pas lus par Safari.</p>
@@ -1182,7 +1182,7 @@ function connectErrorKind(e,url,pageProtocol){
   if(e&&e.code==="cancelled")return "cancelled";
   if(e&&/^auth-/.test(e.code||""))return e.code;
   if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||
-         e.code==="timeout-total"||e.code==="timeout-global"))return "timeout";
+         e.code==="timeout-total"||e.code==="timeout-inactivity"))return "timeout";
   if(e&&e.code==="http"&&(e.status===401||e.status===403))
     return "refused-http";
   if(e&&e.code==="http")return "http";
@@ -2689,6 +2689,84 @@ function decodeCatalogCache(entry,src,buildUrl){
             entry.session:null};
 }
 
+/* --- Cache catalogue chunké par section (1.6.34) ---
+   Avant : UN seul enregistrement IndexedDB/localStorage pour tout
+   le catalogue — sur gros catalogue l'écriture complète pouvait
+   échouer (quota) en silence et la réouverture ne relisait rien.
+   Maintenant : méta + chunks bornés par section (Direct/Films/
+   Séries), méta écrite EN DERNIER (point de validation : un crash
+   ou un quota en cours d'écriture laisse l'ancien cache intact),
+   section en échec quota journalisée et abandonnée seule, les
+   autres sections restent relisibles. Fonctions pures. */
+var CATALOG_CACHE_CHUNK_ITEMS=500;
+var CATALOG_CACHE_CHUNK_CHARS=262144;
+function catalogCacheChunks(entry){
+  if(!entry||typeof entry!=="object"||entry.v!==1||!entry.catalog)
+    return null;
+  var meta={v:2,gen:String(entry.savedAt||0),sourceId:entry.sourceId,
+    fp:entry.fp,savedAt:entry.savedAt,complete:!!entry.complete,
+    sections:{live:0,movies:0,series:0},session:entry.session||null,
+    groups:entry.groups||[],ia:entry.ia||null,
+    chunkCounts:{live:0,movies:0,series:0}};
+  var chunks=[];
+  ["live","movies","series"].forEach(function(k){
+    var items=Array.isArray(entry.catalog[k])?entry.catalog[k]:[];
+    meta.sections[k]=items.length;
+    var cur=[],chars=0;
+    function flush(){
+      if(!cur.length)return;
+      chunks.push({section:k,index:meta.chunkCounts[k],items:cur,
+        chars:chars});
+      meta.chunkCounts[k]++;cur=[];chars=0;
+    }
+    items.forEach(function(it){
+      var n=0;
+      try{n=JSON.stringify(it).length;}catch(e){n=1024;}
+      if(cur.length&&(cur.length>=CATALOG_CACHE_CHUNK_ITEMS||
+         chars+n>CATALOG_CACHE_CHUNK_CHARS))flush();
+      cur.push(it);chars+=n;
+    });
+    flush();
+  });
+  return {meta:meta,chunks:chunks};
+}
+function joinCatalogCache(meta,chunks){
+  if(!meta||typeof meta!=="object"||meta.v!==2||
+     !meta.chunkCounts||typeof meta.chunkCounts!=="object")return null;
+  var byKey={};
+  (chunks||[]).forEach(function(c){
+    if(c&&typeof c==="object"&&Array.isArray(c.items))
+      byKey[c.section+"#"+c.index]=c.items;
+  });
+  var catalog={live:[],movies:[],series:[]},missing=false,any=false;
+  ["live","movies","series"].forEach(function(k){
+    var n=meta.chunkCounts[k];
+    if(typeof n!=="number"||n<0||n>100000){missing=true;return;}
+    var parts=[];
+    for(var i=0;i<n;i++){
+      var items=byKey[k+"#"+i];
+      if(!items){parts=null;break;}
+      parts.push(items);
+    }
+    if(!parts){missing=true;return;} /* section incomplète abandonnée seule */
+    parts.forEach(function(p){catalog[k]=catalog[k].concat(p);});
+    if(catalog[k].length)any=true;
+  });
+  if(!any)return null;
+  return {v:1,sourceId:meta.sourceId,fp:meta.fp,savedAt:meta.savedAt,
+    complete:!!meta.complete&&!missing,
+    sections:{live:catalog.live.length,movies:catalog.movies.length,
+      series:catalog.series.length},
+    session:meta.session||null,groups:meta.groups||[],
+    ia:meta.ia||null,catalog:catalog};
+}
+function cacheStorageErrorCode(e){
+  var name=(e&&e.name)||"",code=e&&e.code,msg=(e&&e.message)||"";
+  if(/quota/i.test(name)||code===22||code===1014||/quota/i.test(msg))
+    return "cache-quota";
+  return "cache-save-failed";
+}
+
 /* Réessai intelligent (1.6.12) : on ne réessaie que ce qui a une
    chance de réussir vite. Plafond total atteint = jamais (repartir
    de zéro sur un gros catalogue coûterait plus que ça ne rapporte) ;
@@ -3177,6 +3255,10 @@ if(typeof module!=="undefined"&&module.exports){
     mergeRefreshCatalog:mergeRefreshCatalog,
     sourceFingerprint:sourceFingerprint,encodeCatalogCache:encodeCatalogCache,
     decodeCatalogCache:decodeCatalogCache,shouldRetryLoad:shouldRetryLoad,
+    catalogCacheChunks:catalogCacheChunks,joinCatalogCache:joinCatalogCache,
+    cacheStorageErrorCode:cacheStorageErrorCode,
+    CATALOG_CACHE_CHUNK_ITEMS:CATALOG_CACHE_CHUNK_ITEMS,
+    CATALOG_CACHE_CHUNK_CHARS:CATALOG_CACHE_CHUNK_CHARS,
     seasonsOf:seasonsOf,normName:normName,indexItem:indexItem,
     buildSearchIndex:buildSearchIndex,filterSortAsync:filterSortAsync,
     makeDebouncer:makeDebouncer,SEARCH_DEBOUNCE_MS:SEARCH_DEBOUNCE_MS,
@@ -3315,8 +3397,8 @@ var renderGen=0,indexGen=0,catsCache={};
 var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
-var loadGen=-1, loadSourceId=null, loadDeadlineAt=0, loadDeadlineTimer=null;
-var APP_VERSION="1.6.33";
+var loadGen=-1, loadSourceId=null;
+var APP_VERSION="1.6.34";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -3331,18 +3413,16 @@ var connectInfo=null;
    plafond par tentative (75 s, jamais réessayé). Connexion : profil
    plafonné plus court, sans réessai si le serveur reste muet.
    retries = tentatives supplémentaires (donc 2 essais au total). */
-/* 1.6.30 : délai GLOBAL connexion+catalogue (90 s) en plus des
-   délais par requête. Sans lui, phases séquentielles (candidates
-   Stalker, pages, réessais, attente de file) pouvaient enchaîner
-   bien au-delà et donner l'impression d'une boucle de connexion.
-   À l'échéance : arrêt net, aucun réessai automatique, catalogue
-   en cache/affiché conservé et utilisable, erreur claire. */
-/* 1.6.32 : compte à rebours connexion 15 s d'inactivité (aucun
-   octet/en-tête) conservé et affiché ; à zéro arrêt net, choix
-   cache/secours/sources/journal, aucun redémarrage automatique.
-   Catalogue : premier octet 30 s, silence 20 s, total adapté à la
-   taille annoncée, global 180 s avec compte à rebours affiché. */
-var LOAD_CFG={firstByteMs:20000,stallMs:12000,totalMs:90000,retries:0,retryDelayMs:0,globalMs:120000,connectMs:15000};
+/* 1.6.34 : plus de watchdog long (ni global 120 s, ni total
+   catalogue 90 s) qui tuait/attendait un chargement en cours.
+   Seuls les comptes à rebours d'inactivité gardés arrêtent :
+   connexion 15 s sans octet (affiché, choix cache/secours/
+   sources/journal à zéro, aucun redémarrage automatique),
+   catalogue premier octet 20 s / silence 12 s. Un catalogue qui
+   coule n'est jamais coupé par une échéance absolue ; les petites
+   requêtes (auth, catégories, détails) gardent leur plafond
+   explicite court via totalCapMs. */
+var LOAD_CFG={firstByteMs:20000,stallMs:12000,retries:0,retryDelayMs:0,connectMs:15000};
 /* 1.6.33 single-flight global : UNE seule requête fournisseur à la
    fois (connexion, catégories, sections, détails), priorités
    connexion/Direct d'abord. Avant : 5 en parallèle + auth hors
@@ -3460,7 +3540,7 @@ function shortLoadError(e){
   if(e.code==="timeout-first")return "aucune réponse du serveur"+att;
   if(e.code==="timeout-stall")return "réponse interrompue, plus aucun octet reçu"+att;
   if(e.code==="timeout-total")return "téléchargement trop long"+att;
-  if(e.code==="timeout-global")return "délai global de connexion/catalogue dépassé"+att;
+  if(e.code==="timeout-inactivity")return "compte à rebours d'inactivité à zéro"+att;
   if(e.code==="http")return "le serveur répond HTTP "+e.status+att;
   if(e.code==="cancelled")return "annulé";
   return "connexion impossible"+att;
@@ -3554,7 +3634,7 @@ function fetchBlockedCode(opts){
   return null;
 }
 function loadErrorMsg(e,url,what){
-  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||e.code==="timeout-global"))
+  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||e.code==="timeout-inactivity"))
     return "Délai dépassé pour "+what+" : "+shortLoadError(e)+".\n"+
       "Le serveur est peut-être surchargé, éteint, ou ta connexion déjà utilisée par un autre appareil. Réessaie avec Actualiser.";
   if(e&&e.code==="http"&&(e.status===401||e.status===403))
@@ -3572,10 +3652,6 @@ function loadErrorMsg(e,url,what){
    - 1 réessai automatique (délai réseau, coupure, HTTP 408/429/5xx),
      jamais après annulation ni sur refus 4xx (identifiants…) ;
    - journal sanitisé à chaque étape. */
-function loadRemainingMs(){
-  if(!loadDeadlineAt||(!loading&&!bgLoading))return null;
-  return loadDeadlineAt-Date.now();
-}
 function fetchText(url,headers,onProgress,opts){
   opts=opts||{};
   var section=opts.section||"Catalogue";
@@ -3586,26 +3662,13 @@ function fetchText(url,headers,onProgress,opts){
     /* 1.6.33 : toute requête fournisseur passe par la porte unique,
        auth comprise (priorité 2 par défaut, 0 = connexion). */
     if(opts.gatePriority==null)opts.gatePriority=2;
-    /* 1.6.30 : l'attente en file compte dans le délai global ; une
-       place obtenue après l'échéance est rendue aussitôt, la requête
-       ne part jamais en retard (pas de boucle différée). */
-    var abandoned=false;
-    var acquired=catalogGate.acquire(opts.gatePriority).then(function(release){
-      if(abandoned){release();return null;}
-      return release;
-    });
-    var remain=loadRemainingMs();
-    var gateWait=remain==null?acquired:Promise.race([acquired,
-      new Promise(function(_,rej){
-        setTimeout(function(){
-          abandoned=true;
-          var ge=new Error("timeout-global");ge.code="timeout-global";
-          rej(ge);
-        },Math.max(0,remain));
-      })]);
+    /* 1.6.34 : attente en file sans watchdog long — la requête
+       en cours est bornée par ses comptes à rebours d'inactivité
+       (premier octet/silence), la file se libère donc toujours. */
+    var gateWait=catalogGate.acquire(opts.gatePriority);
     return gateWait.then(function(release){
       if(!release){
-        var ge2=new Error("timeout-global");ge2.code="timeout-global";
+        var ge2=new Error("cancelled");ge2.code="cancelled";
         throw ge2;
       }
       if(opts.cancelled&&opts.cancelled()){
@@ -3641,14 +3704,14 @@ function fetchText(url,headers,onProgress,opts){
     var rejectTimeout;
     var timeoutP=new Promise(function(_,rej){rejectTimeout=rej;});
     function eff(cap,cfg){return cap?Math.min(cap,cfg):cfg;}
-    var globalDeadlineAt=(loading||bgLoading)?loadDeadlineAt:0;
     var watch=setInterval(function(){
       var now=Date.now(),code=null;
-      /* 1.6.33 : abandon/échéance libèrent la porte unique même si
-         le navigateur ignore l'abandon (requête pendue). */
+      /* 1.6.34 : inactivité seule (premier octet/silence, plafond
+         explicite court des petites requêtes) — aucun watchdog
+         long sur le catalogue qui coule. L'abandon libère la porte
+         unique même si le navigateur ignore l'abandon. */
       if(ctrl&&ctrl.__dbUserAbort)code="cancelled";
-      else if(globalDeadlineAt&&now>=globalDeadlineAt)code="timeout-global";
-      else if(now-start>=adaptiveTotalMs(total,eff(opts.totalCapMs,opts.totalMs||LOAD_CFG.totalMs)))code="timeout-total";
+      else if(opts.totalCapMs&&now-start>=adaptiveTotalMs(total,opts.totalCapMs))code="timeout-total";
       else if(!gotHeaders&&now-start>=eff(opts.firstByteCapMs,opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
       else if(gotHeaders&&now-lastByte>=eff(opts.stallCapMs,opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
       if(!code)return;
@@ -3726,11 +3789,6 @@ function fetchText(url,headers,onProgress,opts){
         if(opts.onRetry)opts.onRetry(n+1,maxAttempts,e,delay);
         return new Promise(function(res){setTimeout(res,delay);})
           .then(function(){
-            var remainMs=loadRemainingMs();
-            if(remainMs!=null&&remainMs<=0){
-              var ge=new Error("timeout-global");ge.code="timeout-global";
-              ge.attempts=n;throw ge;
-            }
             if(opts.cancelled&&opts.cancelled()){
               var ce=new Error("cancelled");ce.code="cancelled";ce.attempts=n;throw ce;
             }
@@ -3836,18 +3894,20 @@ function fmtCount(n){
 }
 function setLoadPhase(t){loadPhaseBase=t;renderLoadPhase();}
 function countdownLabel(){
-  /* Compte à rebours conservé : connexion = 15 s sans octet ;
-     catalogue = temps restant avant arrêt global. À zéro : arrêt
+  /* Compte à rebours d'inactivité conservé (1.6.34, pas de
+     watchdog long) : connexion = 15 s sans octet, catalogue =
+     silence maximal avant arrêt de la section. À zéro : arrêt
      net et choix cache/secours/sources, jamais de redémarrage. */
   var now=Date.now();
   if(loadSteps&&loadSteps.connect.state==="active"&&connectDeadlineAt)
     return " • arrêt dans "+
-      Math.ceil(countdownRemainingMs(connectDeadlineAt,now)/1000)+
+      Math.max(1,Math.ceil(countdownRemainingMs(connectDeadlineAt,now)/1000))+
       " s si aucun octet (aucun redémarrage automatique)";
-  if(loadDeadlineAt&&(loading||bgLoading))
+  if((loading||bgLoading)&&lastLoadActivityAt)
     return " • compte à rebours "+
-      Math.ceil(countdownRemainingMs(loadDeadlineAt,now)/1000)+
-      " s avant arrêt (aucun redémarrage automatique)";
+      Math.max(1,Math.ceil(countdownRemainingMs(
+        lastLoadActivityAt+LOAD_CFG.stallMs,now)/1000))+
+      " s sans octet avant arrêt (aucun redémarrage automatique)";
   return "";
 }
 function renderLoadPhase(){
@@ -3925,28 +3985,96 @@ function idbCatalogOp(mode,fn){
     });
   });
 }
+function lsCacheKeys(){
+  var out=[];
+  try{
+    if(typeof localStorage.key==="function"){
+      for(var i=0;i<localStorage.length;i++){
+        var k=localStorage.key(i);
+        if(k&&k.indexOf("donbonbon_catalogCache_")===0)out.push(k);
+      }
+    }else{
+      Object.keys(localStorage).forEach(function(k){
+        if(k.indexOf("donbonbon_catalogCache_")===0)out.push(k);
+      });
+    }
+  }catch(e){}
+  return out;
+}
+function cacheChunkKey(id,gen,section,index){
+  return id+"#"+gen+"#"+section+"#"+index;
+}
+function readLsCatalogCache(src){
+  var meta=LS.get("catalogCache_"+src.id,null);
+  if(!meta||typeof meta!=="object")return null;
+  if(meta.v===1)return meta; /* ancien format monolithique */
+  if(meta.v!==2)return null;
+  var chunks=[];
+  ["live","movies","series"].forEach(function(k){
+    var n=meta.chunkCounts&&meta.chunkCounts[k]||0;
+    for(var i=0;i<n;i++){
+      var c=LS.get("catalogCache_"+
+        cacheChunkKey(src.id,meta.gen,k,i),null);
+      if(c)chunks.push(c);
+    }
+  });
+  return joinCatalogCache(meta,chunks);
+}
+function readIdbCatalogCache(src){
+  return idbCatalogOp("readonly",function(store){
+    return store.get(src.id+"#meta");
+  }).then(function(meta){
+    if(meta&&typeof meta==="object"&&meta.v===2){
+      var keys=[];
+      ["live","movies","series"].forEach(function(k){
+        var n=meta.chunkCounts&&meta.chunkCounts[k]||0;
+        for(var i=0;i<n;i++)
+          keys.push(cacheChunkKey(src.id,meta.gen,k,i));
+      });
+      /* Chunks bornés relus un par un, dans l'ordre : jamais tout
+         le catalogue en une seule valeur, section incomplète
+         abandonnée seule par joinCatalogCache. */
+      var chunks=[],chain=Promise.resolve();
+      keys.forEach(function(key){
+        chain=chain.then(function(){
+          return idbCatalogOp("readonly",function(store){
+            return store.get(key);
+          }).then(function(c){if(c)chunks.push(c);},
+            function(){});
+        });
+      });
+      return chain.then(function(){
+        return joinCatalogCache(meta,chunks);
+      });
+    }
+    return idbCatalogOp("readonly",function(store){
+      return store.get(src.id); /* ancien format monolithique */
+    }).then(function(entry){
+      return entry&&typeof entry==="object"?entry:null;
+    });
+  });
+}
 function readCatalogCache(src){
   if(!src)return Promise.resolve(null);
-  /* Cache absent/corrompu/IndexedDB muet : jamais d'attente infinie au
-     démarrage. Au-delà de 4 s on repart sans cache (chargement
-     bloquant classique), la lecture tardive est simplement ignorée. */
-  var read=idbCatalogOp("readonly",function(store){return store.get(src.id);})
-    .then(function(entry){
-      if(entry&&typeof entry==="object")return entry;
-      return LS.get("catalogCache_"+src.id,null);
-    }).catch(function(){
-      return LS.get("catalogCache_"+src.id,null);
-    });
+  /* Cache absent : sortie immédiate (méta absente = null sans
+     attendre), aucun watchdog long. IndexedDB muet : 1 s max,
+     puis on repart sans cache, lecture tardive ignorée. */
+  var read=readIdbCatalogCache(src).then(function(entry){
+      return entry||readLsCatalogCache(src);
+    }).catch(function(){return readLsCatalogCache(src);});
   return Promise.race([read,new Promise(function(resolve){
-    setTimeout(function(){resolve(null);},4000);
+    setTimeout(function(){
+      loadLog("Cache","code=cache-read-timeout lecture cache >1 s, "+
+        "sortie immédiate sans cache, aucune reconnexion automatique");
+      resolve(null);
+    },1000);
   })]).catch(function(){return null;});
 }
 var catalogSaveChain=Promise.resolve();
 function saveCatalogCache(src){
   if(!src||!catalogHasItems())return Promise.resolve(false);
-  /* 1.6.33 : sauvegardes sérialisées et fusionnées avec l'ancien
-     cache — une section vide (sortie après Direct, échec Films)
-     n'écrase jamais les sections déjà chargées. */
+  /* Sauvegardes sérialisées et fusionnées avec l'ancien cache —
+     une section vide n'écrase jamais les sections déjà chargées. */
   var run=catalogSaveChain.then(function(){
     return readCatalogCache(src).then(function(oldEntry){
       var merged=catalog;
@@ -3967,42 +4095,183 @@ function saveCatalogCache(src){
   catalogSaveChain=run.catch(function(){return false;});
   return run;
 }
+function logCacheSaveFailure(sectionLabel,chunks,items,chars,store,e){
+  /* Journal sanitisé : code, section, comptes et taille seulement —
+     jamais d'adresse, d'identifiant ni de message brut du navigateur. */
+  loadLog("Cache","code="+cacheStorageErrorCode(e)+" section="+
+    sectionLabel+" chunks="+chunks+" items="+items+" octets~"+chars+
+    " stockage="+store+" (section non enregistrée, autres sections conservées)");
+}
 function saveCatalogCacheNow(src,merged){
   var entry;
   try{entry=encodeCatalogCache(merged,src,Date.now(),ia,
     sessionStateUsable(sessionState,src.id,sourceFingerprint(src))?
       sessionState:null);}
-  catch(e){return Promise.resolve(false);}
-  catalogSavedAt=entry.savedAt;
-  persistSession({catalogSavedAt:entry.savedAt,allSections:true});
-  var validIds={};
-  sources.forEach(function(s){validIds[s.id]=1;});
-  return idbCatalogOp("readwrite",function(store){
-    store.put(entry,src.id);
-    var keysReq=store.getAllKeys?store.getAllKeys():null;
-    if(keysReq)keysReq.onsuccess=function(){
-      (keysReq.result||[]).forEach(function(k){
-        if(!validIds[k]){try{store.delete(k);}catch(e){}}
+  catch(e){
+    loadLog("Cache","code=cache-save-failed encodage impossible");
+    return Promise.resolve(false);
+  }
+  var split=catalogCacheChunks(entry);
+  if(!split)return Promise.resolve(false);
+  split.meta.gen=entry.savedAt+"-"+
+    Math.floor(Math.random()*1e9).toString(36);
+  var labels={live:"Direct",movies:"Films",series:"Séries"};
+  var bySection={live:[],movies:[],series:[]};
+  split.chunks.forEach(function(c){bySection[c.section].push(c);});
+  function finishMeta(savedSections){
+    /* Copie : un échec IndexedDB ne doit pas zéroter la méta
+       réutilisée par le repli localStorage. */
+    var meta=JSON.parse(JSON.stringify(split.meta)),any=false;
+    ["live","movies","series"].forEach(function(k){
+      if(!savedSections[k]){
+        meta.chunkCounts[k]=0;meta.sections[k]=0;meta.complete=false;
+      }else if(meta.sections[k]>0)any=true;
+    });
+    return any?meta:null;
+  }
+  function saveIdb(){
+    var saved={},chain=Promise.resolve();
+    ["live","movies","series"].forEach(function(k){
+      chain=chain.then(function(){
+        var chunks=bySection[k],ok=true,chars=0,items=0;
+        var inner=Promise.resolve();
+        chunks.forEach(function(c){
+          chars+=c.chars;items+=c.items.length;
+          inner=inner.then(function(){
+            if(!ok)return;
+            return idbCatalogOp("readwrite",function(store){
+              store.put({v:2,section:k,index:c.index,items:c.items},
+                cacheChunkKey(src.id,split.meta.gen,k,c.index));
+              return null;
+            }).catch(function(e){
+              ok=false;
+              logCacheSaveFailure(labels[k],chunks.length,items,
+                chars,"IndexedDB",e);
+            });
+          });
+        });
+        return inner.then(function(){saved[k]=ok;});
       });
-    };
-    return null;
-  }).then(function(){
-    try{localStorage.removeItem("donbonbon_catalogCache_"+src.id);}catch(e){}
-    return true;
-  }).catch(function(){
-    /* Repli localStorage seulement si la taille reste raisonnable. */
+    });
+    return chain.then(function(){
+      var meta=finishMeta(saved);
+      if(!meta)throw new Error("cache-save-failed");
+      /* Méta en dernier : point de validation du nouveau cache. */
+      return idbCatalogOp("readwrite",function(store){
+        store.put(meta,src.id+"#meta");return null;
+      }).then(function(){
+        catalogSavedAt=entry.savedAt;
+        persistSession({catalogSavedAt:entry.savedAt,allSections:true});
+        /* Nettoyage : ancien format, anciennes générations,
+           sources supprimées. Borné et best-effort. */
+        var validIds={};
+        sources.forEach(function(s){validIds[s.id]=1;});
+        idbCatalogOp("readwrite",function(store){
+          var keysReq=store.getAllKeys?store.getAllKeys():null;
+          if(keysReq)keysReq.onsuccess=function(){
+            (keysReq.result||[]).forEach(function(key){
+              key=String(key);
+              var base=key.split("#")[0];
+              var keep=validIds[base]&&(base!==src.id||
+                key===src.id+"#meta"||
+                key.indexOf(src.id+"#"+split.meta.gen+"#")===0);
+              if(!keep){try{store.delete(key);}catch(e){}}
+            });
+          };
+          return null;
+        }).catch(function(){});
+        lsCacheKeys().forEach(function(k){
+          if(k.indexOf("donbonbon_catalogCache_"+src.id)===0){
+            try{localStorage.removeItem(k);}catch(e){}
+          }
+        });
+        var savedCount=["live","movies","series"]
+          .filter(function(k){return saved[k];}).length;
+        loadLog("Cache","code="+(savedCount===3?"cache-saved":"cache-partial")+
+          " sections="+savedCount+"/3 chunks="+split.chunks.length+
+          " Direct="+meta.sections.live+" Films="+meta.sections.movies+
+          " Séries="+meta.sections.series+" stockage=IndexedDB");
+        return true;
+      });
+    });
+  }
+  function saveLs(){
+    var saved={};
+    ["live","movies","series"].forEach(function(k){
+      var chunks=bySection[k],ok=true,chars=0,items=0;
+      chunks.forEach(function(c){
+        chars+=c.chars;items+=c.items.length;
+        if(!ok)return;
+        try{
+          localStorage.setItem("donbonbon_catalogCache_"+
+            cacheChunkKey(src.id,split.meta.gen,k,c.index),
+            JSON.stringify({v:2,section:k,index:c.index,items:c.items}));
+        }catch(e){
+          ok=false;
+          logCacheSaveFailure(labels[k],chunks.length,items,chars,
+            "localStorage",e);
+        }
+      });
+      saved[k]=ok;
+    });
+    var meta=finishMeta(saved);
+    if(!meta)return false;
     try{
-      var json=JSON.stringify(entry);
-      if(json.length>3500000)return false;
-      localStorage.setItem("donbonbon_catalogCache_"+src.id,json);
-      return true;
-    }catch(e){return false;}
+      localStorage.setItem("donbonbon_catalogCache_"+src.id,
+        JSON.stringify(meta)); /* méta en dernier */
+    }catch(e){
+      logCacheSaveFailure("méta",0,0,JSON.stringify(meta).length,
+        "localStorage",e);
+      return false;
+    }
+    catalogSavedAt=entry.savedAt;
+    persistSession({catalogSavedAt:entry.savedAt,allSections:true});
+    lsCacheKeys().forEach(function(k){
+      var mine="donbonbon_catalogCache_"+src.id;
+      if(k.indexOf(mine+"#")===0&&
+         k.indexOf(mine+"#"+split.meta.gen+"#")!==0){
+        try{localStorage.removeItem(k);}catch(e){}
+      }
+    });
+    var savedCount=["live","movies","series"]
+      .filter(function(k){return saved[k];}).length;
+    loadLog("Cache","code="+(savedCount===3?"cache-saved":"cache-partial")+
+      " sections="+savedCount+"/3 chunks="+split.chunks.length+
+      " Direct="+meta.sections.live+" Films="+meta.sections.movies+
+      " Séries="+meta.sections.series+" stockage=localStorage");
+    return true;
+  }
+  return saveIdb().catch(function(e){
+    if(e&&e.message!=="cache-save-failed")
+      loadLog("Cache","code="+cacheStorageErrorCode(e)+
+        " IndexedDB indisponible, repli localStorage par chunks");
+    try{return saveLs();}catch(e2){
+      loadLog("Cache","code="+cacheStorageErrorCode(e2)+
+        " aucun cache enregistré");
+      return false;
+    }
   });
 }
 function deleteCatalogCache(sourceId,keepSession){
-  try{localStorage.removeItem("donbonbon_catalogCache_"+sourceId);}catch(e){}
-  idbCatalogOp("readwrite",function(store){store.delete(sourceId);return null;})
-    .catch(function(){});
+  lsCacheKeys().forEach(function(k){
+    if(k==="donbonbon_catalogCache_"+sourceId||
+       k.indexOf("donbonbon_catalogCache_"+sourceId+"#")===0){
+      try{localStorage.removeItem(k);}catch(e){}
+    }
+  });
+  idbCatalogOp("readwrite",function(store){
+    store.delete(sourceId);
+    store.delete(sourceId+"#meta");
+    var keysReq=store.getAllKeys?store.getAllKeys():null;
+    if(keysReq)keysReq.onsuccess=function(){
+      (keysReq.result||[]).forEach(function(key){
+        if(String(key).indexOf(sourceId+"#")===0){
+          try{store.delete(key);}catch(e){}
+        }
+      });
+    };
+    return null;
+  }).catch(function(){});
   if(!keepSession){
     if(sessionState&&sessionState.sourceId===sourceId){
       sessionState=null;LS.set("sessionState",null);
@@ -4087,15 +4356,10 @@ function beginCatalogLoad(src,mode,direct){
   bgLoading=(loadMode==="background");
   loadCommittedGen=-1;
   loadStartedAt=Date.now();loadLogEntries=[];connectInfo=null;
-  /* 1.6.30 : échéance globale unique pour ce chargement. */
+  /* 1.6.34 : aucun watchdog long armé ici, seuls les comptes à
+     rebours d'inactivité (connexion 15 s, silence catalogue). */
   loadGen=generation;loadSourceId=src?src.id:null;
-  loadDeadlineAt=loadStartedAt+LOAD_CFG.globalMs;
-  if(loadDeadlineTimer)clearTimeout(loadDeadlineTimer);
-  (function(genAtBegin){
-    loadDeadlineTimer=setTimeout(function(){
-      loadDeadlineTimer=null;loadGlobalTimeout(genAtBegin);
-    },LOAD_CFG.globalMs);
-  })(generation);
+  lastLoadActivityAt=loadStartedAt;
   perfMarks={cacheMs:perfMarks.cacheMs||null,connectMs:null,
     catalogMs:null,totalMs:null};
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
@@ -4146,8 +4410,6 @@ function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
   clearConnectCountdown();loadExitMode=false;loadAbortCode=null;
   try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
   directRescueActive=false;
-  if(loadDeadlineTimer){clearTimeout(loadDeadlineTimer);loadDeadlineTimer=null;}
-  loadDeadlineAt=0;
   var wasBg=bgLoading;
   progressiveShown=false;committedKinds={};
   loading=false;bgLoading=false;loadMode=null;loadSteps=null;connectInfo=null;
@@ -4206,15 +4468,8 @@ function cancelCatalogLoad(){
     setStatus("Chargement annulé. Choisis une source ou relance avec Actualiser.",true);
   }
 }
-/* 1.6.30 : échéance globale atteinte. Arrêt net et définitif de
-   CE chargement (génération invalidée : toute réponse tardive est
-   ignorée), aucun réessai automatique. Catalogue en cache ou déjà
-   affiché : conservé et utilisable. Sinon écran levé, erreur claire,
-   sources accessibles. */
-function loadGlobalTimeout(gen){
-  var secs=Math.round(LOAD_CFG.globalMs/1000);
-  loadCountdownExit(gen,"Délai global dépassé ("+secs+" s)");
-}
+/* 1.6.34 : plus d'échéance globale — la sortie à zéro vient du
+   compte à rebours d'inactivité connexion (loadCountdownExit). */
 function rebuildSeries(){
   if(catalog.series.length&&catalog.series[0].kind==="seriesGroup")
     seriesGroups=catalog.series.slice();
@@ -4464,15 +4719,13 @@ function loadCountdownExit(gen,reason){
   var wasBg=bgLoading;
   var hadItems=displayedSourceId===activeId&&catalogHasItems();
   loadLog("Catalogue","code=timeout "+reason+" — arrêt sans redémarrage automatique");
-  var timeoutErr=new Error("timeout-global");timeoutErr.code="timeout-global";
+  var timeoutErr=new Error("timeout-inactivity");timeoutErr.code="timeout-inactivity";
   setCooldown(activeSource(),timeoutErr,"Catalogue");
   if(hadItems)
     saveCatalogCache(activeSource()).catch(function(){});
   generation++;
   abortLoadControllers();
   clearConnectCountdown();
-  if(loadDeadlineTimer){clearTimeout(loadDeadlineTimer);loadDeadlineTimer=null;}
-  loadDeadlineAt=0;
   try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
   directRescueActive=false;
   if(wasBg||hadItems){
@@ -4982,7 +5235,7 @@ function loadXtreamCatalog(src,gen){
         "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
         (atts>1?" • tentative "+att+"/"+atts:""));
     },{section:d.label,cancelled:cancelled,dedupe:true,
-       firstByteCapMs:20000,stallCapMs:12000,totalCapMs:90000,
+       firstByteCapMs:20000,stallCapMs:12000,
        gatePriority:d.kind==="live"?1:(d.kind==="movies"?3:4),
        priority:d.kind==="live"?"high":"low",
        onRetry:function(att,atts,e){
@@ -9338,7 +9591,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=33",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=34",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
