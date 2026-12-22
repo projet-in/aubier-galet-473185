@@ -305,7 +305,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.12</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.13</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -859,11 +859,15 @@ function buildXtStreamUrl(server,user,pass,kind,id,ext){
    connus retirés des autres URL). */
 var CATALOG_CACHE_MAX_AGE_MS=24*60*60*1000;
 function catalogCacheUsable(entry,now){
-  if(!entry||entry.v!==1||!entry.complete||!entry.savedAt)return false;
+  if(!entry||typeof entry!=="object"||entry.v!==1||!entry.complete||
+     typeof entry.savedAt!=="number"||!isFinite(entry.savedAt))return false;
   var age=(now||Date.now())-entry.savedAt;
   if(age<-60000||age>CATALOG_CACHE_MAX_AGE_MS)return false;
-  var c=entry.catalog||{};
-  return !!(((c.live||[]).length+(c.movies||[]).length+(c.series||[]).length)>0);
+  var c=entry.catalog;
+  if(!c||typeof c!=="object")return false;
+  return [c.live,c.movies,c.series].some(function(a){
+    return Array.isArray(a)&&a.length>0;
+  });
 }
 function catalogCacheAgeLabel(savedAt,now){
   var sec=Math.max(0,Math.round(((now||Date.now())-savedAt)/1000));
@@ -874,9 +878,10 @@ function catalogCacheAgeLabel(savedAt,now){
 }
 function sourceFingerprint(src){
   if(!src)return "";
+  var text=typeof src.text==="string"?src.text:"";
   var identity=[src.type||"",src.server||src.url||"",
     src.useCredentials?src.user||"":"",
-    src.text?("texte:"+src.text.length+":"+src.text.slice(0,64)+src.text.slice(-64)):""
+    text?("texte:"+text.length+":"+text.slice(0,64)+text.slice(-64)):""
   ].join("|");
   var h=0x811c9dc5;
   for(var i=0;i<identity.length;i++){
@@ -942,24 +947,37 @@ function encodeCatalogCache(catalog,src,now,iaState){
                 series:{page:iaState.series.page||0,total:iaState.series.total||0}}:null};
 }
 function decodeCatalogCache(entry,src,buildUrl){
-  if(!entry||entry.v!==1||!src||entry.sourceId!==src.id||
-     entry.fp!==sourceFingerprint(src)||!entry.catalog)return null;
-  var groups=entry.groups||[];
+  if(!entry||typeof entry!=="object"||entry.v!==1||!src||
+     entry.sourceId!==src.id||entry.fp!==sourceFingerprint(src)||
+     !entry.catalog||typeof entry.catalog!=="object")return null;
+  var groups=Array.isArray(entry.groups)?entry.groups:[];
   function dec(t){
-    if(!t||typeof t!=="object")return null;
+    if(!Array.isArray(t))return null;
+    if(t[5]!=="live"&&t[5]!=="movies"&&t[5]!=="seriesGroup")return null;
     var url=t[2]?unscrubCacheSecrets(t[2],src):null;
     var kind=t[5];
     if(!url&&t[10]!=null&&(kind==="live"||kind==="movies")&&buildUrl)
       url=buildUrl(kind,t[10],t[11]);
     var id=t[0]?unscrubCacheSecrets(t[0],src):url;
-    var it={id:id,name:t[1]||"",url:url,
-      logo:unscrubCacheSecrets(t[3]||"",src),
-      group:groups[t[4]]||"Sans catégorie",kind:kind,
-      year:t[6]||null,added:t[7]||0,rating:t[8]==null?null:t[8],
-      archiveId:t[9]||null,xtreamId:t[10]==null?null:t[10]};
+    function num(v){return typeof v==="number"&&isFinite(v)?v:null;}
+    var it={id:id,
+      name:(typeof t[1]==="string"||typeof t[1]==="number")?String(t[1]):"",
+      url:url,
+      logo:unscrubCacheSecrets(typeof t[3]==="string"?t[3]:"",src),
+      group:(typeof groups[t[4]]==="string"&&groups[t[4]])||"Sans catégorie",
+      kind:kind,
+      year:num(t[6]),added:num(t[7])||0,rating:num(t[8]),
+      archiveId:(typeof t[9]==="string"||typeof t[9]==="number")?t[9]:null,
+      xtreamId:(typeof t[10]==="string"||typeof t[10]==="number")?t[10]:null};
     if(kind==="seriesGroup"){
       it.episodes=null;
-      if(t[12]){it.key=t[12].key;it.seasonCount=t[12].seasonCount;it.years=t[12].years;}
+      if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
+        it.key=(typeof t[12].key==="string"||typeof t[12].key==="number")?
+          t[12].key:null;
+        it.seasonCount=num(t[12].seasonCount);
+        it.years=Array.isArray(t[12].years)?
+          t[12].years.filter(function(y){return num(y)!==null;}):null;
+      }
     }
     return it;
   }
@@ -971,8 +989,11 @@ function decodeCatalogCache(entry,src,buildUrl){
   if(!catalog.live.length&&!catalog.movies.length&&!catalog.series.length)
     return null;
   function iaFor(kind){
-    var meta=entry.ia&&entry.ia[kind]?entry.ia[kind]:{page:0,total:0};
-    return {page:meta.page||0,total:meta.total||0,
+    var meta=entry.ia&&typeof entry.ia==="object"&&
+      entry.ia[kind]&&typeof entry.ia[kind]==="object"?
+      entry.ia[kind]:{page:0,total:0};
+    return {page:typeof meta.page==="number"&&isFinite(meta.page)?meta.page:0,
+      total:typeof meta.total==="number"&&isFinite(meta.total)?meta.total:0,
       items:catalog[kind].filter(function(it){return !!it.archiveId;})};
   }
   return {catalog:catalog,ia:{movies:iaFor("movies"),series:iaFor("series")},
@@ -1029,10 +1050,59 @@ var LS={get:function(k,d){try{var v=localStorage.getItem("donbonbon_"+k);return 
         set:function(k,v){try{localStorage.setItem("donbonbon_"+k,JSON.stringify(v));}catch(e){}}};
 var sources=LS.get("sources",[]), activeId=LS.get("activeId",null);
 var favs=LS.get("favs",{}), recents=LS.get("recents",[]);
-/* Stockage local corrompu/ancien format : jamais de crash au démarrage. */
-if(!Array.isArray(sources))sources=[];
-if(!favs||typeof favs!=="object"||Array.isArray(favs))favs={};
-if(!Array.isArray(recents))recents=[];
+/* Démarrage défensif (1.6.13) : stockage local corrompu, ancien
+   format ou entrées invalides = jamais de crash ni d'écran bloqué.
+   Les entrées illisibles sont écartées, les champs texte forcés en
+   chaînes, et si la source active a disparu on retombe sur l'écran
+   des sources (voir loadActive/showSourcesFallback). */
+var storedStateRecovered=false;
+function storedStr(v){return typeof v==="string"?v:"";}
+(function sanitizeStoredState(){
+  if(!Array.isArray(sources)){sources=[];storedStateRecovered=true;}
+  var seenIds={},cleanSources=[];
+  sources.forEach(function(s){
+    if(!s||typeof s!=="object"||Array.isArray(s)||
+       typeof s.id!=="string"||!s.id||seenIds[s.id]||
+       (s.type!=="m3u"&&s.type!=="xtream"&&s.type!=="free")){
+      storedStateRecovered=true;return;
+    }
+    seenIds[s.id]=1;
+    s.name=storedStr(s.name)||"Source";
+    s.server=storedStr(s.server);s.url=storedStr(s.url);
+    s.text=storedStr(s.text);s.user=storedStr(s.user);
+    s.pass=storedStr(s.pass);
+    if(typeof s.useCredentials!=="boolean")
+      s.useCredentials=!!(s.user||s.pass);
+    cleanSources.push(s);
+  });
+  sources=cleanSources;
+  if(activeId!==null&&typeof activeId!=="string"){
+    activeId=null;storedStateRecovered=true;
+  }
+  if(activeId&&!sources.some(function(s){return s.id===activeId;})){
+    activeId=null;storedStateRecovered=true;
+  }
+  if(!favs||typeof favs!=="object"||Array.isArray(favs)){
+    favs={};storedStateRecovered=true;
+  }else{
+    Object.keys(favs).forEach(function(k){
+      var f=favs[k];
+      if(!f||typeof f!=="object"||Array.isArray(f)||
+         !f.item||typeof f.item!=="object"||Array.isArray(f.item)){
+        delete favs[k];storedStateRecovered=true;
+      }
+    });
+  }
+  if(!Array.isArray(recents)){recents=[];storedStateRecovered=true;}
+  else{
+    var before=recents.length;
+    recents=recents.filter(function(r){
+      return r&&typeof r==="object"&&!Array.isArray(r)&&
+        r.item&&typeof r.item==="object"&&!Array.isArray(r.item);
+    });
+    if(recents.length!==before)storedStateRecovered=true;
+  }
+})();
 var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=[];
 var SHOWN_FIRST=180;
 var shown=SHOWN_FIRST, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
@@ -1070,7 +1140,7 @@ var FREE_PLAYLISTS=[
  {prefix:"Séries gratuites",forceKind:"series",url:"https://raw.githubusercontent.com/onlinem3u/publicdomainm3u/main/series.m3u"}
 ];
 
-function activeSource(){return sources.filter(function(s){return s.id===activeId;})[0]||null;}
+function activeSource(){return sources.filter(function(s){return s&&s.id===activeId;})[0]||null;}
 function saveSources(){LS.set("sources",sources);LS.set("activeId",activeId);}
 function esc(s){return (s||"").toString().replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
@@ -1358,6 +1428,7 @@ function idbCatalogOp(mode,fn){
     return new Promise(function(resolve,reject){
       var tx=db.transaction("catalogs",mode);
       var req=fn(tx.objectStore("catalogs"));
+      tx.onabort=function(){reject(tx.error||new Error("idb-abort"));};
       if(req){
         req.onsuccess=function(){resolve(req.result);};
         req.onerror=function(){reject(req.error||new Error("idb-op"));};
@@ -1370,13 +1441,19 @@ function idbCatalogOp(mode,fn){
 }
 function readCatalogCache(src){
   if(!src)return Promise.resolve(null);
-  return idbCatalogOp("readonly",function(store){return store.get(src.id);})
+  /* Cache absent/corrompu/IndexedDB muet : jamais d'attente infinie au
+     démarrage. Au-delà de 4 s on repart sans cache (chargement
+     bloquant classique), la lecture tardive est simplement ignorée. */
+  var read=idbCatalogOp("readonly",function(store){return store.get(src.id);})
     .then(function(entry){
-      if(entry)return entry;
+      if(entry&&typeof entry==="object")return entry;
       return LS.get("catalogCache_"+src.id,null);
     }).catch(function(){
       return LS.get("catalogCache_"+src.id,null);
     });
+  return Promise.race([read,new Promise(function(resolve){
+    setTimeout(function(){resolve(null);},4000);
+  })]).catch(function(){return null;});
 }
 function saveCatalogCache(src){
   if(!src||!catalogHasItems())return Promise.resolve(false);
@@ -2239,15 +2316,51 @@ function loadXtreamCatalog(src,gen){
     if(!cancelled())loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
+function sourceIsUsable(src){
+  if(!src||typeof src!=="object")return false;
+  if(src.type==="free")return true;
+  if(src.type==="m3u")return !!(src.url||src.text);
+  if(src.type==="xtream")return !!src.server;
+  return false;
+}
+/* Repli démarrage (1.6.13) : toute erreur inattendue ou source
+   inutilisable lève l'écran bloquant et ouvre l'écran des sources,
+   au lieu de laisser une page figée ou vide. */
+function showSourcesFallback(msg){
+  try{generation++;}catch(e){}
+  try{abortLoadControllers();}catch(e){}
+  try{endCatalogLoad();}catch(e){}
+  try{clearCatalog();}catch(e){}
+  displayedSourceId=null;
+  try{$("browser").hidden=true;}catch(e){}
+  try{$("srcName").textContent=activeSource()?
+    "Source active : "+activeSource().name:"Aucune source";}catch(e){}
+  try{renderWelcome();}catch(e){}
+  try{renderSources();}catch(e){}
+  try{openModal("modalSources");}catch(e){}
+  try{setStatus(msg||"Démarrage récupéré : choisis ou corrige une source.",true);}
+  catch(e){}
+}
 function startSourceLoad(src,gen,mode){
+  if(!sourceIsUsable(src)){
+    showSourcesFallback("Source illisible ou incomplète : "+
+      "choisis une autre source ou corrige-la (Modifier).");
+    return;
+  }
   if(mode!=="background")stopPreview(true);
   beginCatalogLoad(src,mode);
-  if(src.type==="free")loadFree(gen);
-  else if(src.type==="m3u")loadM3u(src,gen);
-  else if(src.type==="xtream"){
-    if(!sourceUsesCredentials(src)&&isPlaylistUrl(src.server))
-      loadM3u({url:src.server,text:""},gen);
-    else loadXtream(src,gen);
+  try{
+    if(src.type==="free")loadFree(gen);
+    else if(src.type==="m3u")loadM3u(src,gen);
+    else if(src.type==="xtream"){
+      if(!sourceUsesCredentials(src)&&isPlaylistUrl(src.server))
+        loadM3u({url:src.server,text:""},gen);
+      else loadXtream(src,gen);
+    }
+  }catch(e){
+    if(gen===generation)
+      showSourcesFallback("Chargement impossible à démarrer : "+
+        "choisis ou corrige une source.");
   }
 }
 /* Reprise rapide (1.6.11) : catalogue complet en cache local de moins
@@ -2270,8 +2383,14 @@ function loadActive(opts){
     clearCatalog();
     displayedSourceId=null;
     $("browser").hidden=true;
+    if(storedStateRecovered){
+      storedStateRecovered=false;
+      showSourcesFallback("Données locales illisibles récupérées : "+
+        "choisis ou rajoute une source.");
+    }
     return;
   }
+  storedStateRecovered=false;
   $("browser").hidden=false;
   var forceBlocking=!!opts.forceBlocking||
     (opts.manual&&bgFailedSourceId===src.id);
@@ -2280,7 +2399,7 @@ function loadActive(opts){
     return;
   }
   ensurePreconnect(src);
-  readCatalogCache(src).then(function(entry){
+  return readCatalogCache(src).then(function(entry){
     if(gen!==generation)return;
     var decoded=null;
     try{
@@ -2325,9 +2444,29 @@ function loadActive(opts){
     startSourceLoad(src,gen,"blocking");
   }).catch(function(){
     if(gen!==generation)return;
-    if(displayedSourceId!==src.id){clearCatalog();displayedSourceId=null;}
-    startSourceLoad(src,gen,"blocking");
+    /* Cache illisible ou erreur inattendue pendant la reprise :
+       un seul repli en chargement bloquant sans cache, puis écran
+       des sources si même ce démarrage échoue. */
+    try{
+      if(displayedSourceId!==src.id){clearCatalog();displayedSourceId=null;}
+      startSourceLoad(src,gen,"blocking");
+    }catch(e){
+      if(gen===generation)
+        showSourcesFallback("Démarrage récupéré : choisis ou corrige une source.");
+    }
   });
+}
+/* Point d'entrée unique : une exception synchrone ou un rejet de
+   promesse au démarrage retombe sur l'écran des sources. */
+function bootApp(){
+  try{
+    var p=loadActive();
+    if(p&&typeof p.catch==="function")p.catch(function(){
+      showSourcesFallback("Démarrage récupéré : choisis ou corrige une source.");
+    });
+  }catch(e){
+    showSourcesFallback("Démarrage récupéré : choisis ou corrige une source.");
+  }
 }
 var preconnectedOrigin="";
 function ensurePreconnect(src){
@@ -2375,7 +2514,7 @@ function snapshot(it){
     episodes:it.episodes||null,key:it.key||null};
 }
 function pushRecent(it){
-  recents=recents.filter(function(r){return !(r.sourceId===activeId&&r.item.id===it.id);});
+  recents=recents.filter(function(r){return !(r&&r.item&&r.sourceId===activeId&&r.item.id===it.id);});
   recents.unshift({sourceId:activeId,tab:tab,item:snapshot(it),at:Date.now()});
   recents=recents.slice(0,60);LS.set("recents",recents);
 }
@@ -3218,14 +3357,14 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=12",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=13",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
     });
   }).catch(function(){});
 }
-loadActive();
+bootApp();
 </script>
 </body>
 </html>
