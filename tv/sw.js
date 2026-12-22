@@ -1,8 +1,10 @@
-/* Donbonbon TV v1.6.34 : cache de l'app uniquement, jamais des flux ni des identifiants.
+/* Donbonbon TV v1.6.36 : cache de l'app uniquement, jamais des flux ni des identifiants.
    Démarrage rapide : la page en cache s'affiche si le réseau met plus
    de 800 ms à répondre (mise à jour du cache en arrière-plan) ; si le
    réseau répond vite, la version fraîche est servie directement. */
-const CACHE = "donbonbon-tv-v34";
+const CACHE = "donbonbon-tv-v36";
+const POSTER_CACHE = "donbonbon-posters-v1";
+const POSTER_MAX = 300;
 const ASSETS = ["./", "index.html", "icon.svg", "robots.txt"];
 /* Cache absent/corrompu ou stockage refusé (1.6.13) : le service
    worker ne doit jamais empêcher la page de charger depuis le réseau. */
@@ -25,8 +27,8 @@ self.addEventListener("activate", e => {
     let hadOld = false;
     try {
       const keys = await caches.keys();
-      hadOld = keys.some(k => k !== CACHE);
-      await Promise.all(keys.filter(k => k !== CACHE)
+      hadOld = keys.some(k => k !== CACHE && k !== POSTER_CACHE);
+      await Promise.all(keys.filter(k => k !== CACHE && k !== POSTER_CACHE)
         .map(k => caches.delete(k).catch(() => {})));
     } catch (err) {}
     await self.clients.claim().catch(() => {});
@@ -36,7 +38,34 @@ self.addEventListener("activate", e => {
 });
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  if (e.request.method !== "GET") return;
+  /* Affiches (1.6.36) : cache persistant navigateur, cache-first
+     borné (300, plus anciennes évincées). Uniquement les images
+     sans query string (jamais d'URL signée/à identifiants), jamais
+     les flux vidéo ni les requêtes catalogue. */
+  if (url.origin !== location.origin) {
+    if (e.request.destination === "image" && !url.search &&
+        typeof caches !== "undefined") {
+      e.respondWith((async () => {
+        try {
+          const c = await caches.open(POSTER_CACHE);
+          const hit = await c.match(e.request);
+          if (hit) return hit;
+          const r = await fetch(e.request);
+          if (r && (r.ok || r.type === "opaque")) {
+            c.put(e.request, r.clone()).then(async () => {
+              const keys = await c.keys();
+              if (keys.length > POSTER_MAX)
+                await Promise.all(keys.slice(0, keys.length - POSTER_MAX)
+                  .map(k => c.delete(k).catch(() => {})));
+            }).catch(() => {});
+          }
+          return r;
+        } catch (err) { return fetch(e.request); }
+      })());
+    }
+    return;
+  }
   const network = fetch(e.request.url, {cache: "no-store", credentials: "same-origin"})
     .then(r => {
       if (r.ok && typeof caches !== "undefined") {
