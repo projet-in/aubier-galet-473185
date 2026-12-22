@@ -185,6 +185,13 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
 @keyframes loadSlide{from{margin-left:0}to{margin-left:60%}}
 .loadNote{color:var(--mut);line-height:1.45;margin:18px 0 14px}
 #btnLoadCancel{width:100%;padding:13px}
+#modalJournal{z-index:95;align-items:center}
+#journalText{white-space:pre-wrap;word-break:break-word;max-height:48vh;overflow:auto;background:rgba(0,0,0,.35);border:1px solid var(--border,#3a2b1e);border-radius:12px;padding:12px;font-size:13px;line-height:1.5;text-align:left}
+.journalActions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.journalActions button{flex:1 1 auto;padding:12px}
+.rescueBox{border:1px solid var(--acc);border-radius:14px;padding:14px;margin:14px 0}
+.rescueBox button{width:100%;padding:12px;margin-top:8px}
+#btnLoadRescue,#btnLoadJournal{width:100%;padding:12px;margin-top:10px}
 #loadLog{color:var(--mut);font-size:13px;line-height:1.5;text-align:left;white-space:pre-wrap;word-break:break-word;margin:0 0 14px;max-height:9em;overflow:hidden}
 body.catalogLoading{overflow:hidden}
 /* Barre discrète d'actualisation arrière-plan (reprise rapide) */
@@ -545,7 +552,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.30</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.31</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -558,6 +565,8 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
     <button id="btnMenu" class="ghost small" aria-haspopup="dialog">☰ Menu</button>
     <button id="btnSources" class="primary small">Mes sources</button>
     <button id="btnReload" class="small">↻ Actualiser</button>
+    <button id="btnDirectRescue" class="ghost small">⚡ Connexion directe (secours)</button>
+    <button id="btnJournal" class="ghost small">Journal</button>
     <button id="btnHelp" class="ghost small">Installer sur iPhone / Aide</button>
   </div>
   <nav class="tabs" id="tabs">
@@ -658,6 +667,8 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
     <p class="loadNote">Étape 1/2 : connexion à la source, vérifiée — barre animée sans pourcentage inventé (sous-étapes, essai et temps écoulé ; un pourcentage seulement quand une taille réelle est connue). Étape 2/2 : le catalogue (Direct, Films, Séries) ne charge qu’ensuite, en parallèle ; dès qu’une section est prête elle s’affiche et le reste continue en arrière-plan (barre discrète).</p>
     <div id="loadLog" aria-live="polite"></div>
     <button id="btnLoadCancel" class="ghost">Annuler le chargement</button>
+    <button id="btnLoadRescue" class="primary">⚡ Connexion directe (secours, sans cache)</button>
+    <button id="btnLoadJournal" class="ghost">Voir le journal (sans identifiants)</button>
   </div>
 </div>
 
@@ -665,6 +676,10 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <h2>Mes sources</h2>
   <p style="color:var(--mut)">La source gratuite est séparée de tes sources personnelles : tu ne vois que le catalogue de la source active. Tes identifiants restent sur cet appareil et ne sont envoyés qu’au serveur que tu choisis.</p>
   <div id="srcList"></div>
+  <div class="rescueBox"><h2>Dépannage connexion</h2>
+  <p style="color:var(--mut)">Si la connexion boucle ou si le cache gêne : la connexion directe de secours ignore le cache, ne lance aucune actualisation arrière-plan et ne réessaie pas automatiquement. Le journal ne contient ni adresse, ni identifiant, ni mot de passe, ni MAC.</p>
+  <button id="btnDirectRescue2" class="primary">⚡ Connexion directe (secours, sans cache)</button>
+  <button id="btnJournal2" class="ghost">Journal de connexion (visible / exportable)</button></div>
   <div class="importBox">
     <h2>Importer une source depuis un fichier</h2>
     <p>Fichier <b>donbonbon-source.txt</b> (lignes <code>nom=</code>, <code>url=</code>, <code>utiliser_identifiants=oui|non</code>, <code>identifiant=</code>, <code>mot_de_passe=</code>) ou fichier <b>.json</b>. Le fichier est lu uniquement sur cet appareil ; s’il contient des identifiants, garde-le privé.</p>
@@ -714,6 +729,19 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   </div><button id="btnSourcesClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
+<div class="modal" id="modalJournal" role="dialog" aria-modal="true" aria-labelledby="journalTitle"><div class="sheet">
+  <h2 id="journalTitle">Journal de connexion</h2>
+  <p style="color:var(--mut)">Journal sanitisé, gardé sur cet appareil : étapes, durées, octets et codes d’erreur seulement — aucune adresse, aucun identifiant, aucun mot de passe, aucune MAC, aucun jeton.</p>
+  <pre id="journalText" tabindex="0" aria-label="Journal de connexion sanitisé"></pre>
+  <p id="journalStatus" role="status" aria-live="polite"></p>
+  <div class="journalActions">
+    <button id="btnJournalCopy" class="primary">Copier le journal</button>
+    <button id="btnJournalExport" class="ghost">Exporter (.txt)</button>
+    <button id="btnJournalClear" class="ghost">Effacer</button>
+  </div>
+  <button id="btnJournalClose" class="ghost" data-close>Fermer</button>
+</div></div>
+
 <div class="modal" id="modalSeries" role="dialog" aria-modal="true" aria-labelledby="seriesTitle"><div class="sheet">
   <div class="seriesHead">
   <img id="seriesPoster" alt="" hidden>
@@ -756,6 +784,8 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
     <button id="btnMenuRecent" data-menu="recent">↺ Récents</button>
     <button id="btnMenuSources" data-menu="sources">🗂️ Sources</button>
     <button id="btnMenuSettings" data-menu="settings">⚙️ Paramètres (sources)</button>
+    <button id="btnMenuRescue" data-menu="rescue">⚡ Connexion directe (secours)</button>
+    <button id="btnMenuJournal" data-menu="journal">🧾 Journal de connexion</button>
     <button id="btnMenuQuit" data-menu="quit" class="ghost">✕ Quitter le menu</button>
   </nav>
 </div></div>
@@ -784,9 +814,11 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <h2>Importer une source</h2>
   <p>Dans <b>Mes sources</b>, le bouton d’import (aussi présent dans les formulaires M3U et Xtream) lit un fichier <b>donbonbon-source.txt</b> ou <b>.json</b> choisi sur l’appareil, ajoute ou met à jour la source, puis lance la connexion vérifiée avant le catalogue. Aucun fichier n’est envoyé à Donbonbon ; un fichier rempli avec identifiants reste privé.</p>
   <h2>Direct et rangées</h2>
-  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : toutes les catégories en rangées horizontales d’affiches (français d’abord, puis italien, arabe et autres langues), compteur de titres par catégorie, grande affiche et détail de la sélection au-dessus. Défile vers le bas pour les catégories suivantes, vers la droite dans une rangée pour la suite de la catégorie.</p>
+  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangée « Ajoutés récemment » d’abord, puis toutes les catégories en rangées horizontales d’affiches (français d’abord, puis italien, arabe, puis chaque autre catégorie séparément — aucune rangée fourre-tout « Autre »), compteur de titres par catégorie, grande affiche et détail de la sélection au-dessus. Défile vers le bas pour les catégories suivantes, vers la droite dans une rangée pour la suite de la catégorie.</p>
   <h2>Favoris, récents et reprise</h2>
   <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> ou <b>Annuler</b> ; pour une série commencée : <b>Reprendre S..E.. à mm:ss</b>, <b>Reprendre S..E.. depuis le début</b>, <b>Depuis le début de la série (S1E1)</b>, <b>Choisir une saison / un épisode</b> (fiche, sans lecture) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil. Le bouton <b>☰ Menu</b> (ou la touche Menu) ouvre Chaînes/Films/Séries/Favoris/Récents/Sources/Paramètres : flèches + OK, Retour/Échap ferme le menu et rend le focus.</p>
+  <h2>Dépannage connexion</h2>
+  <p>Si la connexion semble boucler, <b>⚡ Connexion directe (secours)</b> (en-tête, menu, Mes sources ou écran de chargement) repart en direct : cache catalogue ignoré et effacé pour cette source, aucune actualisation arrière-plan, aucun réessai automatique. Le <b>Journal</b> montre les étapes sans identifiants et peut être copié ou exporté en .txt pour le dépannage. Après un chargement interrompu, la réouverture tente une seule connexion directe ; si celle-ci a aussi été interrompue, rien ne repart tout seul (anti-boucle) : relance le secours à la main.</p>
   <h2>Reprise rapide</h2>
   <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
   <h2>Limites Safari (iPhone)</h2>
@@ -1127,7 +1159,7 @@ function indexItem(it){
   normName(it);
   if(it._catGroup!==it.group){
     it._catGroup=it.group;
-    it._catKey=categoryLangCached(it.group||"Autres");
+    it._catKey=categoryLangCached(it.group||"Sans catégorie");
   }
   return it;
 }
@@ -1451,7 +1483,9 @@ function isPreviewable(it){return !!(it&&it.kind==="live"&&(it.url||it.archiveId
    (tous) d'abord, puis catégories françaises ([FR]/|FR|/FR-/
    Français… et sans préfixe, supposées françaises), puis Italien
    regroupé, Arabe regroupé, puis autres langues regroupées par
-   langue (jamais mélangées), « Autres » en dernier. Alphabétique
+   langue (jamais mélangées, aucune rangée fourre-tout
+   « Autre » : chaque catégorie nommée a sa rangée), titres sans
+   catégorie en dernier sous « Sans catégorie ». Alphabétique
    stable dans chaque groupe, préfixe de langue ignoré pour l'ordre
    alphabétique. Recherche et filtres inchangés : seul l'ordre des
    catégories (liste déroulante + rangées) change. */
@@ -1483,8 +1517,9 @@ function categoryLang(name){
   /* Écriture arabe en préfixe = Arabe, même sans code AR. */
   if(/^[\s\[\(\|\-–—:★☆•·]*(?:[\u0600-\u06FF])/.test(raw))
     return{lang:"ar",rank:3,key:n||raw.toLowerCase()};
-  if(!n||n==="autres"||n==="autre"||n==="other"||n==="others")
-    return{lang:"autres",rank:5,key:n};
+  if(!n||n==="autres"||n==="autre"||n==="other"||n==="others"||
+     n==="sans categorie")
+    return{lang:"sans",rank:6,key:"sans categorie"};
   if(n==="tous francais"||n==="tous les francais"||n==="tous fr")
     return{lang:"fr",rank:0,key:n};
   var tokens=n.split(" ");
@@ -1537,18 +1572,74 @@ function sortCategories(names){
   sortCategoriesCacheSize++;
   return out;
 }
-function buildRows(items){
+/* 1.6.31 : « Autre/Autres/Other » n'est pas une catégorie : c'est
+   un fourre-tout. Les titres ainsi étiquetés (ou sans groupe) vont
+   en dernier sous « Sans catégorie » ; toute catégorie nommée,
+   quelle que soit sa langue, garde sa propre rangée. */
+function isCatchAllCategory(name){
+  var n=norm(name||"");
+  return !n||n==="autre"||n==="autres"||n==="other"||n==="others"||
+    n==="sans categorie";
+}
+var RECENT_ROW_TITLE="Ajoutés récemment";
+var RECENT_ROW_MAX=60;
+/* Rangées Films/Séries (1.6.31) : « Ajoutés récemment » d'abord
+   (added décroissant, bornée, doublons assumés avec les rangées
+   catégories), puis TOUTES les catégories FR > IT > AR > autres
+   langues séparées, « Sans catégorie » en dernier. opts.recent
+   ===false (recherche/filtre/favoris/récents) = catégories seules. */
+function buildRows(items,opts){
+  items=items||[];opts=opts||{};
   var rows=[],by={};
-  (items||[]).forEach(function(it,idx){
-    var title=(it.group||"").toString().trim()||"Autres";
+  items.forEach(function(it,idx){
+    var title=(it.group||"").toString().trim();
+    if(isCatchAllCategory(title))title="Sans catégorie";
     if(!by[title]){by[title]={title:title,items:[],idxs:[]};rows.push(by[title]);}
     by[title].items.push(it);by[title].idxs.push(idx);
   });
-  /* Rangées Films/Séries : catégories regroupées par langue. */
-  return rows.map(function(row,i){return{row:row,i:i};})
+  var catRows=rows.map(function(row,i){return{row:row,i:i};})
     .sort(function(a,b){
       return compareCategories(a.row.title,b.row.title)||a.i-b.i;})
     .map(function(x){return x.row;});
+  if(opts.recent===false||items.length<2)return catRows;
+  var order=items.map(function(it,idx){return{it:it,idx:idx};})
+    .sort(function(a,b){
+      return ((b.it.added||0)-(a.it.added||0))||a.idx-b.idx;})
+    .slice(0,RECENT_ROW_MAX);
+  var recent={title:RECENT_ROW_TITLE,recent:true,
+    items:order.map(function(x){return x.it;}),
+    idxs:order.map(function(x){return x.idx;})};
+  return [recent].concat(catRows);
+}
+/* Journal sanitisé (1.6.31, fonction pure testable) : aucune URL,
+   aucun identifiant/mot de passe/jeton/MAC ne survit, même si un
+   message d'erreur du serveur en contenait. */
+function sanitizeLogText(t){
+  return String(t==null?"":t)
+    .replace(/https?:\/\/\S+/gi,"[adresse masquée]")
+    .replace(/\bBearer\s+\S+/gi,"Bearer ***")
+    .replace(/\b(password|passwd|username|token|authorization|mac)\s*[:=]\s*\S+/gi,"$1=***")
+    .replace(/([?&](?:username|password|user|pass|token|k|mac)=)[^&\s]*/gi,"$1***")
+    .replace(/\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b/g,"[MAC masquée]")
+    .replace(/\/\/[^\s/@]+:[^\s/@]+@/g,"//***@");
+}
+function journalExportText(entries,version,dateLabel){
+  var lines=(entries||[]).map(function(l){return sanitizeLogText(l);});
+  return "Donbonbon TV v"+(version||"")+" — journal de connexion sanitisé\n"+
+    "Exporté le "+(dateLabel||"")+"\n"+
+    "Aucune adresse, aucun identifiant, aucun mot de passe, aucune MAC.\n\n"+
+    (lines.length?lines.join("\n"):"(journal vide)")+"\n";
+}
+/* Anti-boucle démarrage (1.6.31) : un chargement interrompu
+   (app fermée/plantée pendant) laisse un marqueur. Réouverture :
+   une seule connexion directe de secours automatique ; si le
+   secours lui-même a été interrompu, plus rien ne repart tout
+   seul ("stop") — relance manuelle seulement. */
+function loadMarkerDecision(marker,now){
+  if(!marker||typeof marker!=="object"||!marker.at)return "normal";
+  var age=now-marker.at;
+  if(age<0||age>30*60*1000)return "normal";
+  return marker.direct?"stop":"direct";
 }
 
 /* --- Rangées Films/Séries complètes (1.6.29) ---
@@ -2898,6 +2989,10 @@ if(typeof module!=="undefined"&&module.exports){
     shouldPrefetch:shouldPrefetch,
     shouldPrefetchPrev:shouldPrefetchPrev,
     counterLabel:counterLabel,formatCount:formatCount,
+    isCatchAllCategory:isCatchAllCategory,
+    RECENT_ROW_TITLE:RECENT_ROW_TITLE,RECENT_ROW_MAX:RECENT_ROW_MAX,
+    sanitizeLogText:sanitizeLogText,journalExportText:journalExportText,
+    loadMarkerDecision:loadMarkerDecision,
     rowCounterLabel:rowCounterLabel,rowRangeNext:rowRangeNext,
     rowRangePrev:rowRangePrev,rowRangeAround:rowRangeAround,
     sortAsync:sortAsync,
@@ -2999,6 +3094,11 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null, loadDeadlineAt=0, loadDeadlineTimer=null;
+var APP_VERSION="1.6.31";
+/* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
+   actualisation arrière-plan, un seul essai, jamais automatique
+   en boucle (voir loadMarkerDecision). */
+var directRescueActive=false, bootLoadChecked=false;
 var connectInfo=null;
 /* Délais courts + réessai intelligent (1.6.12) : firstByte = attente
    des en-têtes (génération du catalogue côté panneau : on laisse
@@ -3041,17 +3141,79 @@ function setStatus(msg,isErr){statusSeq++;var el=$("status");el.textContent=msg|
 /* Journal de chargement sanitisé (1.6.9) : section, étape, octets,
    durées, code d'erreur — jamais d'URL, de requête ni d'identifiant.
    Affiché dans l'écran de chargement et repris dans le message final. */
-function sanitizeLogText(t){
-  return String(t==null?"":t)
-    .replace(/https?:\/\/\S+/gi,"[adresse masquée]")
-    .replace(/([?&](?:username|password|user|pass|token|k)=)[^&\s]*/gi,"$1***")
-    .replace(/\b(password|passwd|username)\s*[:=]\s*\S+/gi,"$1=***");
+/* Journal persistant sanitisé (1.6.31) : visible (menu, en-tête,
+   Mes sources, écran de chargement), copiable et exportable en
+   .txt, sans identifiants. Borné à 200 lignes, sur l'appareil. */
+var diagJournal=(function(){
+  var v=LS.get("diagJournal",[]);
+  if(!Array.isArray(v))return [];
+  return v.filter(function(x){return typeof x==="string";})
+    .map(sanitizeLogText).slice(-200);
+})();
+function renderJournal(){
+  var el=$("journalText");if(!el)return;
+  el.textContent=diagJournal.length?diagJournal.join("\n"):
+    "(journal vide pour le moment — lance une connexion)";
+}
+function openJournal(){
+  renderJournal();
+  var st=$("journalStatus");if(st)st.textContent="";
+  openModal("modalJournal");
+  try{$("btnJournalCopy").focus();}catch(e){}
+}
+function journalTextNow(){
+  return journalExportText(diagJournal,APP_VERSION,
+    new Date().toLocaleString("fr-FR"));
+}
+function copyJournal(){
+  var text=journalTextNow(),st=$("journalStatus");
+  function done(ok){
+    if(st)st.textContent=ok?"Journal copié (sans identifiants).":
+      "Copie impossible ici : utilise Exporter (.txt) ou sélectionne le texte.";
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){done(true);},
+      function(){done(false);});
+    return;
+  }
+  try{
+    var ta=document.createElement("textarea");
+    ta.value=text;document.body.appendChild(ta);
+    ta.select();var ok=document.execCommand("copy");
+    document.body.removeChild(ta);done(!!ok);
+  }catch(e){done(false);}
+}
+function exportJournal(){
+  var st=$("journalStatus");
+  try{
+    var blob=new Blob([journalTextNow()],{type:"text/plain;charset=utf-8"});
+    var a=document.createElement("a");
+    var d=new Date(),pad=function(n){return (n<10?"0":"")+n;};
+    a.href=URL.createObjectURL(blob);
+    a.download="donbonbon-journal-"+d.getFullYear()+pad(d.getMonth()+1)+
+      pad(d.getDate())+"-"+pad(d.getHours())+pad(d.getMinutes())+".txt";
+    document.body.appendChild(a);a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){try{URL.revokeObjectURL(a.href);}catch(e){}},4000);
+    if(st)st.textContent="Journal exporté en .txt (sans identifiants).";
+  }catch(e){
+    if(st)st.textContent="Export impossible ici : utilise Copier le journal.";
+  }
+}
+function clearJournal(){
+  diagJournal=[];LS.set("diagJournal",diagJournal);renderJournal();
+  var st=$("journalStatus");if(st)st.textContent="Journal effacé.";
 }
 function loadLog(section,msg){
   var line="["+(loadStartedAt?Math.round((Date.now()-loadStartedAt)/1000):0)+" s] "+
     sanitizeLogText(section||"Catalogue")+" : "+sanitizeLogText(msg);
   loadLogEntries.push(line);
   if(loadLogEntries.length>60)loadLogEntries.splice(0,loadLogEntries.length-60);
+  diagJournal.push(new Date().toISOString()+" "+line);
+  if(diagJournal.length>200)diagJournal.splice(0,diagJournal.length-200);
+  LS.set("diagJournal",diagJournal);
+  if($("modalJournal")&&$("modalJournal").classList.contains("open"))
+    renderJournal();
   try{console.info("[Donbonbon] "+line);}catch(e){}
   var el=$("loadLog");
   if(el)el.textContent=loadLogEntries.slice(-6).join("\n");
@@ -3093,7 +3255,9 @@ function loadRemainingMs(){
 function fetchText(url,headers,onProgress,opts){
   opts=opts||{};
   var section=opts.section||"Catalogue";
-  var maxAttempts=1+(opts.retries!=null?opts.retries:LOAD_CFG.retries);
+  /* 1.6.31 secours : un seul essai par requête, aucun réessai. */
+  var maxAttempts=directRescueActive?1:
+    1+(opts.retries!=null?opts.retries:LOAD_CFG.retries);
   function attempt(n){
     if(opts.gatePriority==null)return attemptInner(n);
     /* 1.6.30 : l'attente en file compte dans le délai global ; une
@@ -3508,12 +3672,17 @@ function setAllLoadSteps(state,done,total,label){
     setLoadStep(k,state,done,total,label);
   });
 }
-function beginCatalogLoad(src,mode){
+function beginCatalogLoad(src,mode,direct){
   progressiveShown=false;committedKinds={};
   /* mode "background" : catalogue en cache affiché et utilisable,
      reconnexion/actualisation discrète. Sinon bloquant (premier
      lancement, cache absent/incomplet/trop vieux, source modifiée). */
-  loadMode=(mode==="background")?"background":"blocking";
+  loadMode=(mode==="background"&&!direct)?"background":"blocking";
+  directRescueActive=!!direct;
+  /* Marqueur anti-boucle : effacé à la fin propre du chargement
+     (endCatalogLoad) ; s'il survit, le chargement a été interrompu. */
+  LS.set("loadMarker",{at:Date.now(),direct:!!direct,
+    sourceId:src?src.id:null});
   loading=(loadMode==="blocking");
   bgLoading=(loadMode==="background");
   loadCommittedGen=-1;
@@ -3531,6 +3700,8 @@ function beginCatalogLoad(src,mode){
     catalogMs:null,totalMs:null};
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
   loadLog("Catalogue","début ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+")");
+  if(directRescueActive)
+    loadLog("Secours","connexion directe sans cache ni actualisation arrière-plan, un seul essai, aucun réessai automatique");
   if(loadHeartbeat)clearInterval(loadHeartbeat);
   /* Battement d'affichage : même sans aucun octet, l'écran montre la
      section, l'étape et les secondes écoulées (jamais 0 % muet). */
@@ -3567,6 +3738,8 @@ function beginCatalogLoad(src,mode){
   updateReloadBtn();
 }
 function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
+  try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
+  directRescueActive=false;
   if(loadDeadlineTimer){clearTimeout(loadDeadlineTimer);loadDeadlineTimer=null;}
   loadDeadlineAt=0;
   var wasBg=bgLoading;
@@ -3683,6 +3856,7 @@ function finishLoad(gen,msg,complete){
   if(gen!==generation)return Promise.resolve(false);
   loadCommittedGen=gen;
   var wasBg=bgLoading, wasProgressive=progressiveShown;
+  var wasDirect=directRescueActive;
   var prevLiveKey=selectedLive?itemKey(selectedLive):null;
   var previewWas=previewPlaying||previewState==="pending";
   if(loadSteps&&loadSteps.connect.state==="active"){
@@ -3751,7 +3925,9 @@ function finishLoad(gen,msg,complete){
        partiel : les sections en échec ont été fusionnées avec
        l'ancien catalogue, le cache n'est donc jamais dégradé et le
        prochain retour restaure immédiatement (1.6.27). */
-    if(catalogHasItems()){
+    if(wasDirect)
+      loadLog("Secours","terminé en direct, sans cache ni actualisation arrière-plan");
+    if(catalogHasItems()&&!wasDirect){
       /* Encodage du cache (gros catalogue) différé hors du chemin
          d'affichage : l'utilisateur peut naviguer tout de suite. */
       var srcAtFinish=activeSource();
@@ -3784,6 +3960,11 @@ function updateReloadBtn(){
   var b=$("btnReload");
   if(b){b.disabled=busy;b.textContent=busy?"↻ Actualisation…":"↻ Actualiser";}
   var m=$("btnReloadM");if(m)m.disabled=busy;
+  var lr=$("btnLoadRescue");
+  if(lr){lr.disabled=directRescueActive;
+    lr.textContent=directRescueActive?
+      "⚡ Connexion directe en cours (sans cache)…":
+      "⚡ Connexion directe (secours, sans cache)";}
 }
 function catalogHasItems(){
   return catalog.live.length||catalog.movies.length||catalog.series.length;
@@ -3793,6 +3974,10 @@ function catalogHasItems(){
 function loadFailed(gen,msg){
   if(gen!==generation)return;
   loadLog("Catalogue","échec après "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+  if(directRescueActive)
+    msg+="\nConnexion directe de secours terminée sans réessai automatique. Journal sans identifiants : bouton Journal.";
+  else
+    msg+="\nSi ça boucle : ⚡ Connexion directe (secours, sans cache) dans l'en-tête ou Mes sources. Journal sans identifiants : bouton Journal.";
   if(loadLogEntries.length)
     msg+="\n— Journal (sans identifiants) —\n"+loadLogEntries.slice(-8).join("\n");
   if(bgLoading){
@@ -4751,14 +4936,14 @@ function showSourcesFallback(msg){
   try{setStatus(msg||"Démarrage récupéré : choisis ou corrige une source.",true);}
   catch(e){}
 }
-function startSourceLoad(src,gen,mode){
+function startSourceLoad(src,gen,mode,direct){
   if(!sourceIsUsable(src)){
     showSourcesFallback("Source illisible ou incomplète : "+
       "choisis une autre source ou corrige-la (Modifier).");
     return;
   }
   if(mode!=="background")stopPreview(true);
-  beginCatalogLoad(src,mode);
+  beginCatalogLoad(src,mode,direct);
   try{
     if(src.type==="free")loadFree(gen);
     else if(src.type==="m3u")loadM3u(src,gen);
@@ -4783,6 +4968,51 @@ function startSourceLoad(src,gen,mode){
    après un échec arrière-plan. */
 function loadActive(opts){
   opts=opts||{};
+  /* 1.6.31 anti-boucle démarrage : chargement précédent interrompu
+     = une seule connexion directe automatique ; secours interrompu
+     = plus rien d'automatique, écran des sources + journal. */
+  if(!bootLoadChecked&&!opts.directRescue){
+    bootLoadChecked=true;
+    var marker=LS.get("loadMarker",null);
+    var decision=loadMarkerDecision(marker,Date.now());
+    var srcMark=activeSource();
+    if(decision!=="normal"&&srcMark&&marker&&
+       marker.sourceId===srcMark.id){
+      if(decision==="direct"){
+        loadLog("Anti-boucle","chargement précédent interrompu : connexion directe de secours unique, sans cache ni actualisation");
+        loadActive({directRescue:true,auto:true});
+        return;
+      }
+      try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
+      loadLog("Anti-boucle","connexion directe précédente interrompue : aucun redémarrage automatique");
+      renderWelcome();
+      clearCatalog();displayedSourceId=null;
+      showSourcesFallback("La connexion directe de secours a été interrompue : rien n'a été relancé automatiquement (anti-boucle). Vérifie la source, consulte le Journal, puis relance ⚡ Connexion directe (secours) à la main si tu veux.");
+      return;
+    }
+    try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
+  }
+  if(opts.directRescue){
+    bootLoadChecked=true;
+    var srcR=activeSource();
+    if(!srcR){
+      showSourcesFallback("Aucune source active : choisis ou ajoute une source avant la connexion directe.");
+      return;
+    }
+    if(directRescueActive&&loading)return; /* déjà en secours : jamais en double */
+    abortLoadControllers();
+    generation++;var genR=generation;
+    closeModals();
+    stopPreview(true);
+    clearCatalog();displayedSourceId=null;catalogSavedAt=0;
+    bgFailedSourceId=null;
+    deleteCatalogCache(srcR.id);
+    $("browser").hidden=false;
+    $("srcName").textContent="Source active : "+srcR.name;
+    renderWelcome();
+    startSourceLoad(srcR,genR,"blocking",true);
+    return;
+  }
   /* 1.6.30 anti-boucle : chargement déjà en cours pour cette source
      = jamais relancé en double (double appel, retour, Actualiser
      répété) et surtout jamais avorté par l'appel en double. Seul un
@@ -5143,7 +5373,8 @@ document.addEventListener("keydown",function(ev){
 var MENU_ITEMS=[["live","btnMenuLive"],["movies","btnMenuMovies"],
   ["series","btnMenuSeries"],["fav","btnMenuFav"],
   ["recent","btnMenuRecent"],["sources","btnMenuSources"],
-  ["settings","btnMenuSettings"],["quit","btnMenuQuit"]];
+  ["settings","btnMenuSettings"],["rescue","btnMenuRescue"],
+  ["journal","btnMenuJournal"],["quit","btnMenuQuit"]];
 var menuOpen=false,menuReturnFocus=null;
 function menuButtons(){
   return MENU_ITEMS.map(function(p){return $(p[1]);})
@@ -5197,6 +5428,10 @@ function closeMenu(restoreFocus){
 }
 function chooseMenu(action){
   if(action==="quit"){closeMenu(true);return;}
+  if(action==="rescue"){
+    closeMenu(false);loadActive({directRescue:true,manual:true});return;
+  }
+  if(action==="journal"){closeMenu(false);openJournal();return;}
   if(action==="sources"||action==="settings"){
     closeMenu(true);renderSources();openModal("modalSources");
     focusVisibleFirst(["#modalSources .srcRow button",
@@ -5363,6 +5598,8 @@ function buildCats(){
                 recentItemsFor(recents,activeId,tab))
       .forEach(function(it){if(it.group)groups[it.group]=1;});
     catNames=Object.keys(groups);
+    if(tab!=="live")
+      catNames=catNames.filter(function(g){return !isCatchAllCategory(g);});
     catNames=tab==="live"?catNames.sort():sortCategories(catNames);
     catsCache[tab]={base:base,len:base.length,activeId:activeId,
       favCount:favCount,recentLen:recents?recents.length:0,
@@ -5442,7 +5679,7 @@ function wireStar(li,it){
    hors écran perdent leur src (décodage libéré) et le retrouvent
    à l'approche. Aucun plafond dur : la fenêtre glisse dans les
    deux sens jusqu'au bout du catalogue. */
-var winStart=0,domByIdx={},domByKey={},rowTracks={};
+var winStart=0,domByIdx={},domByKey={},rowTracks={},domNodesAll=[];
 var cardPool=[],chanPool=[],selectedVodEl=null,selectedLiveEl=null;
 var posterObserver=null,pagingBusy=false,fillQueued=false,fillChain=0,iaPaging={};
 var renderPendingGen=0,heroBrokenLogo=null,filterCache=null;
@@ -5558,6 +5795,7 @@ function fillItemNode(li,it,idx,row,pos){
     li._resume.style.display="none";li._prog.style.display="none";
   }
   domByIdx[idx]=li;domByKey[itemKey(it)]=li;
+  if(domNodesAll.indexOf(li)<0)domNodesAll.push(li);
   if(posterObserver)try{posterObserver.observe(li);}catch(e){}
   return li;
 }
@@ -5592,8 +5830,10 @@ function poolNode(li){
   if(cardPool.length+chanPool.length<DOM_CAP)pool.push(li);
 }
 function releaseWindowDom(){
-  var nodes=[];
-  for(var k in domByIdx)nodes.push(domByIdx[k]);
+  /* 1.6.31 : un même titre peut être en DOM deux fois (rangée
+     Ajoutés récemment + sa catégorie) : registre complet. */
+  var nodes=domNodesAll.slice();
+  domNodesAll=[];
   domByIdx={};domByKey={};rowTracks={};
   vodRows=[];rowDomCount=0;
   if(rowsObserver){try{rowsObserver.disconnect();}catch(e){}rowsObserver=null;}
@@ -5603,6 +5843,10 @@ function releaseWindowDom(){
   nodes.forEach(poolNode);
 }
 function removeDomNode(li){
+  var di=domNodesAll.indexOf(li);
+  if(di>=0)domNodesAll.splice(di,1);
+  if(li._row&&li._row.dom&&li._row.dom[li._rowPos]===li)
+    delete li._row.dom[li._rowPos];
   if(li._kind==="card"&&rowDomCount>0)rowDomCount--;
   if(domByIdx[li._idx]===li)delete domByIdx[li._idx];
   if(li._item&&domByKey[itemKey(li._item)]===li)
@@ -5772,15 +6016,19 @@ function makeRowSection(row,idx){
   sec.appendChild(h);sec.appendChild(track);
   row.idx=idx;row.section=sec;row.track=track;
   row.spL=spL;row.spR=spR;row.start=0;row.end=0;
-  row.loaded=false;row.step=0;row.lastSeen=0;
+  row.loaded=false;row.step=0;row.lastSeen=0;row.dom={};
   return sec;
 }
 function buildVodRows(items){
-  var built=buildRows(items);
+  /* Ajoutés récemment seulement en vue catalogue complète :
+     recherche/filtre/favoris/récents = catégories seules. */
+  var showRecent=view==="all"&&!$("q").value.trim()&&
+    !$("cat").value&&!$("year").value.trim();
+  var built=buildRows(items,{recent:showRecent});
   vodRows=built;
   var box=$("rows"),frag=document.createDocumentFragment();
   built.forEach(function(row,idx){
-    row.items.forEach(function(it,pos){it._rIdx=idx;it._rPos=pos;});
+    if(!row.recent)row.items.forEach(function(it,pos){it._rIdx=idx;it._rPos=pos;});
     frag.appendChild(makeRowSection(row,idx));
   });
   box.appendChild(frag);
@@ -5846,8 +6094,9 @@ function materializeRowRange(row,start,end){
   var frag=document.createDocumentFragment(),added=0;
   for(var pos=start;pos<end;pos++){
     var gidx=row.idxs[pos];
-    if(domByIdx[gidx])continue;
+    if(row.dom&&row.dom[pos])continue;
     var li=cardLi(row.items[pos],gidx,row,pos);
+    if(row.dom)row.dom[pos]=li;
     if(selectedVod&&itemKey(selectedVod)===itemKey(row.items[pos])){
       li.classList.add("selected");selectedVodEl=li;
     }
@@ -5952,7 +6201,7 @@ function focusCardAt(rowIdx,pos){
   if(!row||!row.items.length)return false;
   pos=Math.max(0,Math.min(row.items.length-1,pos|0));
   loadRow(row,pos);
-  var el=domByIdx[row.idxs[pos]];
+  var el=row.dom?row.dom[pos]:domByIdx[row.idxs[pos]];
   if(!el)return false;
   focusRowCard(el);
   return true;
@@ -6016,7 +6265,8 @@ function counterText(){
       extraV=" \u2022 Internet Archive : "+ia[tab].items.length+" / "+
         ia[tab].total+" chargé(s)";
     return formatCount(total)+" "+label+" \u2022 "+
-      vodRows.length+" catégorie(s) — toutes en rangées ci-dessous, "+
+      vodRows.filter(function(r){return !r.recent;}).length+
+      " catégorie(s) — toutes en rangées ci-dessous, "+
       "défile pour les parcourir"+extraV;
   }
   var extra="",src=activeSource();
@@ -7892,7 +8142,7 @@ function closeModals(){
   var wasOpen=!!document.querySelector(".modal.open")||
     $("modalSeries").classList.contains("open");
   document.querySelectorAll(".modal").forEach(function(m){m.classList.remove("open");});
-  ["modalSeries","modalSources","modalHelp","modalMenu","modalResume","modalChoice","modalMovie","modalActor"]
+  ["modalSeries","modalSources","modalHelp","modalMenu","modalResume","modalChoice","modalMovie","modalActor","modalJournal"]
     .forEach(function(id){$(id).classList.remove("open");});
   if(!wasOpen)return;
   if(modalReturnFocus&&document.contains(modalReturnFocus)){
@@ -8150,7 +8400,17 @@ function bindSourceImport(buttonId,inputId,preferredType){
       cancelCatalogLoad();return;
     }
     if(!loading)return;
-    if(ev.target&&ev.target.closest&&ev.target.closest("#btnLoadCancel"))return;
+    if(ev.target&&ev.target.closest&&
+       ev.target.closest("#btnLoadCancel,#btnLoadRescue,#btnLoadJournal,#modalJournal")){
+      if(type==="keydown"&&(ev.key==="Escape"||ev.key==="BrowserBack"||
+          ev.keyCode===10009||ev.keyCode===461)&&
+         $("modalJournal").classList.contains("open")){
+        ev.preventDefault();ev.stopPropagation();
+        $("modalJournal").classList.remove("open");
+        try{$("btnLoadJournal").focus();}catch(e){}
+      }
+      return;
+    }
     /* 1.6.18 : Retour/Échap annule aussi à la télécommande/clavier.
        Sans cela, le garde bloquait toutes les touches et le bouton
        Annuler (sans focus) était inatteignable sur TV. */
@@ -8166,6 +8426,20 @@ function bindSourceImport(buttonId,inputId,preferredType){
   },true);
 });
 $("btnLoadCancel").onclick=cancelCatalogLoad;
+$("btnLoadRescue").onclick=function(){
+  if(directRescueActive)return;
+  loadActive({directRescue:true,manual:true});
+};
+$("btnLoadJournal").onclick=openJournal;
+$("btnDirectRescue").onclick=function(){
+  loadActive({directRescue:true,manual:true});};
+$("btnDirectRescue2").onclick=function(){
+  loadActive({directRescue:true,manual:true});};
+$("btnJournal").onclick=openJournal;
+$("btnJournal2").onclick=openJournal;
+$("btnJournalCopy").onclick=copyJournal;
+$("btnJournalExport").onclick=exportJournal;
+$("btnJournalClear").onclick=clearJournal;
 $("btnBgCancel").onclick=function(){
   if(bgLoading)cancelCatalogLoad();
   else hideBgBar();
@@ -8368,7 +8642,7 @@ window.addEventListener("pagehide",function(){
      restaure alors immédiatement. */
   try{
     var srcQuit=activeSource();
-    if(srcQuit&&displayedSourceId===srcQuit.id&&catalogHasItems())
+    if(srcQuit&&!directRescueActive&&displayedSourceId===srcQuit.id&&catalogHasItems())
       saveCatalogCache(srcQuit);
   }catch(e){}
   previewGate.cancel();stopPreviewStream();
@@ -8414,7 +8688,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=30",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=31",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
