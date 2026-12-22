@@ -433,12 +433,37 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
 #actorList .actorItem .ph{width:52px;height:72px;border-radius:8px;background:#3a2b1e;color:var(--acc2);display:flex;align-items:center;justify-content:center;font-size:22px;flex:0 0 auto}
 #actorList .actorItem:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff}
 #btnActorClose{width:100%;padding:12px;margin-top:12px}
+
+/* 1.6.26 : fiches film/série défilantes — cause du blocage : la règle
+   .sheet>*{flex:0 0 auto} (spécificité ID) écrasait le flex:1 de la
+   zone défilante, le contenu long était coupé par overflow:hidden
+   sans aucun défilement (résumé/acteurs invisibles). Une seule zone
+   défilante par fiche (tactile/molette/clavier/télécommande),
+   boutons Lire/Favori/Fermer en pied fixe toujours accessibles,
+   indicateur de défilement fixe, année jamais tronquée. */
+#modalMovie .sheet,#modalSeries .sheet{display:flex;flex-direction:column;overflow:hidden;max-height:94dvh}
+#modalMovie #movieScroll,#modalSeries #seriesScroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:var(--acc) #2c231c;padding:6px;outline:none}
+#modalMovie #movieScroll:focus,#modalSeries #seriesScroll:focus{outline:4px solid var(--acc2);outline-offset:-4px}
+#modalMovie #movieScroll::-webkit-scrollbar,#modalSeries #seriesScroll::-webkit-scrollbar{width:10px}
+#modalMovie #movieScroll::-webkit-scrollbar-thumb,#modalSeries #seriesScroll::-webkit-scrollbar-thumb{background:var(--acc);border-radius:99px}
+#modalMovie .detailActions{flex:0 0 auto}
+#modalSeries .seriesHead{flex:0 0 auto;overflow:visible}
+#seriesTitle{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+#seriesInfo{max-height:none;overflow:visible;padding:2px 0 8px}
+#modalSeries #epList{flex:none;min-height:0;overflow:visible;padding:6px}
+.detailScrollHint{display:flex;align-items:center;gap:10px;margin:8px 0 2px;color:var(--mut);font-size:clamp(13px,2.2vh,22px);font-weight:600;flex:0 0 auto}
+.detailScrollHint[hidden]{display:none}
+.detailScrollHint .epTrack{flex:1;height:8px;background:#3a2e23;border-radius:99px;overflow:hidden}
+#epFillMovie{display:block;height:100%;width:0;background:var(--acc);transition:width .15s ease}
+#movieMeta,#seriesMeta,.detailMeta{white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word}
+.heroSub,.heroMeta{white-space:normal;overflow:hidden;text-overflow:clip;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.castChips button,.seasons button,#epList .epItem{scroll-margin:14px 0}
 </style>
 </head>
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.25</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.26</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -603,6 +628,7 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
   <div id="seriesMeta" style="color:var(--mut);font-size:13px;margin-bottom:8px"></div>
   <button id="btnSeriesFav" class="favBtn" aria-pressed="false" style="margin-bottom:10px">☆ Favori</button>
   </div>
+  <div class="sheetScroll" id="seriesScroll" tabindex="0" aria-label="Fiche série défilante : résumé, acteurs, saisons et épisodes">
   <div id="seriesInfo" hidden>
     <p id="seriesPlot" class="detailPlot" hidden></p>
     <div id="seriesDirector" class="detailMeta" hidden></div>
@@ -614,8 +640,9 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
   </div>
   <div class="seasons" id="seasonChips"></div>
   <div id="seriesStatus" style="color:var(--mut);font-size:13px"></div>
-  <div id="epNavHint" hidden><span id="epPos" aria-live="polite"></span><span class="epTrack"><i id="epFill"></i></span></div>
   <ul class="list" id="epList" aria-label="Épisodes"></ul>
+  </div>
+  <div id="epNavHint" class="detailScrollHint" hidden><span id="epPos" aria-live="polite"></span><span class="epTrack"><i id="epFill"></i></span></div>
   <button id="btnSeriesClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
@@ -677,7 +704,7 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
 </div></div>
 
 <div class="modal" id="modalMovie" role="dialog" aria-modal="true" aria-labelledby="movieTitle"><div class="sheet">
-  <div class="sheetScroll" id="movieScroll">
+  <div class="sheetScroll" id="movieScroll" tabindex="0" aria-label="Fiche film défilante : résumé et acteurs">
   <img id="moviePoster" alt="" hidden>
   <h2 id="movieTitle"></h2>
   <div id="movieMeta" class="detailMeta"></div>
@@ -689,6 +716,7 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
   </div>
   <div id="movieStatus" class="detailMeta" role="status" aria-live="polite"></div>
   </div>
+  <div id="movieScrollHint" class="detailScrollHint" hidden><span id="movieScrollPos" aria-live="polite"></span><span class="epTrack"><i id="epFillMovie"></i></span></div>
   <div class="detailActions">
     <button id="btnMoviePlay" class="primary">▶ Lire</button>
     <button id="btnMovieFav" class="favBtn" aria-pressed="false">☆ Favori</button>
@@ -741,6 +769,33 @@ function parseSE(name){
 }
 function cleanTitle(s){return (s||"").toString().replace(/[._]+/g," ").replace(/\s+/g," ").replace(/^[\s\-–—:]+|[\s\-–—:]+$/g,"").trim();}
 function yearOf(name){var m=(name||"").toString().match(/\b(19\d{2}|20\d{2})\b/);return m?+m[1]:null;}
+/* 1.6.26 : année affichée complète (4 chiffres) ou omise — jamais
+   un fragment (« 20 », « 20 A ») venu d'un cache ou d'une source. */
+function validYear(v){
+  if(typeof v==="number")
+    return isFinite(v)&&Math.floor(v)===v&&v>=1900&&v<=2099?v:null;
+  var s=(v==null?"":String(v)).trim();
+  return /^(19|20)\d{2}$/.test(s)?+s:null;
+}
+function yearRangeLabel(years){
+  var seen={},ys=[];
+  (years||[]).forEach(function(y){var v=validYear(y);
+    if(v!=null&&!seen[v]){seen[v]=1;ys.push(v);}});
+  ys.sort(function(a,b){return a-b;});
+  return ys.length?ys[0]+(ys.length>1?"–"+ys[ys.length-1]:""):"";
+}
+/* État d'une fiche défilante (indicateur fixe film/série). */
+function detailScrollState(top,height,client){
+  var max=Math.max(0,(+height||0)-(+client||0));
+  var t=Math.max(0,Math.min(max,+top||0));
+  var scrollable=max>2;
+  return{scrollable:scrollable,
+    atTop:!scrollable||t<=2,atBottom:!scrollable||t>=max-2,
+    frac:scrollable?t/max:1,
+    label:!scrollable?"Fiche entière visible":
+      t<=2?"Fiche : ↓ suite (résumé/acteurs)":
+      t>=max-2?"Fiche : fin ↑":"Fiche : ↑↓ suite"};
+}
 var groupNormCache={};
 function normGroup(group){
   var k=group||"";
@@ -825,7 +880,7 @@ function createSeriesGrouper(){
     if(!g.director&&it.director)g.director=it.director;
     if(!g.plot&&it.plot)g.plot=it.plot;
     if((it.added||0)>g.added)g.added=it.added;
-    if(it.year&&g.years.indexOf(it.year)<0)g.years.push(it.year);
+    var vy=validYear(it.year);if(vy!=null&&g.years.indexOf(vy)<0)g.years.push(vy);
       g.episodes.push({item:it,season:p?p.season:null,episode:p?p.episode:null,
         epTitle:p&&p.epTitle?p.epTitle:""});
     },
@@ -1630,7 +1685,7 @@ function decodeCatalogCache(entry,src,buildUrl){
       logo:unscrubCacheSecrets(typeof t[3]==="string"?t[3]:"",src),
       group:(typeof groups[t[4]]==="string"&&groups[t[4]])||"Sans catégorie",
       kind:kind,
-      year:num(t[6]),added:num(t[7])||0,rating:num(t[8]),
+      year:validYear(num(t[6])),added:num(t[7])||0,rating:num(t[8]),
       archiveId:(typeof t[9]==="string"||typeof t[9]==="number")?t[9]:null,
       xtreamId:(typeof t[10]==="string"||typeof t[10]==="number")?t[10]:null};
     if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
@@ -1644,7 +1699,7 @@ function decodeCatalogCache(entry,src,buildUrl){
           t[12].key:null;
         it.seasonCount=num(t[12].seasonCount);
         it.years=Array.isArray(t[12].years)?
-          t[12].years.filter(function(y){return num(y)!==null;}):null;
+          t[12].years.map(validYear).filter(function(y){return y!=null;}):null;
       }
     }
     return it;
@@ -2165,7 +2220,9 @@ if(typeof module!=="undefined"&&module.exports){
     categoryLang:categoryLang,compareCategories:compareCategories,
     sortCategories:sortCategories,parseCast:parseCast,
     normalizeDetail:normalizeDetail,actorKey:actorKey,
-    castHasActor:castHasActor,itemsWithActor:itemsWithActor};
+    castHasActor:castHasActor,itemsWithActor:itemsWithActor,
+    validYear:validYear,yearRangeLabel:yearRangeLabel,
+    detailScrollState:detailScrollState};
 }
 </script>
 
@@ -4084,14 +4141,19 @@ function buildCats(){
   syncChoiceButtons();
 }
 function subLine(it){
-  var parts=[it.group];
+  var parts=[];
   if(it.kind==="seriesGroup"&&it.episodes){
     var src=activeSource(),iaNote=src&&src.type==="free"?" chargés":"";
+    var yr=yearRangeLabel(it.years&&it.years.length?it.years:
+      (validYear(it.year)!=null?[it.year]:[]));
+    if(yr)parts.push(yr);
+    if(it.group)parts.push(it.group);
     parts.push(it.episodes.length+" épisode"+(it.episodes.length>1?"s":"")+iaNote);
     if(it.seasonCount)parts.push(it.seasonCount+" saison"+(it.seasonCount>1?"s":"")+(iaNote?" connues":""));
-    if(it.years&&it.years.length)parts.push(it.years[0]+(it.years.length>1?"–"+it.years[it.years.length-1]:""));
   }else{
-    if(it.year)parts.push(it.year);
+    var yv=validYear(it.year);
+    if(yv!=null)parts.push(yv);
+    if(it.group)parts.push(it.group);
     if(it.rating)parts.push("★ "+(+it.rating).toFixed(1));
   }
   return parts.filter(Boolean).join(" • ");
@@ -4154,7 +4216,9 @@ function chanLi(it,idx){
 }
 function cardSub(it){
   var p=[];
-  if(it.year)p.push(it.year);
+  var cy=validYear(it.year);
+  if(cy!=null)p.push(cy);
+  else if(it.years&&it.years.length){var cr=yearRangeLabel(it.years);if(cr)p.push(cr);}
   if(it.rating)p.push("★ "+(+it.rating).toFixed(1));
   if(it.kind==="seriesGroup"&&it.episodes)
     p.push(it.episodes.length+" épisode"+(it.episodes.length>1?"s":""));
@@ -4771,6 +4835,7 @@ function openSeries(group,afterLoad){
   if(group.logo){sp.src=group.logo;sp.hidden=false;sp.onerror=function(){sp.hidden=true;};}
   else{sp.removeAttribute("src");sp.hidden=true;}
   $("epList").innerHTML="";$("seasonChips").innerHTML="";$("seriesStatus").textContent="Chargement…";
+  try{$("seriesScroll").scrollTop=0;}catch(e){}
   updateEpisodeIndicator();
   renderSeriesInfo(group);
   openModal("modalSeries");
@@ -4935,22 +5000,24 @@ function focusEpisodeEl(el){
   updateEpisodeIndicator();
 }
 function updateEpisodeIndicator(){
-  var ul=$("epList"),hint=$("epNavHint");
-  if(!ul||!hint)return;
+  var hint=$("epNavHint");
+  if(!hint)return;
+  var sc=$("seriesScroll");
+  if(!sc||!sc.scrollHeight)sc=$("epList");
   var items=episodeItems();
-  if(!items.length){hint.hidden=true;return;}
+  var st=detailScrollState(sc?sc.scrollTop:0,sc?sc.scrollHeight:0,
+    sc?sc.clientHeight:0);
+  if(!items.length&&!st.scrollable){hint.hidden=true;return;}
   hint.hidden=false;
   var ae=document.activeElement,idx=items.indexOf(ae);
   if(idx<0&&ae&&ae.closest)idx=items.indexOf(ae.closest(".epItem"));
-  var max=(ul.scrollHeight||0)-(ul.clientHeight||0);
-  var atTop=max<=2||(ul.scrollTop||0)<=2;
-  var atBottom=max<=2||(ul.scrollTop||0)>=max-2;
-  $("epPos").textContent=episodeHint(items.length,idx,atTop,atBottom);
-  var frac=idx>=0?(items.length>1?idx/(items.length-1):1):
-    (max>2?(ul.scrollTop||0)/max:1);
+  $("epPos").textContent=items.length?
+    episodeHint(items.length,idx,st.atTop,st.atBottom):st.label;
+  var frac=idx>=0?(items.length>1?idx/(items.length-1):1):st.frac;
   $("epFill").style.width=
     Math.round(Math.max(0,Math.min(1,frac))*100)+"%";
 }
+$("seriesScroll").addEventListener("scroll",updateEpisodeIndicator,{passive:true});
 $("epList").addEventListener("scroll",updateEpisodeIndicator,{passive:true});
 $("modalSeries").addEventListener("focusin",updateEpisodeIndicator);
 document.addEventListener("keydown",function(ev){
@@ -4974,8 +5041,8 @@ document.addEventListener("keydown",function(ev){
     return c.classList&&c.classList.contains("on");})[0]||chips[0]||fav;
   var ae=document.activeElement;
   if(key==="Tab"||code===9){
-    /* Ordre naturel au milieu (épisodes + étoiles + Fermer),
-       boucle seulement aux extrémités : pas de fuite hors fiche. */
+    /* Ordre naturel au milieu (fiche défilante, acteurs, saisons,
+       épisodes + étoiles + Fermer), boucle aux extrémités. */
     if(!ev.shiftKey&&ae===close){go(fav);return;}
     if(ev.shiftKey&&ae===fav){go(close);return;}
     return;
@@ -4993,11 +5060,36 @@ document.addEventListener("keydown",function(ev){
   var castBox=$("seriesCast");
   var castBtns=castBox?Array.prototype.slice.call(castBox.children||[]):[];
   var castIdx=castBtns.indexOf(ae);
+  if(ae===$("seriesScroll")){
+    /* Zone défilante : flèches = défilement du résumé/acteurs,
+       bas en fin de fiche ou droite = acteurs/saisons/épisodes. */
+    var scEl=$("seriesScroll");
+    var stSc=detailScrollState(scEl.scrollTop,scEl.scrollHeight,
+      scEl.clientHeight);
+    if(dir==="down"||dir==="pagedown"){
+      if(stSc.atBottom||dir==="pagedown"&&stSc.atBottom)
+        go(castBtns[0]||(chipOn===fav?(items[0]||close):chipOn));
+      else{ev.preventDefault();ev.stopPropagation();
+        scEl.scrollTop=(scEl.scrollTop||0)+
+          Math.round((scEl.clientHeight||400)*(dir==="pagedown"?0.85:0.45));
+        updateEpisodeIndicator();}
+    }else if(dir==="up"||dir==="pageup"){
+      if(stSc.atTop)go(fav);
+      else{ev.preventDefault();ev.stopPropagation();
+        scEl.scrollTop=Math.max(0,(scEl.scrollTop||0)-
+          Math.round((scEl.clientHeight||400)*(dir==="pageup"?0.85:0.45)));
+        updateEpisodeIndicator();}
+    }else if(dir==="right")go(castBtns[0]||(chipOn===fav?(items[0]||close):chipOn));
+    else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else go(fav);
+    return;
+  }
   if(castIdx>=0){
     if(dir==="left")go(castBtns[Math.max(0,castIdx-1)]);
     else if(dir==="right")go(castBtns[Math.min(castBtns.length-1,castIdx+1)]);
     else if(dir==="down"||dir==="pagedown")go(chipOn===fav?(items[0]||close):chipOn);
     else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else if(dir==="up"||dir==="pageup")go($("seriesScroll"));
     else go(fav);
     return;
   }
@@ -5329,7 +5421,8 @@ function renderCastChips(box,cast){
 }
 function detailMetaLine(it,info){
   var parts=[];
-  if(info.year||it.year)parts.push(info.year||it.year);
+  var dy=validYear(info.year)!=null?validYear(info.year):validYear(it.year);
+  if(dy!=null)parts.push(dy);
   if(it.group)parts.push(it.group);
   if(info.genre)parts.push(info.genre);
   if(info.rating!=null)parts.push("★ "+(+info.rating).toFixed(1));
@@ -5337,6 +5430,18 @@ function detailMetaLine(it,info){
   return parts.join(" • ");
 }
 var movieState=null;
+function updateMovieIndicator(){
+  var sc=$("movieScroll"),hint=$("movieScrollHint");
+  if(!sc||!hint)return;
+  var st=detailScrollState(sc.scrollTop,sc.scrollHeight,sc.clientHeight);
+  hint.hidden=!st.scrollable;
+  if(st.scrollable){
+    $("movieScrollPos").textContent=st.label;
+    $("epFillMovie").style.width=Math.round(st.frac*100)+"%";
+  }
+}
+$("movieScroll").addEventListener("scroll",updateMovieIndicator,{passive:true});
+$("modalMovie").addEventListener("focusin",updateMovieIndicator);
 function renderMovieDetail(it,info,status){
   $("movieTitle").textContent=it.name||"Film";
   $("movieMeta").textContent=detailMetaLine(it,info);
@@ -5357,6 +5462,10 @@ function renderMovieDetail(it,info,status){
   $("btnMoviePlay").textContent=resume?
     "▶ Reprendre à "+formatClock(resume):"▶ Lire";
   setFavBtn($("btnMovieFav"),it);
+  updateMovieIndicator();
+  if(typeof requestAnimationFrame==="function")
+    requestAnimationFrame(updateMovieIndicator);
+  setTimeout(updateMovieIndicator,60);
 }
 function openMovieDetail(it,opts){
   if(loading||!it)return;
@@ -5369,6 +5478,7 @@ function openMovieDetail(it,opts){
   var src=activeSource();
   var needFetch=src&&src.type==="xtream"&&it.xtreamId!=null&&
     !cachedDetail(it);
+  try{$("movieScroll").scrollTop=0;}catch(e){}
   renderMovieDetail(it,info,needFetch?"Chargement des détails…":
     (!info.cast.length&&!info.plot&&!info.director?
       "Aucun détail (acteurs, résumé) fourni par cette source pour ce film.":""));
@@ -5417,6 +5527,10 @@ function renderSeriesInfo(group,status){
   $("seriesCastWrap").hidden=!(info.cast&&info.cast.length);
   renderCastChips($("seriesCast"),info.cast||[]);
   $("seriesCastStatus").textContent=status||"";
+  updateEpisodeIndicator();
+  if(typeof requestAnimationFrame==="function")
+    requestAnimationFrame(updateEpisodeIndicator);
+  setTimeout(updateEpisodeIndicator,60);
   return info;
 }
 function loadSeriesDetail(group){
@@ -5659,6 +5773,92 @@ document.addEventListener("keydown",function(ev){
      code===10009||code===461||code===8){
     ev.preventDefault();ev.stopPropagation();
     if(actorOpen)closeActor();else closeMovie();
+    return;
+  }
+  if(movieOpen&&!actorOpen){
+    /* Fiche film (1.6.26) : Lire/Favori/Fermer fixes en pied,
+       résumé/acteurs dans la zone défilante. Flèches D-pad/clavier :
+       haut depuis Lire/Favori/Fermer = dernier acteur (ou zone
+       défilante), bas depuis un acteur = Lire, gauche/droite dans
+       la rangée d'actions et entre acteurs, Page = défilement de
+       la fiche, Tab bouclé, Échap/Retour ferme. */
+    var mAe=document.activeElement;
+    var mCast=Array.prototype.slice.call($("movieCast").children||[]);
+    var mPlay=$("btnMoviePlay"),mFav=$("btnMovieFav"),
+        mClose=$("btnMovieClose"),mScroll=$("movieScroll");
+    var mActs=[mPlay,mFav,mClose];
+    function mGo(el){
+      ev.preventDefault();ev.stopPropagation();
+      if(!el)return;
+      try{el.focus({preventScroll:true});}
+      catch(e){try{el.focus();}catch(e2){}}
+      try{el.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}
+      updateMovieIndicator();
+    }
+    if(key==="Tab"||code===9){
+      if(!ev.shiftKey&&mAe===mClose){mGo(mScroll);return;}
+      if(ev.shiftKey&&mAe===mScroll){mGo(mClose);return;}
+      return;
+    }
+    var mDir=null;
+    if(key==="ArrowDown"||code===40)mDir="down";
+    else if(key==="ArrowUp"||code===38)mDir="up";
+    else if(key==="ArrowRight"||code===39)mDir="right";
+    else if(key==="ArrowLeft"||code===37)mDir="left";
+    else if(key==="Home"||code===36)mDir="home";
+    else if(key==="End"||code===35)mDir="end";
+    else if(key==="PageDown"||code===34)mDir="pagedown";
+    else if(key==="PageUp"||code===33)mDir="pageup";
+    if(!mDir)return;
+    if(mDir==="pagedown"||mDir==="pageup"){
+      if(mAe===mScroll||mCast.indexOf(mAe)>=0){
+        ev.preventDefault();ev.stopPropagation();
+        mScroll.scrollTop=Math.max(0,(mScroll.scrollTop||0)+
+          Math.round((mScroll.clientHeight||400)*0.85)*
+          (mDir==="pagedown"?1:-1));
+        updateMovieIndicator();return;
+      }
+      mGo(mDir==="pagedown"?(mCast[0]||mPlay):mScroll);return;
+    }
+    var mCi=mCast.indexOf(mAe),mAi=mActs.indexOf(mAe);
+    if(mCi>=0){
+      if(mDir==="left")mGo(mCast[Math.max(0,mCi-1)]);
+      else if(mDir==="right")mGo(mCast[Math.min(mCast.length-1,mCi+1)]);
+      else if(mDir==="down")mGo(mPlay);
+      else if(mDir==="end")mGo(mClose);
+      else mGo(mScroll); /* haut/Home : résumé défilant */
+      return;
+    }
+    if(mAe===mScroll){
+      var mSt=detailScrollState(mScroll.scrollTop,mScroll.scrollHeight,
+        mScroll.clientHeight);
+      if(mDir==="down"){
+        if(mSt.atBottom)mGo(mCast[0]||mPlay);
+        else{ev.preventDefault();ev.stopPropagation();
+          mScroll.scrollTop=(mScroll.scrollTop||0)+
+            Math.round((mScroll.clientHeight||400)*0.45);
+          updateMovieIndicator();}
+      }else if(mDir==="up"){
+        if(mSt.atTop)mGo(mClose);
+        else{ev.preventDefault();ev.stopPropagation();
+          mScroll.scrollTop=Math.max(0,(mScroll.scrollTop||0)-
+            Math.round((mScroll.clientHeight||400)*0.45));
+          updateMovieIndicator();}
+      }else if(mDir==="right")mGo(mCast[0]||mPlay);
+      else if(mDir==="end")mGo(mClose);
+      else mGo(mPlay);
+      return;
+    }
+    if(mAi>=0){
+      if(mDir==="left")mGo(mActs[Math.max(0,mAi-1)]);
+      else if(mDir==="right")mGo(mActs[Math.min(mActs.length-1,mAi+1)]);
+      else if(mDir==="up"||mDir==="home")
+        mGo(mCast.length?mCast[mCast.length-1]:mScroll);
+      else if(mDir==="down")mGo(mCast[0]||mScroll);
+      else mGo(mClose);
+      return;
+    }
+    mGo(mPlay);
     return;
   }
   if(!actorOpen)return;
@@ -6168,7 +6368,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=25",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=26",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
