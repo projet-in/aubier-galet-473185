@@ -110,7 +110,10 @@ public final class PosterPolicy {
             logoHeight = 120;
             posterMaxBytes = 1024 * 1024;
             logoMaxBytes = 1024 * 1024;
-            threads = 2;
+            // 1.6.33 : 1 seul téléchargement d'image à la fois,
+            // smartphone compris (affiches souvent hébergées par
+            // le fournisseur : ne pas concurrencer sa session).
+            threads = 1;
             queueCapacity = 32;
             memoryCacheBytes = 6 * 1024 * 1024;
             diskCacheBytes = 16 * 1024 * 1024;
@@ -131,8 +134,8 @@ public final class PosterPolicy {
             verticalMarginDp = 160;
             rgb565 = false;
             heroReuseOnly = false;
-            connectTimeoutMs = 8000;
-            readTimeoutMs = 15000;
+            connectTimeoutMs = 5000;
+            readTimeoutMs = 8000;
         }
     }
 

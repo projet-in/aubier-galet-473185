@@ -137,6 +137,90 @@ public final class Store {
                 Math.max(0, hours)).apply();
     }
 
+    // ---- Session fournisseur (1.6.33 / 1.7.30, non sensible) ----
+    // Refroidissement après échec + dernier succès, persistés
+    // par source (clé = empreinte de l'id, commit synchrone) :
+    // sortir/rentrer ne remet plus le compteur à zéro et ne
+    // relance plus de connexion vers un panneau qui vient de
+    // refuser (401/403/429) ou de ne pas répondre. Aucun
+    // identifiant, aucune adresse : codes HTTP et dates seuls.
+
+    private String sessionKey(String sourceId, String field) {
+        String id = sourceId == null ? "" : sourceId;
+        try {
+            byte[] hash = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(id.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8 && i < hash.length; i++) {
+                sb.append(String.format(java.util.Locale.ROOT,
+                        "%02x", hash[i]));
+            }
+            return "session_" + field + "_" + sb;
+        } catch (Exception e) {
+            return "session_" + field + "_" + id.hashCode();
+        }
+    }
+
+    /** Fin du refroidissement (epoch ms, 0 = aucun). */
+    public long sessionCooldownUntilMs(String sourceId) {
+        try {
+            return plain.getLong(
+                    sessionKey(sourceId, "cooldown_until"), 0L);
+        } catch (ClassCastException e) {
+            return 0L;
+        }
+    }
+
+    /** Dernier code HTTP d'échec fournisseur (-1 = aucun). */
+    public int sessionLastHttpCode(String sourceId) {
+        try {
+            return plain.getInt(
+                    sessionKey(sourceId, "last_http"), -1);
+        } catch (ClassCastException e) {
+            return -1;
+        }
+    }
+
+    /** Dernière connexion fournisseur réussie (epoch ms). */
+    public long sessionLastSuccessMs(String sourceId) {
+        try {
+            return plain.getLong(
+                    sessionKey(sourceId, "last_success"), 0L);
+        } catch (ClassCastException e) {
+            return 0L;
+        }
+    }
+
+    /** Échec fournisseur : refroidissement persisté tout de
+     *  suite (commit), même si l'app est fermée dans la seconde. */
+    public void recordSessionFailure(String sourceId, int httpCode,
+                                     long cooldownUntilMs) {
+        plain.edit()
+                .putLong(sessionKey(sourceId, "cooldown_until"),
+                        Math.max(0L, cooldownUntilMs))
+                .putInt(sessionKey(sourceId, "last_http"), httpCode)
+                .commit();
+    }
+
+    /** Succès fournisseur : refroidissement effacé, date gardée. */
+    public void recordSessionSuccess(String sourceId, long nowMs) {
+        plain.edit()
+                .putLong(sessionKey(sourceId, "cooldown_until"), 0L)
+                .putInt(sessionKey(sourceId, "last_http"), -1)
+                .putLong(sessionKey(sourceId, "last_success"), nowMs)
+                .commit();
+    }
+
+    /** Source modifiée/supprimée : état de session oublié. */
+    public void clearSessionState(String sourceId) {
+        plain.edit()
+                .remove(sessionKey(sourceId, "cooldown_until"))
+                .remove(sessionKey(sourceId, "last_http"))
+                .remove(sessionKey(sourceId, "last_success"))
+                .commit();
+    }
+
     // ---- Vérificateur de mise à jour (1.6.1, non sensible) ----
 
     /** Dernière vérification automatique (epoch ms, 0 = jamais). */

@@ -125,8 +125,8 @@ for zip in "${COMPILED_RES[@]}"; do RES_ARGS+=(-R "$zip"); done
   --auto-add-overlay \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 39 \
-  --version-name 1.6.31
+  --version-code 42 \
+  --version-name 1.6.34
 
 # --- Compilation Java ------------------------------------------------------
 find app/src/main/java "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"

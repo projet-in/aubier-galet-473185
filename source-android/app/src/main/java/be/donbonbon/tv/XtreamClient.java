@@ -56,7 +56,11 @@ public final class XtreamClient {
          *  repli et le réessai à l'ouverture de l'onglet. */
         public boolean vodComplete = false;
         public boolean seriesComplete = false;
-        /** Détail sanitisé d'échec Films/Séries, ou "". */
+        /** Direct complet ? (1.6.32 : un échec chaînes ne
+         *  détruit plus Films/Séries déjà chargés.) */
+        public boolean liveComplete = false;
+        /** Détail sanitisé d'échec par section, ou "". */
+        public String liveError = "";
         public String vodError = "";
         public String seriesError = "";
         /** Catégories (id -> nom), chargées d'emblée car légères. */
@@ -65,6 +69,15 @@ public final class XtreamClient {
         public Map<String, String> seriesCategories = new HashMap<>();
         /** Avertissement non fatal à montrer (troncature…), ou "". */
         public String warning = "";
+    }
+
+    /** Section terminée (réussie ou en échec signalé dans le
+     *  résultat partiel), appelée dès qu'elle est connue —
+     *  Direct d'abord — sans attendre les autres sections
+     *  (1.6.32). L'appelant applique/cache cette seule
+     *  section et débloque l'interface si elle est utilisable. */
+    public interface SectionCallback {
+        void onSection(String section, Result partial);
     }
 
     /** Un programme passé proposé en replay par le fournisseur. */
@@ -122,7 +135,7 @@ public final class XtreamClient {
                     "connexion à la source",
                     Math.max(1, maxAttempts), live,
                     cancelled, listener,
-                    started + LoadWatchdog.CONNECTION_MS - 5_000L,
+                    started + LoadWatchdog.CONNECTION_MS,
                     (attempt, max) -> {
                         if (live != null) {
                             live.beginStage("connexion à la source",
@@ -137,8 +150,7 @@ public final class XtreamClient {
                                 Math.min(System.currentTimeMillis()
                                         + CatalogFetch.DEADLINE_SMALL_MS,
                                         started
-                                                + LoadWatchdog.CONNECTION_MS
-                                                - 5_000L));
+                                                + LoadWatchdog.CONNECTION_MS));
                         JSONObject auth;
                         try {
                             auth = new JSONObject(authJson);
@@ -255,11 +267,28 @@ public final class XtreamClient {
                               CatalogFetch.Listener listener,
                               int parallelism, int maxAttempts)
             throws Exception {
+        return loadCatalog(s, liveProgress, filmsProgress,
+                seriesProgress, cancelled, listener, parallelism,
+                maxAttempts, null);
+    }
+
+    /** Comme ci-dessus + callback par section (1.6.32). */
+    public static Result loadCatalog(Source s,
+                              CatalogFetch.LiveProgress liveProgress,
+                              CatalogFetch.LiveProgress filmsProgress,
+                              CatalogFetch.LiveProgress seriesProgress,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener,
+                              int parallelism, int maxAttempts,
+                              SectionCallback sectionCallback)
+            throws Exception {
         final int attempts = Math.max(1, maxAttempts);
         final int optionalAttempts = Math.min(
                 CatalogFetch.MAX_ATTEMPTS_OPTIONAL, attempts);
-        ExecutorService pool = Executors.newFixedThreadPool(
-                Math.max(1, Math.min(PARALLEL_REQUESTS, parallelism)),
+        // 1.6.33 : séquentiel strict toujours, quel que soit
+        // l'appelant (panneau à 1 connexion ; les sections
+        // parallèles smartphone se refusaient mutuellement).
+        ExecutorService pool = Executors.newFixedThreadPool(1,
                 runnable -> {
                     Thread thread = new Thread(runnable,
                             "donbonbon-catalogue");
@@ -267,13 +296,29 @@ public final class XtreamClient {
                     return thread;
                 });
         try {
-            // Gros flux d'abord : ils occupent le pool pendant que
-            // les petites catégories attendent un créneau.
+            // 1.6.32 : par section, catégories (petites) juste
+            // avant son flux, Direct en premier. En séquentiel
+            // (Formuler/secours, panneau 1 connexion) les
+            // chaînes sont donc connues/appliquées avant même
+            // de demander Films, et les catégories séries ne
+            // sont plus reléguées après trois gros flux.
+            // Direct : 1 seul essai, borné court (voir
+            // streamsOnce) ; son échec ne bloque rien d'autre.
+            Future<Map<String, String>> liveCatsFuture = pool.submit(
+                    () -> categories(s, "get_live_categories",
+                            "Direct", "catégories du direct",
+                            1, liveProgress,
+                            cancelled, listener));
             Future<StreamsResult> liveFuture = pool.submit(
                     () -> streams(s, "get_live_streams", null, false,
                             MAX_LIVE, "", "Direct",
                             "réception des chaînes",
-                            attempts, liveProgress,
+                            1, liveProgress,
+                            cancelled, listener));
+            Future<Map<String, String>> vodCatsFuture = pool.submit(
+                    () -> categories(s, "get_vod_categories",
+                            "Films", "catégories films",
+                            optionalAttempts, filmsProgress,
                             cancelled, listener));
             Future<StreamsResult> vodFuture = pool.submit(
                     () -> streams(s, "get_vod_streams", null, true,
@@ -281,75 +326,85 @@ public final class XtreamClient {
                             "réception des films",
                             attempts, filmsProgress,
                             cancelled, listener));
-            Future<List<Channel>> seriesFuture = pool.submit(
-                    () -> loadSeries(s, null, "", seriesProgress,
-                            cancelled, listener, attempts));
-            Future<Map<String, String>> liveCatsFuture = pool.submit(
-                    () -> categories(s, "get_live_categories",
-                            "Direct", "catégories du direct",
-                            attempts, null,
-                            cancelled, listener));
-            Future<Map<String, String>> vodCatsFuture = pool.submit(
-                    () -> categories(s, "get_vod_categories",
-                            "Films", "catégories films",
-                            optionalAttempts, null,
-                            cancelled, listener));
             Future<Map<String, String>> seriesCatsFuture = pool.submit(
                     () -> categories(s, "get_series_categories",
                             "Séries", "catégories séries",
-                            optionalAttempts, null,
+                            optionalAttempts, seriesProgress,
                             cancelled, listener));
+            Future<List<Channel>> seriesFuture = pool.submit(
+                    () -> loadSeries(s, null, "", seriesProgress,
+                            cancelled, listener, attempts));
 
             Result result = new Result();
-            // Direct fatal : échec = échec du chargement, les
-            // autres requêtes sont annulées au mieux.
+            // 1.6.32 : aucune section n'est fatale aux autres.
+            // Avant, un échec Direct (flux ou catégories, en
+            // dernier en séquentiel) annulait/jetait Films et
+            // Séries pourtant chargés — retour David secours :
+            // « films puis séries OK, catalogue chaînes
+            // échoue » et tout était perdu. Chaque section en
+            // échec est signalée, l'appelant conserve son
+            // repli pour elle seule. Seule l'annulation
+            // utilisateur propage.
             try {
                 StreamsResult liveStreams = await(liveFuture);
                 result.live = liveStreams.channels;
+                result.liveComplete = true;
                 if (liveStreams.truncated) {
                     result.warning = "Catalogue direct très "
                             + "volumineux : seules les " + MAX_LIVE
                             + " premières chaînes sont chargées.";
                 }
-                result.liveCategories = await(liveCatsFuture);
-            } catch (Exception e) {
-                vodFuture.cancel(true);
-                seriesFuture.cancel(true);
-                vodCatsFuture.cancel(true);
-                seriesCatsFuture.cancel(true);
+            } catch (CatalogFetch.CancelledException e) {
                 throw e;
+            } catch (Throwable e) {
+                result.liveError = errorDetail(e);
             }
-            assignGroups(result.live, result.liveCategories);
-
-            // Films/Séries non fatals, comme le préchargement
-            // séquentiel d'avant : repli conservé, réessai onglet.
+            // Catégories best-effort par section (Direct
+            // compris : get_live_categories en échec ne tue
+            // plus les chaînes), assignées avant callback
+            // pour que la section appliquée ait ses rangées.
+            result.liveCategories = awaitOptional(liveCatsFuture);
+            assignAndJournal(result.live, result.liveCategories,
+                    "Direct", listener);
+            notifySection(sectionCallback, "Direct", result);
             try {
                 result.vod = await(vodFuture).channels;
                 result.vodComplete = true;
             } catch (CatalogFetch.CancelledException e) {
                 throw e;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 result.vodError = errorDetail(e);
             }
+            result.vodCategories = awaitOptional(vodCatsFuture);
+            assignAndJournal(result.vod, result.vodCategories,
+                    "Films", listener);
+            notifySection(sectionCallback, "Films", result);
             try {
                 result.series = await(seriesFuture);
                 result.seriesComplete = true;
             } catch (CatalogFetch.CancelledException e) {
                 throw e;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 result.seriesError = errorDetail(e);
             }
-            result.vodCategories = awaitOptional(vodCatsFuture);
             result.seriesCategories = awaitOptional(seriesCatsFuture);
-            if (result.vodComplete) {
-                assignGroups(result.vod, result.vodCategories);
-            }
-            if (result.seriesComplete) {
-                assignGroups(result.series, result.seriesCategories);
-            }
+            assignAndJournal(result.series, result.seriesCategories,
+                    "Séries", listener);
+            notifySection(sectionCallback, "Séries", result);
             return result;
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    private static void notifySection(SectionCallback callback,
+                                      String section, Result result) {
+        if (callback == null) return;
+        try {
+            callback.onSection(section, result);
+        } catch (Throwable ignored) {
+            // L'application d'une section ne doit jamais
+            // empêcher les suivantes de se charger.
         }
     }
 
@@ -382,19 +437,66 @@ public final class XtreamClient {
     }
 
     /** Détail d'échec section, sanitisé (messages CatalogFetch). */
-    private static String errorDetail(Exception e) {
+    private static String errorDetail(Throwable e) {
+        if (e instanceof OutOfMemoryError) {
+            return "Section trop volumineuse pour la mémoire "
+                    + "de l'appareil ; les autres sections "
+                    + "restent utilisables.";
+        }
         String message = e.getMessage();
         return message == null || message.isEmpty()
                 ? "Chargement de la section impossible." : message;
     }
 
-    /** Noms de catégories assignés après jonction parallèle. */
-    private static void assignGroups(List<Channel> channels,
+    /** Statistiques sanitisées d'une requête (journal 1.6.32). */
+    private static final class Stats {
+        int status = -1;
+        long bytes = 0;
+        int count = 0;
+        long startedMs = System.currentTimeMillis();
+    }
+
+    private static void journalStep(
+            CatalogFetch.Listener listener, String section,
+            String request, Stats stats, Throwable error) {
+        if (listener == null) return;
+        listener.onStep(section, request, stats.status,
+                stats.bytes, stats.count,
+                System.currentTimeMillis() - stats.startedMs,
+                error);
+    }
+
+    /** Noms de catégories assignés après jonction parallèle.
+     *  Rend le nombre d'entrées ayant reçu un nom de
+     *  catégorie (journal/diagnostic rangées, 1.6.32). */
+    public static int assignGroups(List<Channel> channels,
                                      Map<String, String> cats) {
-        if (channels == null || cats == null || cats.isEmpty()) return;
+        if (channels == null || cats == null || cats.isEmpty()) {
+            return 0;
+        }
+        int assigned = 0;
         for (Channel c : channels) {
             String group = cats.get(c.categoryId);
-            if (group != null) c.group = group;
+            if (group != null && !group.trim().isEmpty()) {
+                c.group = group;
+                assigned++;
+            }
+        }
+        return assigned;
+    }
+
+    private static void assignAndJournal(
+            List<Channel> channels, Map<String, String> cats,
+            String section, CatalogFetch.Listener listener) {
+        int assigned = assignGroups(channels, cats);
+        if (listener != null) {
+            Stats stats = new Stats();
+            stats.count = assigned;
+            journalStep(listener, section,
+                    "categories_assignees_sur_"
+                            + (channels == null ? 0
+                                    : channels.size()),
+                    stats, null);
         }
     }
 
@@ -446,13 +548,30 @@ public final class XtreamClient {
                         live.beginStage("réception des séries",
                                 attempt, max);
                     }
-                    return loadSeriesOnce(s, cats, categoryId, live);
+                    Stats stats = new Stats();
+                    try {
+                        List<Channel> out = loadSeriesOnce(
+                                s, cats, categoryId, live, stats);
+                        stats.count = out.size();
+                        journalStep(listener, "Séries",
+                                "get_series", stats, null);
+                        return out;
+                    } catch (Throwable e) {
+                        if (live != null) {
+                            stats.bytes = Math.max(stats.bytes,
+                                    live.bytes());
+                        }
+                        journalStep(listener, "Séries",
+                                "get_series", stats, e);
+                        throw e;
+                    }
                 });
     }
 
     private static List<Channel> loadSeriesOnce(
             Source s, Map<String, String> cats, String categoryId,
-            CatalogFetch.LiveProgress live) throws Exception {
+            CatalogFetch.LiveProgress live, Stats stats)
+            throws Exception {
         List<Channel> out = new ArrayList<>();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 "get_series", "category_id", categoryId);
@@ -466,6 +585,7 @@ public final class XtreamClient {
                                      + CatalogFetch.DEADLINE_LARGE_MS),
                              MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8), 32768))) {
+            stats.status = response.statusCode;
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -473,6 +593,7 @@ public final class XtreamClient {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
+                stats.bytes = response.bytesRead();
                 return out;
             }
             reader.beginArray();
@@ -518,7 +639,8 @@ public final class XtreamClient {
                             logo = nextStringLenient(reader, MAX_LOGO_CHARS);
                             break;
                         case "category_id":
-                            catId = nextStringLenient(reader, MAX_ID_CHARS);
+                        case "category_ids":
+                            catId = nextCategoryId(reader);
                             break;
                         case "added":
                             added = nextStringLenient(reader, 64);
@@ -569,6 +691,7 @@ public final class XtreamClient {
                     live.setItems(out.size());
                 }
             }
+            stats.bytes = response.bytesRead();
         }
         if (live != null) live.setItems(out.size());
         return out;
@@ -1052,18 +1175,33 @@ public final class XtreamClient {
                     if (live != null) {
                         live.beginStage(stage, attempt, max);
                     }
-                    return categoriesOnce(s, action, live);
+                    Stats stats = new Stats();
+                    try {
+                        Map<String, String> out =
+                                categoriesOnce(s, action, live, stats);
+                        stats.count = out.size();
+                        journalStep(listener, section, action,
+                                stats, null);
+                        return out;
+                    } catch (Throwable e) {
+                        journalStep(listener, section, action,
+                                stats, e);
+                        throw e;
+                    }
                 });
     }
 
     private static Map<String, String> categoriesOnce(
-            Source s, String action, CatalogFetch.LiveProgress live)
-            throws Exception {
+            Source s, String action, CatalogFetch.LiveProgress live,
+            Stats stats) throws Exception {
         Map<String, String> map = new HashMap<>();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password, action);
+        int readTimeout = "get_live_categories".equals(action)
+                ? CatalogFetch.READ_TIMEOUT_LIVE_MS
+                : CatalogFetch.READ_TIMEOUT_MS;
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
-                        CatalogFetch.READ_TIMEOUT_MS);
+                        readTimeout);
              JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
@@ -1071,6 +1209,7 @@ public final class XtreamClient {
                                      + CatalogFetch.DEADLINE_SMALL_MS),
                              MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8), 32768))) {
+            stats.status = response.statusCode;
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -1078,6 +1217,7 @@ public final class XtreamClient {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
+                stats.bytes = response.bytesRead();
                 return map;
             }
             reader.beginArray();
@@ -1092,8 +1232,9 @@ public final class XtreamClient {
                 reader.beginObject();
                 while (reader.hasNext()) {
                     String key = reader.nextName();
-                    if ("category_id".equals(key)) {
-                        id = nextStringLenient(reader, MAX_ID_CHARS);
+                    if ("category_id".equals(key)
+                            || "category_ids".equals(key)) {
+                        id = nextCategoryId(reader);
                     } else if ("category_name".equals(key)) {
                         name = nextStringLenient(reader, MAX_NAME_CHARS);
                     } else {
@@ -1106,6 +1247,7 @@ public final class XtreamClient {
                     live.setItems(map.size());
                 }
             }
+            stats.bytes = response.bytesRead();
         }
         if (live != null) live.setItems(map.size());
         return map;
@@ -1128,15 +1270,32 @@ public final class XtreamClient {
                     if (live != null) {
                         live.beginStage(stage, attempt, max);
                     }
-                    return streamsOnce(s, action, cats, vod,
-                            maxEntries, categoryId, live);
+                    Stats stats = new Stats();
+                    try {
+                        StreamsResult out = streamsOnce(s, action,
+                                cats, vod, maxEntries, categoryId,
+                                live, stats);
+                        stats.count = out.channels.size();
+                        journalStep(listener, section, action,
+                                stats, null);
+                        return out;
+                    } catch (Throwable e) {
+                        if (live != null) {
+                            stats.bytes = Math.max(stats.bytes,
+                                    live.bytes());
+                        }
+                        journalStep(listener, section, action,
+                                stats, e);
+                        throw e;
+                    }
                 });
     }
 
     private static StreamsResult streamsOnce(
             Source s, String action, Map<String, String> cats,
             boolean vod, int maxEntries, String categoryId,
-            CatalogFetch.LiveProgress live) throws Exception {
+            CatalogFetch.LiveProgress live, Stats stats)
+            throws Exception {
         StreamsResult result = new StreamsResult();
         result.channels.ensureCapacity(4096);
         // Préfixes d'URL calculés une fois (1.6.12), pas par item.
@@ -1146,16 +1305,28 @@ public final class XtreamClient {
                 s.server, s.username, s.password, false);
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 action, "category_id", categoryId);
+        // Direct borné court (1.6.32, retour Formuler :
+        // auth ~0,25 s mais catalogue ~194-210 s) : silence
+        // 20 s, essai entier 30 s, 1 seul essai (loadCatalog).
+        // Échec = section Direct seule, cache conservé,
+        // Films/Séries continuent. Films garde 20 s/90 s.
+        int readTimeout = vod
+                ? CatalogFetch.READ_TIMEOUT_LARGE_MS
+                : CatalogFetch.READ_TIMEOUT_LIVE_MS;
+        long deadlineMs = vod
+                ? CatalogFetch.DEADLINE_LARGE_MS
+                : CatalogFetch.DEADLINE_LIVE_MS;
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
-                        CatalogFetch.READ_TIMEOUT_LARGE_MS);
+                        readTimeout);
              JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
-                                     + CatalogFetch.DEADLINE_LARGE_MS),
+                                     + deadlineMs),
                              MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8), 32768))) {
+            stats.status = response.statusCode;
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -1163,6 +1334,7 @@ public final class XtreamClient {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
+                stats.bytes = response.bytesRead();
                 return result;
             }
             reader.beginArray();
@@ -1198,13 +1370,28 @@ public final class XtreamClient {
                     switch (key) {
                         case "cast":
                         case "actors":
-                            cast = nextStringLenient(reader, 1000);
+                            // Direct : métadonnées fiche inutiles,
+                            // ne pas les allouer (mémoire
+                            // Formuler, 1.6.32).
+                            if (vod) {
+                                cast = nextStringLenient(reader, 1000);
+                            } else {
+                                reader.skipValue();
+                            }
                             break;
                         case "director":
-                            director = nextStringLenient(reader, 300);
+                            if (vod) {
+                                director = nextStringLenient(reader, 300);
+                            } else {
+                                reader.skipValue();
+                            }
                             break;
                         case "genre":
-                            genre = nextStringLenient(reader, 300);
+                            if (vod) {
+                                genre = nextStringLenient(reader, 300);
+                            } else {
+                                reader.skipValue();
+                            }
                             break;
                         case "stream_id":
                             streamId = nextStringLenient(reader, MAX_ID_CHARS);
@@ -1219,7 +1406,8 @@ public final class XtreamClient {
                             tvgId = nextStringLenient(reader, MAX_ID_CHARS);
                             break;
                         case "category_id":
-                            catId = nextStringLenient(reader, MAX_ID_CHARS);
+                        case "category_ids":
+                            catId = nextCategoryId(reader);
                             break;
                         case "container_extension":
                             extension = nextStringLenient(reader, 16);
@@ -1298,9 +1486,37 @@ public final class XtreamClient {
                     live.setItems(result.channels.size());
                 }
             }
+            stats.bytes = response.bytesRead();
         }
         if (live != null) live.setItems(result.channels.size());
         return result;
+    }
+
+    /**
+     * category_id Xtream (1.6.32) : scalaire chez la plupart
+     * des panneaux, mais tableau ({@code "category_id":[12]})
+     * ou {@code category_ids} chez d'autres, surtout en
+     * séries. Avant, un tableau était ignoré en silence :
+     * catégorie vide, Séries toutes en « Autre » alors que
+     * Films (scalaire) avait ses rangées. Premier élément
+     * scalaire retenu, reste ignoré borné.
+     */
+    private static String nextCategoryId(JsonReader reader)
+            throws Exception {
+        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+            String first = "";
+            reader.beginArray();
+            while (reader.hasNext()) {
+                if (first.isEmpty()) {
+                    first = nextStringLenient(reader, MAX_ID_CHARS);
+                } else {
+                    reader.skipValue();
+                }
+            }
+            reader.endArray();
+            return first.trim();
+        }
+        return nextStringLenient(reader, MAX_ID_CHARS).trim();
     }
 
     /**

@@ -205,13 +205,49 @@ public final class SeriesGrouping {
         }
     }
 
+    /** Groupe réel le plus fréquent ; à défaut le premier
+     *  groupe non vide, sinon vide. */
+    private static String dominantGroup(List<Channel> episodes) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        String firstNonEmpty = "";
+        for (Channel ep : episodes) {
+            String g = ep.group == null ? "" : ep.group.trim();
+            if (g.isEmpty()) continue;
+            if (firstNonEmpty.isEmpty()) firstNonEmpty = g;
+            if (!CatalogRows.isCatchAllCategory(g)) {
+                counts.merge(g, 1, Integer::sum);
+            }
+        }
+        String best = "";
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (e.getValue() > bestCount) {
+                best = e.getKey();
+                bestCount = e.getValue();
+            }
+        }
+        return best.isEmpty() ? firstNonEmpty : best;
+    }
+
     private static Channel buildContainer(Parsed rep,
                                           List<Channel> episodes,
                                           boolean archive) {
         Channel first = episodes.get(0);
         Channel container = new Channel();
         container.name = rep.seriesTitle;
-        container.group = first.group;
+        // 1.6.32 : catégorie du conteneur = groupe réel le
+        // plus fréquent des épisodes (avant : groupe du 1er
+        // épisode, souvent « Autre »/vide alors que les
+        // autres épisodes portent la vraie catégorie, d'où
+        // des Séries M3U sans rangées catégories). Genre
+        // repris du premier épisode qui en donne un.
+        container.group = dominantGroup(episodes);
+        for (Channel ep : episodes) {
+            if (ep.genre != null && !ep.genre.trim().isEmpty()) {
+                container.genre = ep.genre;
+                break;
+            }
+        }
         container.sourceId = first.sourceId;
         container.series = true;
         container.groupedSeries = true;

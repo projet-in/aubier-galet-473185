@@ -13,7 +13,10 @@ package be.donbonbon.tv;
  * panneau à 1 connexion, et réessai automatique d'une section
  * Films/Séries incomplète dès qu'un rendu/onglet repassait.
  *
- * Règles : connexion vérifiée en 45 s maximum, chargement
+ * Règles 1.6.32 : connexion vérifiée en 15 s maximum
+ * (compte à rebours affiché conservé à la demande de David ;
+ * à zéro, sortie vers cache/secours/sources, aucune relance
+ * automatique), chargement
  * total en 240 s maximum (section relancée : 150 s), lecture
  * du cache local en 90 s maximum. Au-delà, l'écran se débloque
  * toujours : cache/ancien catalogue conservé et utilisable,
@@ -24,13 +27,29 @@ package be.donbonbon.tv;
 public final class LoadWatchdog {
 
     /** Étape 1 (connexion vérifiée) : borne globale. */
-    public static final long CONNECTION_MS = 45_000L;
+    public static final long CONNECTION_MS = 15_000L;
     /** Chargement complet (connexion + catalogue) : borne. */
     public static final long TOTAL_MS = 240_000L;
     /** Section Films/Séries relancée depuis un onglet. */
     public static final long SECTION_MS = 150_000L;
-    /** Lecture/décodage du cache local avant tout réseau. */
+    /** Lecture/décodage du cache local avant tout réseau.
+     *  Borne de dernier recours quand un cache présent est
+     *  anormalement lent à lire ; cache absent ou illisible
+     *  = sortie immédiate de la phase, sans attendre ce
+     *  budget (1.6.34, voir cachePhaseBudgetMs). */
     public static final long CACHE_READ_MS = 90_000L;
+
+    /**
+     * Budget de la phase cache : 0 si aucun cache présent
+     * (on n'entre même pas dans la phase, direction la
+     * connexion et son compte à rebours de 15 s), sinon la
+     * borne de lecture. Un cache présent mais illisible
+     * sort aussi immédiatement dès le résultat de lecture
+     * connu, sans consommer ce budget.
+     */
+    public static long cachePhaseBudgetMs(boolean cachePresent) {
+        return cachePresent ? CACHE_READ_MS : 0L;
+    }
     /** Pas de réessai automatique d'une section en échec
      *  avant ce délai (anti-boucle écran connexion). */
     public static final long AUTO_RETRY_COOLDOWN_MS = 90_000L;
@@ -64,7 +83,11 @@ public final class LoadWatchdog {
      */
     public static boolean sectionAutoRetryAllowed(
             long lastFailureMs) {
-        return lastFailureMs <= 0;
+        // 1.6.33 : jamais, même sans échec connu. Après une
+        // réouverture sur cache partiel, lastFailureMs repartait
+        // à 0 (mémoire) et l'ouverture d'un onglet relançait
+        // authentification + section. Seul Actualiser relance.
+        return false;
     }
 
     /** Réessai automatique autorisé ? Non pendant le

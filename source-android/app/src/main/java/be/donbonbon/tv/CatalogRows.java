@@ -86,9 +86,21 @@ public final class CatalogRows {
                     capped(dated, maxSpecial)));
         }
         // Rangées par catégorie (tri par langue ci-dessous).
+        // 1.6.32 : catégorie absente/fourre-tout (catégories
+        // séries non reçues, « Autre » partout ou pour une
+        // partie des titres alors que Films a ses rangées) :
+        // regrouper ces titres par premier genre fourni.
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
         for (Channel c : displayed) {
             String group = c.group == null ? "" : c.group.trim();
+            // Par titre : catégorie fourre-tout/absente mais
+            // genre fournisseur présent = rangée du genre,
+            // même si d'autres titres ont leur catégorie
+            // (séries 1.6.32, plus seulement Récents+Autre).
+            if (group.isEmpty() || isCatchAllCategory(group)) {
+                String genre = firstGenre(c.genre);
+                if (!genre.isEmpty()) group = genre;
+            }
             if (group.isEmpty()) group = "Autres";
             List<Channel> bucket = byCategory.get(group);
             if (bucket == null) {
@@ -194,6 +206,16 @@ public final class CatalogRows {
                 || w.equals("uncategorized")
                 || w.equals("uncategorised")
                 || w.equals("general") || w.equals("generale");
+    }
+
+    /** Premier genre d'une liste fournisseur (« Action,
+     *  Drame » -> « Action »), borné, vide si inexploitable
+     *  ou lui-même fourre-tout. */
+    static String firstGenre(String genre) {
+        if (genre == null) return "";
+        String first = genre.split("[,;/|]")[0].trim();
+        if (first.length() > 60) first = first.substring(0, 60).trim();
+        return isCatchAllCategory(first) ? "" : first;
     }
 
     /** Favoris/récents restreints aux éléments affichés (même clé),

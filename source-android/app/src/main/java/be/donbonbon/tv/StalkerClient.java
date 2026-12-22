@@ -99,7 +99,7 @@ public final class StalkerClient {
             candidateIndex++;
             checkCancelled(cancelled);
             if (System.currentTimeMillis() - started
-                    >= LoadWatchdog.CONNECTION_MS - 5_000L) {
+                    >= LoadWatchdog.CONNECTION_MS) {
                 break; // borne globale connexion (1.6.30)
             }
             if (live != null) {
@@ -110,14 +110,14 @@ public final class StalkerClient {
                 String handshake = Net.getTextWithHeaders(
                         StalkerProtocol.handshakeUrl(loadPhp),
                         MAX_SMALL_CHARS,
-                        4_000, 8_000,
+                        3_000, 6_000,
                         StalkerProtocol.headers(mac, ""));
                 String token = StalkerProtocol.handshakeToken(
                         handshake);
                 String profileJson = Net.getTextWithHeaders(
                         StalkerProtocol.profileUrl(loadPhp),
                         MAX_SMALL_CHARS,
-                        4_000, 8_000,
+                        3_000, 6_000,
                         StalkerProtocol.headers(mac, token));
                 StalkerProtocol.Profile profile =
                         StalkerProtocol.parseProfile(profileJson);
@@ -205,10 +205,37 @@ public final class StalkerClient {
             CatalogFetch.LiveProgress liveSeries,
             BooleanSupplier cancelled, int parallelism)
             throws Exception {
+        return loadCatalog(s, liveDirect, liveFilms, liveSeries,
+                cancelled, parallelism, null);
+    }
+
+    public static XtreamClient.Result loadCatalog(
+            Source s, CatalogFetch.LiveProgress liveDirect,
+            CatalogFetch.LiveProgress liveFilms,
+            CatalogFetch.LiveProgress liveSeries,
+            BooleanSupplier cancelled, int parallelism,
+            XtreamClient.SectionCallback sectionCallback)
+            throws Exception {
+        // 1.6.33 : tout le catalogue portail sous le verrou
+        // fournisseur global (aucune requête parallèle).
+        return CatalogFetch.runExclusive(cancelled, () ->
+                loadCatalogLocked(s, liveDirect, liveFilms,
+                        liveSeries, cancelled, parallelism,
+                        sectionCallback));
+    }
+
+    private static XtreamClient.Result loadCatalogLocked(
+            Source s, CatalogFetch.LiveProgress liveDirect,
+            CatalogFetch.LiveProgress liveFilms,
+            CatalogFetch.LiveProgress liveSeries,
+            BooleanSupplier cancelled, int parallelism,
+            XtreamClient.SectionCallback sectionCallback)
+            throws Exception {
         Session session = requireSession(s, cancelled);
         String origin = StalkerProtocol.originOf(session.loadPhp);
         XtreamClient.Result result = new XtreamClient.Result();
-        int sections = Math.max(1, Math.min(3, parallelism));
+        // 1.6.33 : séquentiel strict toujours (1 connexion).
+        int sections = 1;
         // 1.6.31 : séquentiel simple = aussi pages et genres
         // en séquentiel (avant, genres + pages partaient en
         // parallèle même avec parallelism=1, concurrence
@@ -232,24 +259,41 @@ public final class StalkerClient {
                         sequential);
                 return null;
             });
-            // Direct fatal, Films/Séries non fatals.
+            // 1.6.32 : aucune section fatale aux autres,
+            // callback dès chaque section connue (Direct
+            // d'abord), comme Xtream.
             try {
                 liveFuture.get();
+                result.liveComplete = true;
             } catch (Exception e) {
-                filmsFuture.cancel(true);
-                seriesFuture.cancel(true);
                 Throwable cause = e.getCause();
-                if (cause instanceof Exception) {
-                    throw (Exception) cause;
+                if (cause instanceof CatalogFetch
+                        .CancelledException) {
+                    throw (CatalogFetch.CancelledException) cause;
                 }
-                throw e;
+                result.liveError = "Direct non chargé depuis le "
+                        + "portail Stalker ; les autres sections "
+                        + "et le cache restent utilisables.";
             }
+            notifySection(sectionCallback, "Direct", result);
             filmsFuture.get();
+            notifySection(sectionCallback, "Films", result);
             seriesFuture.get();
+            notifySection(sectionCallback, "Séries", result);
         } finally {
             pool.shutdownNow();
         }
         return result;
+    }
+
+    private static void notifySection(
+            XtreamClient.SectionCallback callback, String section,
+            XtreamClient.Result result) {
+        if (callback == null) return;
+        try {
+            callback.onSection(section, result);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void loadLive(Source s, Session session,
@@ -505,6 +549,14 @@ public final class StalkerClient {
     private static String createLinkDeduped(Source s,
                                             Channel channel)
             throws Exception {
+        // 1.6.33 : create_link sous le verrou fournisseur global.
+        return CatalogFetch.runExclusive(null,
+                () -> createLinkLocked(s, channel));
+    }
+
+    private static String createLinkLocked(Source s,
+                                            Channel channel)
+            throws Exception {
         Session session = requireSession(s, null);
         try {
             return createLinkOnce(s, session, channel);
@@ -535,6 +587,10 @@ public final class StalkerClient {
 
     /** EPG du portail (get_epg_info), si fourni. */
     public static Epg loadEpg(Source s) throws Exception {
+        return CatalogFetch.runExclusive(null, () -> loadEpgLocked(s));
+    }
+
+    private static Epg loadEpgLocked(Source s) throws Exception {
         Session session = requireSession(s, null);
         String json = get(s, session,
                 StalkerProtocol.epgUrl(session.loadPhp, 24),

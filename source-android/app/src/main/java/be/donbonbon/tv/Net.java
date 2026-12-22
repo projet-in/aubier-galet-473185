@@ -44,17 +44,53 @@ public final class Net {
     /** Erreur HTTP avec son code, sans URL dans le message. */
     public static class HttpException extends IOException {
         public final int code;
+        /** Retry-After serveur en ms (429), 0 si absent. */
+        public final long retryAfterMs;
 
         public HttpException(int code) {
+            this(code, 0L);
+        }
+
+        public HttpException(int code, long retryAfterMs) {
             super("HTTP " + code);
             this.code = code;
+            this.retryAfterMs = Math.max(0L, retryAfterMs);
         }
+    }
+
+    // 1.6.33 : registre des réponses ouvertes, pour fermer
+    // proprement TOUS les sockets à la sortie/annulation.
+    // Avant, quitter pendant un chargement laissait le fil (et
+    // sa connexion fournisseur) vivre dans le processus ; la
+    // réouverture ouvrait une 2e connexion vers un panneau à
+    // 1 connexion qui n'avait pas libéré la première.
+    private static final java.util.Set<Response> OPEN =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
+
+    /** Ferme toutes les réponses HTTP ouvertes (disconnect).
+     *  Rend le nombre de sockets fermés. */
+    public static int closeAllOpen() {
+        int closed = 0;
+        for (Response response
+                : new java.util.ArrayList<>(OPEN)) {
+            response.close();
+            closed++;
+        }
+        return closed;
+    }
+
+    /** Nombre de réponses HTTP actuellement ouvertes. */
+    public static int openCount() {
+        return OPEN.size();
     }
 
     /** Réponse HTTP en flux : à fermer après usage (try-with-resources). */
     public static final class Response implements Closeable {
         private final HttpURLConnection conn;
         public final InputStream stream;
+        /** Statut HTTP de la réponse (journal sanitisé 1.6.32). */
+        public final int statusCode;
         /** Taille annoncée par le serveur (octets bruts, avant
          *  décompression), ou -1 si non annoncée. */
         public final long contentLength;
@@ -63,11 +99,13 @@ public final class Net {
         volatile boolean eof;
 
         private Response(HttpURLConnection conn, InputStream stream,
-                         long contentLength, AtomicLong bytesRead) {
+                         long contentLength, AtomicLong bytesRead,
+                         int statusCode) {
             this.conn = conn;
             this.stream = stream;
             this.contentLength = contentLength;
             this.bytesRead = bytesRead;
+            this.statusCode = statusCode;
         }
 
         /** Octets bruts déjà reçus du réseau (progression réelle,
@@ -78,13 +116,18 @@ public final class Net {
 
         @Override
         public void close() {
+            OPEN.remove(this);
             try {
                 stream.close();
             } catch (Exception ignored) {
             }
             // 1.6.30 : toujours disconnect (voir ci-dessus),
-            // même réponse entièrement lue.
-            conn.disconnect();
+            // même réponse entièrement lue. Libère la session
+            // côté fournisseur dès la fin de la requête.
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -152,11 +195,26 @@ public final class Net {
         conn.setRequestProperty("Pragma", "no-cache");
         conn.setRequestProperty("Accept-Encoding", "gzip");
         conn.setRequestProperty("Connection", "close");
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            conn.disconnect();
-            throw new HttpException(code);
+        int code;
+        try {
+            code = conn.getResponseCode();
+        } catch (Exception e) {
+            // 1.6.33 : aucun socket orphelin sur échec d'ouverture.
+            try { conn.disconnect(); } catch (Exception ignored) {}
+            throw e;
         }
+        if (code < 200 || code >= 300) {
+            long retryAfter = SessionPolicy.parseRetryAfterMs(
+                    conn.getHeaderField("Retry-After"));
+            try {
+                InputStream error = conn.getErrorStream();
+                if (error != null) error.close();
+            } catch (Exception ignored) {
+            }
+            try { conn.disconnect(); } catch (Exception ignored) {}
+            throw new HttpException(code, retryAfter);
+        }
+        try {
         long contentLength = conn.getContentLengthLong();
         AtomicLong bytesRead = new AtomicLong(0);
         final Response[] holder = new Response[1];
@@ -201,10 +259,15 @@ public final class Net {
         if (gzip) {
             in = new BufferedInputStream(new GZIPInputStream(in, 32768), 32768);
         }
-        Response response =
-                new Response(conn, in, contentLength, bytesRead);
+        Response response = new Response(conn, in,
+                contentLength, bytesRead, code);
         holder[0] = response;
+        OPEN.add(response);
         return response;
+        } catch (Exception e) {
+            try { conn.disconnect(); } catch (Exception ignored) {}
+            throw e;
+        }
     }
 
     /**

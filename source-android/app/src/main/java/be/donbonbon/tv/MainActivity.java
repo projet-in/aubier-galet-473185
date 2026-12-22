@@ -284,6 +284,11 @@ public class MainActivity extends Activity {
     // chiffré affiché tout de suite puis actualisé. Données
     // seulement : les affiches restent paresseuses.
     private CatalogCache catalogCache;
+    /** Écritures cache sérialisées : un snapshot partiel par
+     *  section (1.6.32) ne peut pas être écrasé par un
+     *  snapshot plus ancien terminé après lui. */
+    private final ExecutorService catalogCacheIo =
+            Executors.newSingleThreadExecutor();
     private final CatalogLoadProgress catalogProgress =
             new CatalogLoadProgress();
     private LinearLayout loadProgressLayout;
@@ -326,7 +331,7 @@ public class MainActivity extends Activity {
     private Button loadingRescueButton;
     private Button loadingJournalButton;
     // Garde-fou global (1.6.30) : jamais d'écran connexion
-    // infini. Voir LoadWatchdog (connexion 45 s, total 240 s,
+    // infini. Voir LoadWatchdog (connexion 15 s, total 240 s,
     // section 150 s, lecture cache 90 s) puis déblocage avec
     // cache conservé + Réessayer/Utiliser le cache/Sources.
     private final Handler loadWatchdogHandler =
@@ -337,7 +342,7 @@ public class MainActivity extends Activity {
     private long loadWatchdogTotalMs;
     // 1.6.31 : budgets par phase (cache / connexion /
     // catalogue), chacun démarrant à sa phase. Avant, le
-    // budget connexion de 45 s démarrait avant la lecture
+    // budget connexion de 15 s démarrait avant la lecture
     // du cache : un cache lent sur Formuler le consommait
     // et le watchdog annulait l'authentification à peine
     // commencée, puis Réessayer relisait le cache (boucle).
@@ -354,10 +359,39 @@ public class MainActivity extends Activity {
             networkLoadsInFlight =
                     new java.util.concurrent.atomic.AtomicInteger();
     private Runnable pendingLoadAfterCurrent;
+    // 1.6.33 : propriétaire global du chargement catalogue,
+    // toutes activités confondues. Sortir/rentrer vite ne crée
+    // plus une 2e connexion pendant que l'ancien fil termine :
+    // la nouvelle activité affiche le cache, sans requête.
+    private static final java.util.concurrent.atomic
+            .AtomicReference<Object> GLOBAL_CATALOG_LOAD =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    /** Source du chargement en cours (état de session persisté). */
+    private volatile Source loadingSessionSource;
+    /** Dernier code HTTP / Retry-After par section (journal et
+     *  refroidissement persisté, sanitisés). */
+    private final int[] catalogLastHttp = {-1, -1, -1};
+    private final long[] catalogLastRetryAfterMs = {0, 0, 0};
+    /** Écriture cache par section (1.6.34) : coalescence par
+     *  section — le dernier snapshot de chaque section
+     *  compte, une section n'en écrase jamais une autre en
+     *  attente, et chacune est persistée immédiatement dès
+     *  qu'elle est chargée (chunks bornés, voir CatalogCache). */
+    private final CatalogCacheCodec.Snapshot[]
+            pendingCacheSnapshots =
+            new CatalogCacheCodec.Snapshot[
+                    CatalogCacheCodec.SECTIONS];
+    private boolean cacheWriteRunning;
+    /** Marqueur de session (1.6.34) : fermeture précédente
+     *  propre/brutale, dernière phase, écriture cache en
+     *  cours — journalisé sanitisé à la réouverture. */
+    private SessionMarker sessionMarker;
+    private final Object sessionMarkerLock = new Object();
     private volatile boolean cacheReadPhase;
     private Runnable pendingLoadFailureDialog;
     /** Dernier échec Films/Séries : pas de réessai automatique
      *  (onglet/rendu/recherche) avant refroidissement. */
+    private volatile long liveSectionFailureMs;
     private volatile long vodSectionFailureMs;
     private volatile long seriesSectionFailureMs;
     // Progression réelle intra-section (1.6.9 / 1.7.6) : étape,
@@ -420,9 +454,34 @@ public class MainActivity extends Activity {
                             durationMs, error));
                     int index = sectionIndex(section);
                     if (index >= 0) {
+                        catalogLastHttp[index] =
+                                CatalogFetch.httpCodeOf(error);
+                        catalogLastRetryAfterMs[index] =
+                                CatalogFetch.retryAfterMsOf(error);
+                    }
+                    if (index >= 0) {
                         catalogErrorDetail[index] =
                                 CatalogFetch.userMessage(section, stage,
                                         attempts, durationMs, error);
+                    }
+                }
+
+                @Override
+                public void onStep(String section, String request,
+                                   int httpStatus, long bytes,
+                                   int count, long durationMs,
+                                   Throwable error) {
+                    // Section exacte + requête exacte en échec
+                    // ou en succès, sanitisées (1.6.32) :
+                    // ex. section=Direct requete=get_live_streams
+                    journalCatalog(CatalogFetch.stepLogLine(
+                            section, request, httpStatus, bytes,
+                            count, durationMs, error));
+                    int index = sectionIndex(section);
+                    if (index >= 0 && httpStatus > 0) {
+                        catalogLastHttp[index] = httpStatus;
+                        catalogLastRetryAfterMs[index] =
+                                CatalogFetch.retryAfterMsOf(error);
                     }
                 }
             };
@@ -518,6 +577,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         installCrashJournal();
+        // Fermeture précédente (1.6.34) : propre, crash, OOM ou
+        // processus tué, dernière phase et écriture cache en
+        // cours — journal sanitisé avant tout chargement.
+        journalPreviousSession();
         try {
             posterPolicy = detectPosterPolicy();
         } catch (Throwable e) {
@@ -557,6 +620,7 @@ public class MainActivity extends Activity {
         try {
             store = new Store(this);
             catalogCache = new CatalogCache(this);
+            catalogCache.setJournal(this::journalCatalog);
             sortFilms = store.catalogSort("films");
             sortSeries = store.catalogSort("series");
             yearFilms = store.catalogYear("films");
@@ -570,7 +634,10 @@ public class MainActivity extends Activity {
                 catch (Throwable ignored) {}
             }
             if (catalogCache == null) {
-                try { catalogCache = new CatalogCache(this); }
+                try {
+                    catalogCache = new CatalogCache(this);
+                    catalogCache.setJournal(this::journalCatalog);
+                }
                 catch (Throwable ignored) {}
             }
         }
@@ -722,6 +789,34 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         try {
+            // 1.6.33 : sortie = annulation réelle du chargement,
+            // fermeture de tous les sockets HTTP (libère la
+            // session fournisseur) et arrêt des fils réseau.
+            // Avant, l'ancien fil continuait dans le processus
+            // et la réouverture ouvrait une connexion parallèle.
+            loadGate.cancel();
+            int closedSockets = Net.closeAllOpen();
+            if (closedSockets > 0) {
+                journalCatalog("session evenement=sortie"
+                        + " sockets_fermes=" + closedSockets);
+            }
+            io.shutdownNow();
+            epgIo.shutdownNow();
+            // 1.6.34 : attendre la fin réelle des écritures
+            // cache par section (borné) avant de marquer la
+            // sortie propre ; catalogCacheIo n'est jamais
+            // arrêté, une écriture en retard finit si le
+            // processus survit, et chaque section déjà validée
+            // est de toute façon persistée.
+            boolean cacheFlushed = flushCatalogCache(8_000L);
+            journalCatalog("session evenement=sortie"
+                    + " cache_valide=" + (cacheFlushed
+                            ? "oui" : "non")
+                    + " direct=" + live.size()
+                    + " films=" + vod.size()
+                    + " series=" + series.size());
+            updateSessionMarker(SessionMarker.PHASE_SORTIE,
+                    cacheFlushed, "-");
             stopCatalogTicker();
             if (logoIo != null) logoIo.shutdownNow();
             listGeneration.incrementAndGet();
@@ -778,6 +873,22 @@ public class MainActivity extends Activity {
                 try (java.io.FileWriter w = new java.io.FileWriter(f)) {
                     w.write(new java.util.Date() + "\n" + msg
                             + "\n");
+                }
+                // Marqueur de session (1.6.34) : crash/OOM
+                // distingué d'une sortie propre à la
+                // réouverture, classe d'erreur seulement.
+                synchronized (sessionMarkerLock) {
+                    if (sessionMarker != null) {
+                        sessionMarker.phase =
+                                SessionMarker.PHASE_CRASH;
+                        sessionMarker.cleanExit = false;
+                        sessionMarker.crashClass = error == null
+                                ? "-" : error.getClass()
+                                        .getSimpleName();
+                        sessionMarker.updatedMs =
+                                System.currentTimeMillis();
+                        writeSessionMarkerLocked();
+                    }
                 }
             } catch (Throwable ignored) {}
             if (previous != null) {
@@ -1085,7 +1196,8 @@ public class MainActivity extends Activity {
         phoneHeaderActions.addView(phoneSearchButton);
         Button phoneRefreshButton = makePhoneIconButton("\u21BB",
                 "Actualiser");
-        phoneRefreshButton.setOnClickListener(v -> loadActiveSource());
+        phoneRefreshButton.setOnClickListener(
+                v -> loadActiveSourceExplicit());
         phoneHeaderActions.addView(phoneRefreshButton);
         Button phoneMenuButton = makePhoneIconButton("\u22EE",
                 "Plus d'options");
@@ -1098,7 +1210,8 @@ public class MainActivity extends Activity {
         headerButtonsLayout = headerButtons;
         headerButtons.setOrientation(LinearLayout.HORIZONTAL);
         Button refreshBtn = makeButton("↻ Actualiser");
-        refreshBtn.setOnClickListener(v -> loadActiveSource());
+        refreshBtn.setOnClickListener(
+                v -> loadActiveSourceExplicit());
         headerButtons.addView(refreshBtn);
         Button sourcesBtn = makeButton("Sources");
         sourcesBtn.setOnClickListener(v -> showSourcesDialog());
@@ -1965,7 +2078,7 @@ public class MainActivity extends Activity {
                     switch (which) {
                         case 0: selectTab("favoris"); break;
                         case 1: selectTab("recents"); break;
-                        case 2: loadActiveSource(); break;
+                        case 2: loadActiveSourceExplicit(); break;
                         case 3: showPrivacyDialog(); break;
                         default: showSettingsDialog(); break;
                     }
@@ -2830,11 +2943,8 @@ public class MainActivity extends Activity {
                 previewEnabled()
                         ? "◉ Aperçu des chaînes : activé"
                         : "○ Aperçu des chaînes : désactivé",
-                freshHours > 0
-                        ? "Reprise rapide : cache < " + freshHours
-                                + " h (toucher pour changer)"
-                        : "Reprise rapide : désactivée, toujours "
-                                + "bloquant (toucher pour changer)",
+                "Réouverture : catalogue local, sans "
+                        + "reconnexion automatique",
                 "Confidentialité"};
         showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Paramètres")
@@ -2845,19 +2955,16 @@ public class MainActivity extends Activity {
                         lastWideLayout = null;
                         refreshList();
                     } else if (which == 1) {
-                        // Cycle simple : 6 h -> 12 h -> 24 h
-                        // -> 1 h -> désactivée -> 6 h…
-                        int next = freshHours == 6 ? 12
-                                : freshHours == 12 ? 24
-                                : freshHours == 24 ? 1
-                                : freshHours == 1 ? 0 : 6;
-                        store.setCacheFreshHours(next);
-                        Toast.makeText(this, next > 0
-                                ? "Reprise rapide : cache de moins de "
-                                        + next + " h affiché "
-                                        + "immédiatement"
-                                : "Reprise rapide désactivée : "
-                                        + "chargement bloquant",
+                        // 1.6.33 : plus de réglage de fraîcheur.
+                        // Réouverture = catalogue local seul ;
+                        // Actualiser seul reconnecte (protège les
+                        // panneaux à 1 connexion).
+                        Toast.makeText(this,
+                                "À la réouverture, le catalogue "
+                                        + "local s'affiche sans "
+                                        + "reconnexion. Touche "
+                                        + "Actualiser pour mettre "
+                                        + "à jour depuis le serveur.",
                                 Toast.LENGTH_LONG).show();
                         showSettingsDialog();
                     } else {
@@ -3327,10 +3434,11 @@ public class MainActivity extends Activity {
         forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
+        updateSessionMarker(SessionMarker.PHASE_PRET, false, "-");
         // Échec Films/Séries pendant le chargement initial : le
         // détail sanitisé reste visible dans le statut, pas
         // seulement « échec » dans la barre de progression.
-        for (int section = CatalogLoadProgress.FILMS;
+        for (int section = CatalogLoadProgress.DIRECT;
                 section < CatalogLoadProgress.SECTIONS; section++) {
             if (catalogProgress.state(section)
                             == CatalogLoadProgress.ERROR
@@ -3352,9 +3460,25 @@ public class MainActivity extends Activity {
         if (pendingEpgLoad != null) {
             Runnable epgLoad = pendingEpgLoad;
             pendingEpgLoad = null;
-            // Fil dédié basse priorité : l'EPG ne retarde ni
-            // catalogue, ni recherche, ni affiches.
-            epgIo.execute(epgLoad);
+            // 1.6.33 : EPG différé de 15 s et seulement si
+            // l'app est au premier plan, sans lecture/aperçu en
+            // cours et hors refroidissement : c'est une requête
+            // fournisseur de plus (xmltv avec identifiants),
+            // elle ne doit jamais concurrencer catalogue/flux
+            // sur un panneau à 1 connexion.
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (!activityResumed || loadGate.isBlocking()
+                        || loadGate.isBackground()
+                        || networkLoadsInFlight.get() > 0
+                        || (previewPlayer != null
+                                && previewPlayer.isPlaying())
+                        || sessionCooldownRemainingMs(active) > 0) {
+                    journalCatalog("session evenement=epg-differe"
+                            + " aucune_requete=oui");
+                    return;
+                }
+                executeEpgIo(epgLoad);
+            }, 15_000L);
         }
         if (pendingUpdateCheck) {
             pendingUpdateCheck = false;
@@ -3372,6 +3496,14 @@ public class MainActivity extends Activity {
         disarmLoadWatchdog();
         cacheReadPhase = false;
         if (!loadGate.cancel()) return;
+        // 1.6.33 : fermer les sockets tout de suite, pas à la
+        // fin du fil : la session fournisseur est libérée avant
+        // toute nouvelle connexion (lecture, Actualiser…).
+        int closed = Net.closeAllOpen();
+        if (closed > 0) {
+            journalCatalog("session evenement=annulation"
+                    + " sockets_fermes=" + closed);
+        }
         forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
@@ -3419,6 +3551,7 @@ public class MainActivity extends Activity {
         cacheReadPhase = false;
         connectionPhase = false;
         loadGate.cancel();
+        Net.closeAllOpen();
         stopCatalogTicker();
         loadingSourceId = null;
         pendingEpgLoad = null;
@@ -3441,8 +3574,10 @@ public class MainActivity extends Activity {
         // elle a lieu, sinon connexion. Chaque phase a son
         // propre budget démarrant à son début (1.6.31).
         if (cacheReadPhase) {
+            // Seulement si un cache est présent (1.6.34) :
+            // absent/illisible sortent immédiatement.
             armWatchdogPhase("cache",
-                    LoadWatchdog.CACHE_READ_MS);
+                    LoadWatchdog.cachePhaseBudgetMs(true));
         } else if (connectionPhase) {
             armWatchdogPhase("connexion",
                     LoadWatchdog.CONNECTION_MS);
@@ -3530,6 +3665,13 @@ public class MainActivity extends Activity {
                                 : "catalogue")
                 + " duree_ms=" + elapsedMs
                 + " cache=" + (hasCache ? "oui" : "non"));
+        if (!wasCacheRead) {
+            // Serveur muet/trop lent : refroidissement persisté,
+            // sortie/rentrée ne relance pas la connexion.
+            recordSessionFailure(loadingSessionSource, -1,
+                    false, 0L);
+            Net.closeAllOpen();
+        }
         disarmLoadWatchdog();
         loadGate.cancel();
         connectionPhase = false;
@@ -3541,6 +3683,7 @@ public class MainActivity extends Activity {
         pendingEpgLoad = null;
         genericLoading = false;
         // Anti-boucle : aucun réessai automatique de section.
+        liveSectionFailureMs = System.currentTimeMillis();
         vodSectionFailureMs = System.currentTimeMillis();
         seriesSectionFailureMs = System.currentTimeMillis();
         int[] keptSizes = {live.size(), vod.size(), series.size()};
@@ -3568,6 +3711,21 @@ public class MainActivity extends Activity {
         refreshCategories();
         updateCatalogControls();
         refreshList();
+        if (!wasConnection && !wasCacheRead && hasCache) {
+            // Catalogue partiel déjà utilisable (ex. chaînes
+            // prêtes, Films/Séries trop lents) : sortie du
+            // chargement sans dialogue bloquant ni relance ;
+            // les sections présentes restent, l'échec exact
+            // est dans le statut/journal ci-dessus.
+            statusView.setText("Chargement arrêté (délai) — "
+                    + "sections déjà chargées conservées et "
+                    + "utilisables. Actualiser pour réessayer.");
+            syncPhoneStatusVisibility();
+            return;
+        }
+        // Compte à rebours à zéro (connexion/cache, ou aucun
+        // catalogue) : sortie vers cache/secours/sources,
+        // aucune relance automatique derrière ce dialogue.
         showLoadFailureDialog(
                 wasConnection && !wasCacheRead
                         ? "Connexion au serveur trop lente"
@@ -4323,7 +4481,7 @@ public class MainActivity extends Activity {
         if (seriesTab) iaSeriesLoading = true;
         else iaFilmsLoading = true;
         setLoading(true, "Chargement " + InternetArchive.LABEL + "…");
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 String json = Net.getText(InternetArchive.searchUrl(
                         seriesTab, searchQuery, sort,
@@ -4580,6 +4738,155 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---- Marqueur de session (1.6.34) ----
+
+    private java.io.File sessionMarkerFile() {
+        return new java.io.File(getFilesDir(),
+                "session-marker.txt");
+    }
+
+    /** Lit le marqueur précédent, le journalise sanitisé,
+     *  puis arme celui de cette session (sortie non propre
+     *  jusqu'à preuve du contraire). */
+    private void journalPreviousSession() {
+        try {
+            SessionMarker previous = null;
+            java.io.File file = sessionMarkerFile();
+            if (file.isFile() && file.length() > 0
+                    && file.length() <= 512) {
+                previous = SessionMarker.decode(new String(
+                        java.nio.file.Files.readAllBytes(
+                                file.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8));
+            }
+            journalCatalog(SessionMarker.previousLogLine(
+                    previous, System.currentTimeMillis()));
+            synchronized (sessionMarkerLock) {
+                sessionMarker = new SessionMarker(
+                        System.currentTimeMillis());
+                writeSessionMarkerLocked();
+            }
+        } catch (Throwable ignored) {
+            // Le marqueur ne doit jamais gêner le démarrage.
+        }
+    }
+
+    /** Met à jour phase/comptes du marqueur (écriture
+     *  atomique minuscule, aux changements de phase). */
+    private void updateSessionMarker(String phase,
+                                     boolean cleanExit,
+                                     String cacheSection) {
+        try {
+            synchronized (sessionMarkerLock) {
+                if (sessionMarker == null) {
+                    sessionMarker = new SessionMarker(
+                            System.currentTimeMillis());
+                }
+                sessionMarker.phase = phase;
+                sessionMarker.cleanExit = cleanExit;
+                sessionMarker.cacheSection = cacheSection;
+                sessionMarker.direct = live.size();
+                sessionMarker.films = vod.size();
+                sessionMarker.series = series.size();
+                sessionMarker.updatedMs =
+                        System.currentTimeMillis();
+                writeSessionMarkerLocked();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void writeSessionMarkerLocked() {
+        try {
+            java.io.File file = sessionMarkerFile();
+            java.io.File tmp = new java.io.File(getFilesDir(),
+                    "session-marker.txt.tmp");
+            try (java.io.FileOutputStream out =
+                         new java.io.FileOutputStream(tmp)) {
+                out.write(sessionMarker.encode().getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+                out.flush();
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(file)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---- Exécuteurs sûrs (1.6.34) ----
+    // Un execute() après shutdown (sortie/rentrée rapide,
+    // activité détruite) ne doit jamais remonter en
+    // RejectedExecutionException ni planter l'app : tâche
+    // ignorée et journalisée, sauf écriture cache qui part
+    // sur un fil de secours pour ne jamais perdre une
+    // section validée.
+
+    private boolean executeIo(Runnable task) {
+        return executeIo(task, null);
+    }
+
+    /** onRejected : nettoyage obligatoire quand la tâche
+     *  portait un compteur (chargement réseau en cours) —
+     *  jamais de compteur bloqué après un refus. */
+    private boolean executeIo(Runnable task, Runnable onRejected) {
+        try {
+            io.execute(task);
+            return true;
+        } catch (java.util.concurrent
+                .RejectedExecutionException e) {
+            journalCatalog("executor rejete file=io"
+                    + " action=ignoree");
+            if (onRejected != null) {
+                try {
+                    onRejected.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            return false;
+        }
+    }
+
+    private boolean executeListIo(Runnable task) {
+        try {
+            listIo.execute(task);
+            return true;
+        } catch (java.util.concurrent
+                .RejectedExecutionException e) {
+            journalCatalog("executor rejete file=listes"
+                    + " action=ignoree");
+            return false;
+        }
+    }
+
+    private boolean executeEpgIo(Runnable task) {
+        try {
+            epgIo.execute(task);
+            return true;
+        } catch (java.util.concurrent
+                .RejectedExecutionException e) {
+            journalCatalog("executor rejete file=epg"
+                    + " action=ignoree");
+            return false;
+        }
+    }
+
+    private void executeCacheIo(Runnable task) {
+        try {
+            catalogCacheIo.execute(task);
+        } catch (java.util.concurrent
+                .RejectedExecutionException e) {
+            journalCatalog("executor rejete file=cache"
+                    + " action=fil-secours");
+            Thread fallback = new Thread(task,
+                    "donbonbon-cache-secours");
+            fallback.setDaemon(true);
+            fallback.start();
+        }
+    }
+
     // --------------------------------- Étape 1 : connexion source
 
     /** Début visible de l'étape 1 (fil principal ou réseau). */
@@ -4593,10 +4900,17 @@ public class MainActivity extends Activity {
             // Budget connexion démarrant à l'authentification
             // réelle, pas à la lecture du cache (1.6.31). Un
             // réessai M3U dans la même phase ne le prolonge
-            // pas (already=true).
+            // pas (already=true). Cache absent (1.6.34) : la
+            // phase est déjà armée à 15 s dès le démarrage,
+            // compte à rebours conservé, aucune relance auto.
             runOnUiThread(() -> armWatchdogPhase("connexion",
                     LoadWatchdog.CONNECTION_MS));
+        } else if (connectionStartedMs <= 0) {
+            connectionStartedMs = System.currentTimeMillis();
+            connectionDetail = "";
         }
+        updateSessionMarker(SessionMarker.PHASE_CONNEXION,
+                false, "-");
         runOnUiThread(() -> {
             startCatalogTicker();
             renderBlockingOverlay("");
@@ -4610,8 +4924,11 @@ public class MainActivity extends Activity {
                 ? System.currentTimeMillis() - connectionStartedMs : 0;
         journalCatalog(SourceConnection.logLine(true,
                 connectionType, duration, 200, null));
+        recordSessionSuccess(loadingSessionSource);
         connectionDetail = info == null ? "" : info.detail;
         connectionPhase = false;
+        updateSessionMarker(SessionMarker.PHASE_CATALOGUE,
+                false, "-");
         // Budget catalogue démarrant à la fin de la connexion.
         runOnUiThread(() -> {
             armWatchdogPhase("catalogue",
@@ -4631,6 +4948,15 @@ public class MainActivity extends Activity {
         journalCatalog(SourceConnection.logLine(false,
                 connectionType, duration, failure.httpCode,
                 failure.category));
+        recordSessionFailure(loadingSessionSource,
+                failure.httpCode,
+                failure.category
+                        == SourceConnection.Category.REFUSED
+                        || failure.category
+                                == SourceConnection.Category.EXPIRED
+                        || failure.category
+                                == SourceConnection.Category.DISABLED,
+                0L);
         connectionPhase = false;
     }
 
@@ -4688,14 +5014,58 @@ public class MainActivity extends Activity {
         updateReplayTabVisibility();
     }
 
-    /** Écrit le cache catalogue chiffré (1.6.27 : partiel
-     *  accepté, sections présentes restaurées au retour ;
-     *  jamais un catalogue entièrement vide, qui écraserait
-     *  un cache utile). */
+    /**
+     * Persiste toutes les sections présentes, une à une
+     * (1.6.34) : chacune est validée sur disque dès son
+     * écriture, sans attendre les autres ni encoder le
+     * catalogue entier. Jamais une section vide par-dessus
+     * un cache utile.
+     */
     private void maybeWriteCatalogCache(Source source) {
+        maybeWriteCatalogCacheSection(source,
+                CatalogCacheCodec.SECTION_DIRECT);
+        maybeWriteCatalogCacheSection(source,
+                CatalogCacheCodec.SECTION_FILMS);
+        maybeWriteCatalogCacheSection(source,
+                CatalogCacheCodec.SECTION_SERIES);
+        maybeWriteCatalogCacheSection(source,
+                CatalogCacheCodec.SECTION_EPISODES);
+    }
+
+    /**
+     * Persistance immédiate d'une section dès qu'elle est
+     * chargée/appliquée (1.6.34) : snapshot limité à cette
+     * section (copie de références seulement), coalescence
+     * par section, écriture en flux bornée par chunks sur
+     * fil dédié. Sortir de l'app juste après le chargement
+     * d'une section ne la perd plus.
+     */
+    private void maybeWriteCatalogCacheSection(Source source,
+                                               int section) {
         if (catalogCache == null || source == null) return;
-        if (!catalogProgress.isComplete()) return;
-        if (live.isEmpty() && vod.isEmpty() && series.isEmpty()) {
+        List<Channel> list;
+        Map<String, String> categories;
+        switch (section) {
+            case CatalogCacheCodec.SECTION_DIRECT:
+                list = live;
+                categories = liveCategories;
+                break;
+            case CatalogCacheCodec.SECTION_FILMS:
+                list = vod;
+                categories = vodCategories;
+                break;
+            case CatalogCacheCodec.SECTION_SERIES:
+                list = series;
+                categories = seriesCategories;
+                break;
+            default:
+                list = null;
+                categories = null;
+                break;
+        }
+        boolean episodes = section
+                == CatalogCacheCodec.SECTION_EPISODES;
+        if (!episodes && (list == null || list.isEmpty())) {
             return;
         }
         CatalogCacheCodec.Snapshot snapshot =
@@ -4704,18 +5074,346 @@ public class MainActivity extends Activity {
         snapshot.savedAtMs = System.currentTimeMillis();
         snapshot.vodComplete = vodCatalogComplete;
         snapshot.seriesComplete = seriesCatalogComplete;
-        snapshot.live = new ArrayList<>(live);
-        snapshot.vod = new ArrayList<>(vod);
-        snapshot.series = new ArrayList<>(series);
-        for (Map.Entry<String, List<Channel>> e
-                : m3uEpisodes.entrySet()) {
-            snapshot.episodes.put(e.getKey(),
-                    new ArrayList<>(e.getValue()));
+        if (episodes) {
+            for (Map.Entry<String, List<Channel>> e
+                    : m3uEpisodes.entrySet()) {
+                snapshot.episodes.put(e.getKey(),
+                        new ArrayList<>(e.getValue()));
+            }
+        } else {
+            List<Channel> copy = new ArrayList<>(list);
+            Map<String, String> catsCopy =
+                    new HashMap<>(categories);
+            switch (section) {
+                case CatalogCacheCodec.SECTION_DIRECT:
+                    snapshot.live = copy;
+                    snapshot.liveCategories = catsCopy;
+                    break;
+                case CatalogCacheCodec.SECTION_FILMS:
+                    snapshot.vod = copy;
+                    snapshot.vodCategories = catsCopy;
+                    break;
+                default:
+                    snapshot.series = copy;
+                    snapshot.seriesCategories = catsCopy;
+                    break;
+            }
         }
-        snapshot.liveCategories = new HashMap<>(liveCategories);
-        snapshot.vodCategories = new HashMap<>(vodCategories);
-        snapshot.seriesCategories = new HashMap<>(seriesCategories);
-        io.execute(() -> catalogCache.write(snapshot));
+        synchronized (catalogCacheIo) {
+            pendingCacheSnapshots[section] = snapshot;
+            if (cacheWriteRunning) return;
+            cacheWriteRunning = true;
+        }
+        executeCacheIo(this::drainCatalogCacheWrites);
+    }
+
+    /** Écrit les sections en attente, direct/films/séries/
+     *  épisodes, toujours le snapshot le plus récent de
+     *  chacune. Marqueur de session à jour pendant
+     *  l'écriture (sortie brutale distinguée au retour). */
+    private void drainCatalogCacheWrites() {
+        while (true) {
+            int section = -1;
+            CatalogCacheCodec.Snapshot snapshot = null;
+            synchronized (catalogCacheIo) {
+                for (int i = 0;
+                        i < CatalogCacheCodec.SECTIONS; i++) {
+                    if (pendingCacheSnapshots[i] != null) {
+                        section = i;
+                        snapshot = pendingCacheSnapshots[i];
+                        pendingCacheSnapshots[i] = null;
+                        break;
+                    }
+                }
+                if (snapshot == null) {
+                    cacheWriteRunning = false;
+                    catalogCacheIo.notifyAll();
+                    return;
+                }
+            }
+            updateSessionMarker(
+                    SessionMarker.PHASE_CACHE_ECRITURE, false,
+                    CatalogCacheCodec.SECTION_NAMES[section]);
+            if (catalogCache != null) {
+                catalogCache.writeSection(snapshot, section);
+            }
+            updateSessionMarker(SessionMarker.PHASE_PRET, false,
+                    "-");
+        }
+    }
+
+    /** Attend (borné) la fin des écritures cache en cours.
+     *  True si tout est validé sur disque. */
+    private boolean flushCatalogCache(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (catalogCacheIo) {
+            while (cacheWriteRunning
+                    || hasPendingCacheSnapshotLocked()) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return false;
+                try {
+                    catalogCacheIo.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean hasPendingCacheSnapshotLocked() {
+        for (CatalogCacheCodec.Snapshot snapshot
+                : pendingCacheSnapshots) {
+            if (snapshot != null) return true;
+        }
+        return false;
+    }
+
+    // ---- Session fournisseur persistée (1.6.33) ----
+
+    /** Refroidissement restant pour cette source (ms, 0=libre).
+     *  Source gratuite : jamais de refroidissement. */
+    private long sessionCooldownRemainingMs(Source source) {
+        if (source == null || store == null
+                || FreeSource.isFreeType(source.type)) {
+            return 0L;
+        }
+        return SessionPolicy.remainingMs(
+                store.sessionCooldownUntilMs(source.id),
+                System.currentTimeMillis());
+    }
+
+    /** Enregistre un échec fournisseur + refroidissement. */
+    private void recordSessionFailure(Source source, int httpCode,
+                                      boolean refused,
+                                      long retryAfterMs) {
+        if (source == null || store == null
+                || FreeSource.isFreeType(source.type)) {
+            return;
+        }
+        long cooldown = SessionPolicy.cooldownMs(httpCode,
+                refused, retryAfterMs);
+        long until = System.currentTimeMillis() + cooldown;
+        // Ne jamais raccourcir un refroidissement plus long
+        // déjà en cours (ex. 429 puis échec générique).
+        until = Math.max(until,
+                store.sessionCooldownUntilMs(source.id));
+        store.recordSessionFailure(source.id, httpCode, until);
+        journalCatalog(SessionPolicy.logLine("echec-refroidissement",
+                httpCode, cooldown,
+                SessionPolicy.remainingMs(until,
+                        System.currentTimeMillis())));
+    }
+
+    /** Enregistre un succès fournisseur (refroidissement effacé). */
+    private void recordSessionSuccess(Source source) {
+        if (source == null || store == null
+                || FreeSource.isFreeType(source.type)) {
+            return;
+        }
+        store.recordSessionSuccess(source.id,
+                System.currentTimeMillis());
+        journalCatalog(SessionPolicy.logLine("succes", 200, 0, 0));
+    }
+
+    /** Message de refroidissement clair, temps restant inclus. */
+    private String cooldownMessage(Source source) {
+        long remaining = sessionCooldownRemainingMs(source);
+        long seconds = (remaining + 999L) / 1000L;
+        int code = store == null || source == null ? -1
+                : store.sessionLastHttpCode(source.id);
+        return "Le serveur a refusé ou limité la connexion"
+                + (code > 0 ? " (HTTP " + code + ")" : "")
+                + ". Aucune nouvelle connexion avant "
+                + seconds + " s, pour laisser la session se "
+                + "libérer. Le catalogue local reste utilisable ; "
+                + "réessaie Actualiser après ce délai.";
+    }
+
+    /**
+     * Section Xtream/Stalker terminée (1.6.32) : appliquée et
+     * cachée immédiatement, sans attendre les autres sections.
+     * Direct réussi = chaînes utilisables tout de suite
+     * (écran bloquant levé, Films/Séries continuent en
+     * arrière-plan avec progression visible). Échec d'une
+     * section = repli cache/ancien conservé pour elle seule,
+     * section exacte journalisée, aucune relance automatique.
+     * Appelée depuis le fil de chargement ; attend
+     * l'application UI pour garder l'ordre Direct/Films/Séries.
+     */
+    private void applyLoadedSection(Source source, int generation,
+                                    String section,
+                                    XtreamClient.Result r) {
+        int index = sectionIndex(section);
+        if (index < 0 || r == null) return;
+        boolean complete;
+        String error;
+        List<Channel> fresh;
+        Map<String, String> freshCats;
+        if (index == CatalogLoadProgress.DIRECT) {
+            complete = r.liveComplete;
+            error = r.liveError;
+            fresh = r.live;
+            freshCats = r.liveCategories;
+        } else if (index == CatalogLoadProgress.FILMS) {
+            complete = r.vodComplete;
+            error = r.vodError;
+            fresh = r.vod;
+            freshCats = r.vodCategories;
+        } else {
+            complete = r.seriesComplete;
+            error = r.seriesError;
+            fresh = r.series;
+            freshCats = r.seriesCategories;
+        }
+        if (fresh == null) fresh = new ArrayList<>();
+        if (freshCats == null) freshCats = new HashMap<>();
+        // Clés hors fil UI (gros catalogues) ; index de
+        // recherche paresseux (1.6.34) : normaliser 42 000
+        // films d'avance doublait la mémoire sur boîtier,
+        // searchText()/normalizedName() construisent à la
+        // demande, une fois par entrée réellement filtrée/triée.
+        if (complete) {
+            for (Channel c : fresh) {
+                c.key();
+            }
+        }
+        final boolean sectionComplete = complete;
+        final String sectionError = error == null ? "" : error;
+        final List<Channel> freshList = fresh;
+        final Map<String, String> freshCategories = freshCats;
+        java.util.concurrent.CountDownLatch applied =
+                new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                if (!loadGate.isCurrent(generation)
+                        || active == null
+                        || !source.id.equals(active.id)) {
+                    return;
+                }
+                List<Channel> old = index
+                        == CatalogLoadProgress.DIRECT ? live
+                        : index == CatalogLoadProgress.FILMS
+                                ? vod : series;
+                Map<String, String> oldCats = index
+                        == CatalogLoadProgress.DIRECT
+                                ? liveCategories
+                        : index == CatalogLoadProgress.FILMS
+                                ? vodCategories : seriesCategories;
+                boolean keepOld = !sectionComplete
+                        || CatalogRestorePolicy.keepOldSection(
+                                freshList.size(), old.size());
+                if (keepOld) {
+                    catalogProgress.error(index);
+                    catalogErrorDetail[index] = sectionError
+                            .isEmpty()
+                            ? section + " : réponse vide ou "
+                                    + "incomplète, catalogue "
+                                    + "précédent conservé."
+                            : sectionError;
+                    if (index == CatalogLoadProgress.DIRECT) {
+                        liveSectionFailureMs =
+                                System.currentTimeMillis();
+                    } else if (index
+                            == CatalogLoadProgress.FILMS) {
+                        vodSectionFailureMs =
+                                System.currentTimeMillis();
+                        vodCatalogComplete = !vod.isEmpty()
+                                && vodCatalogComplete;
+                    } else {
+                        seriesSectionFailureMs =
+                                System.currentTimeMillis();
+                        seriesCatalogComplete = !series.isEmpty()
+                                && seriesCatalogComplete;
+                    }
+                    journalCatalog("section echec section="
+                            + section + " conserve="
+                            + old.size()
+                            + " http=" + (catalogLastHttp[index] > 0
+                                    ? catalogLastHttp[index] : "-"));
+                    recordSessionFailure(source,
+                            catalogLastHttp[index], false,
+                            catalogLastRetryAfterMs[index]);
+                } else {
+                    // Catégories absentes mais flux présent :
+                    // garder les noms connus (rangées) plutôt
+                    // que tout repasser en « Autre ».
+                    Map<String, String> cats = freshCategories
+                            .isEmpty() ? oldCats : freshCategories;
+                    if (freshCategories.isEmpty()
+                            && !oldCats.isEmpty()) {
+                        XtreamClient.assignGroups(freshList,
+                                oldCats);
+                    }
+                    if (index == CatalogLoadProgress.DIRECT) {
+                        live = freshList;
+                        liveCategories = cats;
+                        liveSectionFailureMs = 0;
+                        updateReplayTabVisibility();
+                    } else if (index
+                            == CatalogLoadProgress.FILMS) {
+                        vod = freshList;
+                        vodCategories = cats;
+                        vodCatalogComplete = true;
+                        loadedVodCategory = "";
+                        vodSectionFailureMs = 0;
+                    } else {
+                        series = freshList;
+                        seriesCategories = cats;
+                        seriesCatalogComplete = true;
+                        loadedSeriesCategory = "";
+                        seriesSectionFailureMs = 0;
+                    }
+                    catalogProgress.done(index, freshList.size());
+                    catalogErrorDetail[index] = "";
+                    journalCatalog("section ok section=" + section
+                            + " nombre=" + freshList.size());
+                }
+                rebuildChannelIndex();
+                boolean usable = !live.isEmpty()
+                        || !vod.isEmpty() || !series.isEmpty();
+                if (usable && loadGate.isBlocking()) {
+                    // Chaînes (ou autre section) utilisables
+                    // sans attendre la fin : arrière-plan.
+                    loadGate.downgradeToBackground(generation);
+                    hideBlockingOverlay();
+                    refreshCategories();
+                    updateCatalogControls();
+                    refreshList();
+                }
+                if (usable) {
+                    statusView.setText(live.size() + " chaîne(s)"
+                            + (vod.isEmpty() ? ""
+                                    : ", " + vod.size()
+                                            + " film(s)")
+                            + (series.isEmpty() ? ""
+                                    : ", " + series.size()
+                                            + " série(s)")
+                            + (catalogProgress.isComplete() ? ""
+                                    : " — chargement des autres "
+                                            + "sections en cours…"));
+                    syncPhoneStatusVisibility();
+                }
+                renderLoadProgress();
+                // Persistance immédiate de cette section
+                // (1.6.34), sans attendre les autres.
+                maybeWriteCatalogCacheSection(source, index);
+                if (index == CatalogLoadProgress.SERIES) {
+                    maybeWriteCatalogCacheSection(source,
+                            CatalogCacheCodec.SECTION_EPISODES);
+                }
+            } catch (Throwable e) {
+                journalStartup("application-section", e);
+            } finally {
+                applied.countDown();
+            }
+        });
+        try {
+            applied.await(30, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // ------------------------------------------------------------- Sources
@@ -4817,8 +5515,19 @@ public class MainActivity extends Activity {
 
     private String loadingSourceId = null;
 
+    /** Chargement automatique (démarrage, réouverture, bascule
+     *  de source) : catalogue local affiché tel quel, AUCUNE
+     *  reconnexion automatique (1.6.33). Réseau seulement si
+     *  aucun catalogue local utilisable n'existe. */
     private void loadActiveSource() {
-        loadActiveSource(false);
+        loadActiveSource(false, false);
+    }
+
+    /** Actualiser explicite : seule action (avec le secours)
+     *  qui rouvre une connexion fournisseur quand un catalogue
+     *  local existe déjà. Refroidissement persisté respecté. */
+    private void loadActiveSourceExplicit() {
+        loadActiveSource(false, true);
     }
 
     /** Mode secours (1.6.31) : connexion directe séquentielle
@@ -4838,12 +5547,13 @@ public class MainActivity extends Activity {
         if (loadGate.isBlocking() || loadGate.isBackground()) {
             cancelCatalogLoading();
         }
-        loadActiveSource(true);
+        loadActiveSource(true, true);
     }
 
-    private void loadActiveSource(boolean rescue) {
+    private void loadActiveSource(boolean rescue,
+                                  boolean explicit) {
         try {
-            loadActiveSourceInternal(rescue);
+            loadActiveSourceInternal(rescue, explicit);
         } catch (Throwable e) {
             journalStartup("demarrage-connexion", e);
             loadingSourceId = null;
@@ -4866,7 +5576,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadActiveSourceInternal(boolean rescue) {
+    private void loadActiveSourceInternal(boolean rescue,
+                                          boolean explicit) {
         stopPreview();
         if (active == null) return;
         if (networkLoadsInFlight.get() > 0) {
@@ -4888,8 +5599,10 @@ public class MainActivity extends Activity {
             // watchdog : en attente de la fin réelle du fil
             // courant (anti-chevauchement, panneau 1 connexion).
             final boolean rescueQueued = rescue;
+            final boolean explicitQueued = explicit;
             pendingLoadAfterCurrent =
-                    () -> loadActiveSource(rescueQueued);
+                    () -> loadActiveSource(rescueQueued,
+                            explicitQueued);
             journalCatalog("chargement en attente fin du fil "
                     + "courant secours=" + rescue);
             statusView.setText(rescue
@@ -4900,14 +5613,48 @@ public class MainActivity extends Activity {
             syncPhoneStatusVisibility();
             return;
         }
-        loadingSourceId = active.id;
-        // Action explicite (démarrage/Actualiser/secours) :
-        // les échecs de section précédents ne bloquent pas.
-        vodSectionFailureMs = 0;
-        seriesSectionFailureMs = 0;
         final Source source = active;
         final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
                 || !series.isEmpty();
+        if (hadCatalog && !explicit && !rescue) {
+            // 1.6.33 : catalogue déjà en mémoire + demande
+            // automatique = affichage seul, aucune requête.
+            journalCatalog("session evenement=automatique-memoire"
+                    + " aucune_requete=oui direct=" + live.size()
+                    + " films=" + vod.size()
+                    + " series=" + series.size());
+            refreshCategories();
+            updateCatalogControls();
+            refreshList();
+            return;
+        }
+        if (explicit || rescue) {
+            long remaining = sessionCooldownRemainingMs(source);
+            if (remaining > 0) {
+                // Refroidissement persisté : même Actualiser
+                // n'ouvre aucune connexion avant son terme.
+                journalCatalog(SessionPolicy.logLine(
+                        "actualiser-bloque-refroidissement",
+                        store.sessionLastHttpCode(source.id),
+                        0, remaining));
+                statusView.setText(cooldownMessage(source));
+                syncPhoneStatusVisibility();
+                Toast.makeText(this, cooldownMessage(source),
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        loadingSourceId = active.id;
+        loadingSessionSource = source;
+        for (int i = 0; i < catalogLastHttp.length; i++) {
+            catalogLastHttp[i] = -1;
+            catalogLastRetryAfterMs[i] = 0;
+        }
+        // Les échecs de section précédents ne bloquent pas une
+        // action explicite (le refroidissement, lui, bloque).
+        liveSectionFailureMs = 0;
+        vodSectionFailureMs = 0;
+        seriesSectionFailureMs = 0;
         // Reprise rapide (réouverture/bascule, aucun catalogue en
         // mémoire) : décision après lecture du cache local
         // chiffré — récent et complet = affichage immédiat +
@@ -4951,25 +5698,44 @@ public class MainActivity extends Activity {
         }
         journalCatalog("demarrage-connexion mode="
                 + (rescue ? "secours-direct-sans-cache"
-                        : safeStartup
-                                ? "sur-cache-sequentiel"
-                                : "cache-rapide")
+                        : explicit ? "actualiser-explicite"
+                                : "automatique-cache-seul")
                 + " type=" + (FreeSource.isFreeType(source.type)
                         ? "gratuit" : source.type)
-                + " memoire=" + (hadCatalog ? "oui" : "non"));
-        connectionPhase = false;
-        cacheReadPhase = !hadCatalog && !rescue;
+                + " memoire=" + (hadCatalog ? "oui" : "non")
+                + " refroidissement_restant_s="
+                + (sessionCooldownRemainingMs(source) / 1000L));
+        // Cache absent = aucune phase cache (1.6.34) : pas
+        // d'écran « lecture du catalogue local », pas de
+        // watchdog cache 90 s, direction la connexion et
+        // son compte à rebours de 15 s, intact.
+        final boolean cachePresent = !hadCatalog && !rescue
+                && catalogCache != null
+                && catalogCache.hasCache(source.id);
+        connectionPhase = rescue
+                || (!hadCatalog && !cachePresent);
+        cacheReadPhase = cachePresent;
+        if (!hadCatalog && !rescue && !cachePresent) {
+            journalCatalog("cache absent sortie immediate"
+                    + " phase=connexion budget_s=15");
+        }
+        updateSessionMarker(cachePresent
+                ? SessionMarker.PHASE_CACHE
+                : SessionMarker.PHASE_CONNEXION, false, "-");
         armLoadWatchdog(generation, LoadWatchdog.TOTAL_MS,
-                this::loadActiveSource);
+                this::loadActiveSourceExplicit);
         startCatalogTicker();
         renderBlockingOverlay("");
         setLoading(true, rescue
                 ? "Connexion directe (secours, sans cache)…"
                 : hadCatalog
                         ? "Actualisation en arrière-plan…"
-                        : "Lecture du catalogue local…");
+                        : cachePresent
+                                ? "Lecture du catalogue local…"
+                                : "Connexion à la source…");
         networkLoadsInFlight.incrementAndGet();
-        io.execute(() -> {
+        final Object[] globalLoadToken = {null};
+        executeIo(() -> {
           try {
             // Cache local chiffré, lu avant toute requête réseau :
             // complet + récent (< fraîcheur réglée, 6 h par
@@ -4981,34 +5747,60 @@ public class MainActivity extends Activity {
             // de lancer le réseau (ordre d'affichage garanti).
             final boolean[] freshCacheAppliedOuter = {false};
             try {
-            if (!hadCatalog && !rescue) {
+            if (cachePresent) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
-                CatalogCacheCodec.Snapshot cached = catalogCache == null
-                        ? null : catalogCache.read(source.id);
-                long freshMs = store.cacheFreshHours() * 3600_000L;
-                boolean fresh = CatalogCacheCodec.isFresh(cached,
-                        source.id, System.currentTimeMillis(), freshMs);
-                boolean usable = CatalogCacheCodec.isUsableComplete(
-                        cached, source.id);
+                CatalogCache.ReadResult cacheResult =
+                        catalogCache.read(source.id);
+                CatalogCacheCodec.Snapshot cached =
+                        cacheResult.snapshot;
+                boolean usable = cacheResult.usable
+                        && CatalogCacheCodec.isUsableComplete(
+                                cached, source.id);
+                if (!usable) {
+                    // Illisible : sortie immédiate de la phase
+                    // cache vers la connexion (15 s), sans
+                    // attendre le watchdog cache (1.6.34).
+                    journalCatalog("cache illisible sortie"
+                            + " immediate statut="
+                            + cacheResult.status
+                            + " duree_ms="
+                            + cacheResult.durationMs
+                            + " octets=" + cacheResult.fileBytes);
+                }
                 final CatalogRestorePolicy.Mode restoreMode =
                         CatalogRestorePolicy.decide(false, usable,
                                 store.cacheFreshHours() > 0,
                                 safeStartup);
-                // 1.6.31 : cache frais ET complet = aucune
-                // reconnexion automatique à la réouverture.
-                final boolean freshComplete = fresh && cached != null
-                        && cached.vodComplete
-                        && cached.seriesComplete;
+                // 1.6.33 : cache utilisable + demande automatique
+                // = aucune reconnexion, quel que soit l'âge ou
+                // les sections manquantes. Avant, seul un cache
+                // frais (<6 h) ET Films+Séries complets évitait
+                // le réseau : un cache partiel/ancien relançait
+                // auth + les 3 sections à chaque réouverture.
+                final boolean cacheOnly = SessionPolicy
+                        .reopenCacheOnly(usable, explicit);
                 final boolean[] freshCacheApplied = {false};
                 journalCatalog("cache lecture usable="
                         + (usable ? "oui" : "non")
-                        + " frais=" + (fresh ? "oui" : "non")
-                        + " complet=" + (freshComplete
-                                ? "oui" : "non"));
+                        + " statut=" + cacheResult.status
+                        + " duree_ms=" + cacheResult.durationMs
+                        + " octets=" + cacheResult.fileBytes
+                        + " cache_seul=" + (cacheOnly ? "oui" : "non")
+                        + " direct=" + (cached == null ? 0
+                                : cached.live.size())
+                        + " films=" + (cached == null ? 0
+                                : cached.vod.size())
+                        + " series=" + (cached == null ? 0
+                                : cached.series.size())
+                        + " films_complet=" + (cached != null
+                                && cached.vodComplete ? "oui" : "non")
+                        + " series_complet=" + (cached != null
+                                && cached.seriesComplete
+                                        ? "oui" : "non"));
                 // Index du cache construit ici, hors fil principal.
                 final Map<String, Channel> cachedIndex =
-                        (fresh || usable) && cached != null
+                        usable && cached != null
                                 ? buildChannelIndex(cached.live,
                                         cached.vod, cached.series,
                                         cached.episodes)
@@ -5041,34 +5833,55 @@ public class MainActivity extends Activity {
                             refreshCategories();
                             updateCatalogControls();
                             refreshList();
-                            if (freshComplete) {
+                            if (cacheOnly) {
                                 freshCacheApplied[0] = true;
                                 forceSectionRefresh = false;
-                                catalogProgress.done(
-                                        CatalogLoadProgress.DIRECT,
-                                        live.size());
-                                catalogProgress.done(
-                                        CatalogLoadProgress.FILMS,
-                                        vod.size());
-                                catalogProgress.done(
-                                        CatalogLoadProgress.SERIES,
-                                        series.size());
+                                if (!live.isEmpty()) {
+                                    catalogProgress.done(
+                                            CatalogLoadProgress.DIRECT,
+                                            live.size());
+                                } else {
+                                    catalogProgress.error(
+                                            CatalogLoadProgress.DIRECT);
+                                }
+                                if (!vod.isEmpty()) {
+                                    catalogProgress.done(
+                                            CatalogLoadProgress.FILMS,
+                                            vod.size());
+                                } else {
+                                    catalogProgress.error(
+                                            CatalogLoadProgress.FILMS);
+                                }
+                                if (!series.isEmpty()) {
+                                    catalogProgress.done(
+                                            CatalogLoadProgress.SERIES,
+                                            series.size());
+                                } else {
+                                    catalogProgress.error(
+                                            CatalogLoadProgress.SERIES);
+                                }
                                 statusView.setText(
                                         "Catalogue local du " + when
-                                                + " — aucune "
+                                                + " (" + live.size()
+                                                + " chaîne(s), "
+                                                + vod.size()
+                                                + " film(s), "
+                                                + series.size()
+                                                + " série(s)) — aucune "
                                                 + "reconnexion "
                                                 + "automatique. "
                                                 + "Actualiser pour "
                                                 + "mettre à jour.");
                             } else {
+                                // Actualiser explicite : cache en
+                                // repli affiché, réseau séquentiel.
                                 loadGate.downgradeToBackground(
                                         generation);
-                                forceSectionRefresh = true;
+                                forceSectionRefresh = false;
                                 statusView.setText(
                                         "Catalogue local du " + when
-                                                + (fresh ? ""
-                                                        : " (ancien)")
                                                 + " — actualisation "
+                                                + "demandée, "
                                                 + "séquentielle en "
                                                 + "arrière-plan… "
                                                 + "Retour l'annule.");
@@ -5125,8 +5938,9 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> renderBlockingOverlay(""));
             }
             if (freshCacheAppliedOuter[0]) {
-                // Cache frais complet : fin sans aucun réseau.
-                journalCatalog("cache frais complet, "
+                // Cache utilisable, demande automatique : fin
+                // sans aucun réseau (1.6.33).
+                journalCatalog("cache seul, "
                         + "aucune reconnexion automatique");
                 if (source.id.equals(loadingSourceId)) {
                     loadingSourceId = null;
@@ -5137,40 +5951,79 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            // Actualisation différée après affichage du cache
-            // (boîtier faible) : annulable pendant l'attente,
-            // aucun réseau avant.
-            long refreshDelay = CatalogRestorePolicy
-                    .refreshDelayMs(hadCatalog
-                            ? CatalogRestorePolicy.Mode
-                                    .KEEP_MEMORY_REFRESH_BACKGROUND
-                            : CatalogRestorePolicy.Mode
-                                    .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL,
-                            safeStartup);
-            if (refreshDelay > 0
-                    && (hadCatalog || catalogFromCache)
-                    && loadGate.isCurrent(generation)) {
-                try {
-                    Thread.sleep(refreshDelay);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+            // 1.6.33 : refroidissement persisté aussi pour le
+            // premier chargement sans cache (sortie/rentrée ne
+            // relance pas une connexion qui vient d'être refusée).
+            long cooldownRemaining =
+                    sessionCooldownRemainingMs(source);
+            if (cooldownRemaining > 0) {
+                journalCatalog(SessionPolicy.logLine(
+                        "connexion-bloquee-refroidissement",
+                        store.sessionLastHttpCode(source.id),
+                        0, cooldownRemaining));
+                if (source.id.equals(loadingSourceId)) {
+                    loadingSourceId = null;
                 }
-                if (!loadGate.isCurrent(generation)) return;
+                runOnUiThread(() -> {
+                    genericLoading = false;
+                    statusView.setText(cooldownMessage(source));
+                    syncPhoneStatusVisibility();
+                    finishCatalogBlocking(generation);
+                    showLoadFailureDialog(
+                            "Connexion en refroidissement",
+                            cooldownMessage(source),
+                            hadCatalog || catalogFromCache
+                                    || !live.isEmpty()
+                                    || !vod.isEmpty()
+                                    || !series.isEmpty(),
+                            this::loadActiveSourceExplicit);
+                });
+                return;
             }
-            // Phase connexion seulement maintenant (après cache
-            // et délai) : son budget de 45 s est entier.
+            // 1.6.33 : propriétaire global — si un chargement
+            // d'une activité précédente tourne encore, aucune
+            // nouvelle requête fournisseur (cache déjà affiché).
+            Object loadToken = new Object();
+            if (!GLOBAL_CATALOG_LOAD.compareAndSet(null,
+                    loadToken)) {
+                journalCatalog("session evenement="
+                        + "chargement-precedent-actif"
+                        + " aucune_requete=oui");
+                if (source.id.equals(loadingSourceId)) {
+                    loadingSourceId = null;
+                }
+                runOnUiThread(() -> {
+                    genericLoading = false;
+                    statusView.setText("Un chargement précédent "
+                            + "se termine encore : aucune nouvelle "
+                            + "connexion ouverte. Catalogue local "
+                            + "conservé ; Actualiser dans quelques "
+                            + "secondes si besoin.");
+                    syncPhoneStatusVisibility();
+                    finishCatalogBlocking(generation);
+                });
+                return;
+            }
+            globalLoadToken[0] = loadToken;
+            // Phase connexion seulement maintenant (après cache) :
+            // son budget de 15 s est entier.
             cacheReadPhase = false;
             beginConnectionPhase(FreeSource.isFreeType(source.type)
                     ? "gratuit" : source.type);
             // Essais bornés (1.6.31) : secours 1, boîtier faible
             // séquentiel 2, sinon 3. Parallélisme : secours et
             // boîtier faible = 1 requête à la fois.
-            final int catalogAttempts = rescue ? 1
-                    : safeStartup ? 2
-                    : CatalogFetch.MAX_ATTEMPTS;
-            final int authAttempts = rescue ? 1
-                    : CatalogFetch.MAX_ATTEMPTS_CONNECTION;
+            // 1.6.32 : boîtier faible/secours = 1 essai par
+            // requête (Direct de toute façon 1 essai/30 s) ;
+            // les réessais séquentiels doublaient les durées
+            // catalogue observées (~194-210 s) sur panneau
+            // à 1 connexion. Autres appareils : 2 essais max.
+            // 1.6.33 : 1 essai par requête, tous appareils.
+            // Avant, smartphone = 2 essais x 6 requêtes en
+            // parallèle adaptatif (2 à 4) vers un panneau à
+            // 1 connexion : refus/rate-limit en cascade.
+            final int catalogAttempts = SessionPolicy.attempts();
+            final int authAttempts = 1;
             final int catalogParallelism = rescue ? 1
                     : CatalogRestorePolicy.adaptiveParallelism(
                             safeStartup,
@@ -5190,6 +6043,8 @@ public class MainActivity extends Activity {
                 Map<String, String> newSeriesCats = new HashMap<>();
                 String warning = "";
                 String discoveredEpgUrl = "";
+                boolean sectionLiveComplete = true;
+                String sectionLiveError = "";
                 boolean sectionVodComplete = true;
                 boolean sectionSeriesComplete = true;
                 String sectionVodError = "";
@@ -5254,19 +6109,32 @@ public class MainActivity extends Activity {
                                                     generation),
                                             catalogFetchListener,
                                             catalogParallelism,
-                                            catalogAttempts));
-                    newLive = r.live;
-                    // Échec Films/Séries : repli (cache/ancien)
-                    // conservé, réessai à l'ouverture de l'onglet.
+                                            catalogAttempts,
+                                            (section, partial) ->
+                                                    applyLoadedSection(
+                                                            source,
+                                                            generation,
+                                                            section,
+                                                            partial)));
+                    // Échec d'une section (Direct compris) :
+                    // repli cache/ancien conservé pour elle
+                    // seule, déjà appliqué par callback.
+                    newLive = r.liveComplete ? r.live : live;
                     newVod = r.vodComplete ? r.vod : vod;
                     newSeries = r.seriesComplete ? r.series : series;
+                    sectionLiveComplete = r.liveComplete;
+                    sectionLiveError = r.liveError;
                     sectionVodComplete = r.vodComplete;
                     sectionSeriesComplete = r.seriesComplete;
                     sectionVodError = r.vodError;
                     sectionSeriesError = r.seriesError;
-                    newLiveCats = r.liveCategories;
-                    newVodCats = r.vodCategories;
-                    newSeriesCats = r.seriesCategories;
+                    newLiveCats = r.liveCategories.isEmpty()
+                            ? liveCategories : r.liveCategories;
+                    newVodCats = r.vodCategories.isEmpty()
+                            ? vodCategories : r.vodCategories;
+                    newSeriesCats = r.seriesCategories.isEmpty()
+                            ? seriesCategories
+                            : r.seriesCategories;
                     warning = r.warning == null ? "" : r.warning;
                 } else if (StalkerProtocol.TYPE.equals(source.type)) {
                     // Portail MAC : handshake + profil d'abord,
@@ -5302,17 +6170,29 @@ public class MainActivity extends Activity {
                                                             .SERIES],
                                             () -> !loadGate.isCurrent(
                                                     generation),
-                                            catalogParallelism));
-                    newLive = r.live;
+                                            catalogParallelism,
+                                            (section, partial) ->
+                                                    applyLoadedSection(
+                                                            source,
+                                                            generation,
+                                                            section,
+                                                            partial)));
+                    newLive = r.liveComplete ? r.live : live;
                     newVod = r.vodComplete ? r.vod : vod;
                     newSeries = r.seriesComplete ? r.series : series;
+                    sectionLiveComplete = r.liveComplete;
+                    sectionLiveError = r.liveError;
                     sectionVodComplete = r.vodComplete;
                     sectionSeriesComplete = r.seriesComplete;
                     sectionVodError = r.vodError;
                     sectionSeriesError = r.seriesError;
-                    newLiveCats = r.liveCategories;
-                    newVodCats = r.vodCategories;
-                    newSeriesCats = r.seriesCategories;
+                    newLiveCats = r.liveCategories.isEmpty()
+                            ? liveCategories : r.liveCategories;
+                    newVodCats = r.vodCategories.isEmpty()
+                            ? vodCategories : r.vodCategories;
+                    newSeriesCats = r.seriesCategories.isEmpty()
+                            ? seriesCategories
+                            : r.seriesCategories;
                     warning = r.warning == null ? "" : r.warning;
                 } else if (source.m3uContent != null
                         && !source.m3uContent.trim().isEmpty()) {
@@ -5404,6 +6284,12 @@ public class MainActivity extends Activity {
                 // catalogue, épisodes à la demande.
                 final boolean xtream = "xtream".equals(source.type)
                         || StalkerProtocol.TYPE.equals(source.type);
+                final boolean liveCompleteFinal =
+                        sectionLiveComplete && !keptLive;
+                final String liveErrorFinal = keptLive
+                        ? "Direct : réponse vide, ancien "
+                                + "catalogue conservé."
+                        : sectionLiveError;
                 final boolean filmsComplete = sectionVodComplete
                         && !keptVod;
                 final boolean seriesComplete = sectionSeriesComplete
@@ -5464,9 +6350,22 @@ public class MainActivity extends Activity {
                     vodCatalogLoading = false;
                     seriesCatalogLoading = false;
                     catalogFromCache = false;
-                    catalogProgress.done(CatalogLoadProgress.DIRECT,
-                            live.size());
-                    catalogErrorDetail[CatalogLoadProgress.DIRECT] = "";
+                    if (liveCompleteFinal) {
+                        catalogProgress.done(
+                                CatalogLoadProgress.DIRECT,
+                                live.size());
+                        catalogErrorDetail[
+                                CatalogLoadProgress.DIRECT] = "";
+                        liveSectionFailureMs = 0;
+                    } else {
+                        catalogProgress.error(
+                                CatalogLoadProgress.DIRECT);
+                        catalogErrorDetail[
+                                CatalogLoadProgress.DIRECT] =
+                                liveErrorFinal;
+                        liveSectionFailureMs =
+                                System.currentTimeMillis();
+                    }
                     epg = null;
                     // EPG après le catalogue complet seulement :
                     // pas de concurrence avec Films/Séries/aperçu.
@@ -5579,7 +6478,7 @@ public class MainActivity extends Activity {
                     // avec cache (avant : statut seul, puis
                     // réessai automatique en boucle possible).
                     showConnectionFailureDialog(e, keepShown,
-                            this::loadActiveSource);
+                            this::loadActiveSourceExplicit);
                   } catch (Throwable uiError) {
                     journalStartup("echec-connexion-ui", uiError);
                     loadingSourceId = null;
@@ -5651,7 +6550,7 @@ public class MainActivity extends Activity {
                                                     + "est conservé "
                                                     + "et utilisable."
                                             : ""),
-                            keepShown, this::loadActiveSource);
+                            keepShown, this::loadActiveSourceExplicit);
                   } catch (Throwable uiError) {
                     journalStartup("echec-chargement-ui", uiError);
                     loadingSourceId = null;
@@ -5660,11 +6559,15 @@ public class MainActivity extends Activity {
                 });
             }
           } finally {
+            if (globalLoadToken[0] != null) {
+                GLOBAL_CATALOG_LOAD.compareAndSet(
+                        globalLoadToken[0], null);
+            }
             // Fin réelle du fil : un secours/réessai en attente
             // ne démarre que maintenant (jamais en parallèle).
             onNetworkLoadFinished();
           }
-        });
+        }, this::onNetworkLoadFinished);
     }
 
 
@@ -5697,9 +6600,10 @@ public class MainActivity extends Activity {
                         CatalogFetch.LiveProgress live = catalogLive[
                                 CatalogLoadProgress.DIRECT];
                         connected[0] = false;
-                        if (attempt > 1) {
-                            beginConnectionPhase("m3u");
-                        }
+                        // 1.6.32 : un réessai catalogue ne
+                        // réarme pas le compte à rebours
+                        // connexion (boucle perçue) ; seul le
+                        // premier essai est l'étape connexion.
                         live.beginStage("connexion à la source",
                                 attempt, max);
                         try (Net.Response response = Net.open(
@@ -5809,33 +6713,36 @@ public class MainActivity extends Activity {
     }
 
     /** Index clé -> chaîne pour favoris/récents en O(1).
-     *  Construisible hors fil principal (gros catalogues). */
+     *  Construisible hors fil principal (gros catalogues).
+     *  Mémoire bornée (1.6.34) : capacité au plus juste
+     *  (avant : double du nombre d'entrées) et aucun index
+     *  de recherche pré-construit pour tout le catalogue —
+     *  il se construit paresseusement à la première
+     *  recherche/tri, entrée par entrée. */
     private static Map<String, Channel> buildChannelIndex(
             List<Channel> liveList, List<Channel> vodList,
             List<Channel> seriesList,
             Map<String, List<Channel>> episodes) {
+        int episodeCount = 0;
+        for (List<Channel> list : episodes.values()) {
+            if (list != null) episodeCount += list.size();
+        }
+        int total = liveList.size() + vodList.size()
+                + seriesList.size() + episodeCount;
         Map<String, Channel> index = new HashMap<>(
-                Math.max(16, (liveList.size() + vodList.size()
-                        + seriesList.size()) * 2));
-        // Index de recherche normalisé construit ici, au
-        // chargement du catalogue en arrière-plan (1.6.25),
-        // jamais à la première frappe. Idempotent : les
-        // reconstructions d'index ne repaient rien.
+                Math.max(16, total * 4 / 3 + 16));
         for (Channel c : liveList) {
-            c.prepareSearchIndex();
             index.putIfAbsent(c.key(), c);
         }
         for (Channel c : vodList) {
-            c.prepareSearchIndex();
             index.putIfAbsent(c.key(), c);
         }
         for (Channel c : seriesList) {
-            c.prepareSearchIndex();
             index.putIfAbsent(c.key(), c);
         }
         for (List<Channel> list : episodes.values()) {
+            if (list == null) continue;
             for (Channel c : list) {
-                c.prepareSearchIndex();
                 index.putIfAbsent(c.key(), c);
             }
         }
@@ -5914,7 +6821,7 @@ public class MainActivity extends Activity {
         catalogSectionBegin(CatalogLoadProgress.FILMS);
         setLoading(true, "Chargement Films…");
         networkLoadsInFlight.incrementAndGet();
-        io.execute(() -> {
+        executeIo(() -> {
           try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadVod(categoryId))) {
@@ -5926,7 +6833,6 @@ public class MainActivity extends Activity {
                         catalogLive[CatalogLoadProgress.FILMS],
                         () -> !loadGate.isCurrent(gen),
                         catalogFetchListener);
-                for (Channel c : films) c.prepareSearchIndex();
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     vodCatalogLoading = false;
@@ -5947,7 +6853,9 @@ public class MainActivity extends Activity {
                             statusView.setText(films.size()
                                     + " film(s) dans le catalogue");
                             finishCatalogBlocking(gen);
-                            maybeWriteCatalogCache(source);
+                            maybeWriteCatalogCacheSection(source,
+                                    CatalogCacheCodec
+                                            .SECTION_FILMS);
                         }
                     }
                     if (onDone != null) onDone.run();
@@ -5987,7 +6895,7 @@ public class MainActivity extends Activity {
           } finally {
             onNetworkLoadFinished();
           }
-        });
+        }, this::onNetworkLoadFinished);
     }
 
     /**
@@ -6074,7 +6982,7 @@ public class MainActivity extends Activity {
         catalogSectionBegin(CatalogLoadProgress.SERIES);
         setLoading(true, "Chargement Séries…");
         networkLoadsInFlight.incrementAndGet();
-        io.execute(() -> {
+        executeIo(() -> {
           try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadSeries(categoryId))) {
@@ -6086,7 +6994,6 @@ public class MainActivity extends Activity {
                         catalogLive[CatalogLoadProgress.SERIES],
                         () -> !loadGate.isCurrent(gen),
                         catalogFetchListener);
-                for (Channel c : loaded) c.prepareSearchIndex();
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     seriesCatalogLoading = false;
@@ -6107,7 +7014,12 @@ public class MainActivity extends Activity {
                             statusView.setText(loaded.size()
                                     + " série(s) dans le catalogue");
                             finishCatalogBlocking(gen);
-                            maybeWriteCatalogCache(source);
+                            maybeWriteCatalogCacheSection(source,
+                                    CatalogCacheCodec
+                                            .SECTION_SERIES);
+                            maybeWriteCatalogCacheSection(source,
+                                    CatalogCacheCodec
+                                            .SECTION_EPISODES);
                         }
                     }
                     if (onDone != null) onDone.run();
@@ -6143,7 +7055,7 @@ public class MainActivity extends Activity {
           } finally {
             onNetworkLoadFinished();
           }
-        });
+        }, this::onNetworkLoadFinished);
     }
 
     /**
@@ -6168,7 +7080,7 @@ public class MainActivity extends Activity {
         final Source source = active;
         final int generation = iaGeneration;
         setLoading(true, "Ouverture " + InternetArchive.LABEL + "…");
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 String json = Net.getText(
                         InternetArchive.metadataUrl(container.archiveId),
@@ -6246,6 +7158,7 @@ public class MainActivity extends Activity {
                 java.util.Collections.singletonList(playable));
         PlaylistHolder.index = 0;
         store.addRecent(playable);
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -6836,7 +7749,7 @@ public class MainActivity extends Activity {
         if (canFetchTitleInfo(channel)
                 && cachedTitleInfo(channel) == null) {
             final Source source = active;
-            io.execute(() -> {
+            executeIo(() -> {
                 try {
                     TitleInfo fetched = XtreamClient.loadTitleInfo(
                             source, channel);
@@ -7058,7 +7971,7 @@ public class MainActivity extends Activity {
 
         final long deadline = System.currentTimeMillis()
                 + ACTOR_SEARCH_TIMEOUT_MS;
-        listIo.execute(() -> {
+        executeListIo(() -> {
             TitleInfo.PersonSearchResult result;
             try {
                 result = TitleInfo.searchPersonBounded(person,
@@ -7276,6 +8189,7 @@ public class MainActivity extends Activity {
                 java.util.Collections.singletonList(target));
         PlaylistHolder.index = 0;
         store.addRecent(target, seriesChannel);
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -7338,7 +8252,7 @@ public class MainActivity extends Activity {
         }
         final Source source = active;
         setLoading(true, "Chargement des épisodes…");
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 List<Channel> episodes =
                         XtreamClient.loadSeriesEpisodes(source, seriesChannel);
@@ -8223,6 +9137,7 @@ public class MainActivity extends Activity {
         PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
         PlaylistHolder.index = pos;
         store.addRecent(ep, seriesChannel);
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -8242,6 +9157,7 @@ public class MainActivity extends Activity {
                 java.util.Collections.singletonList(chosen));
         PlaylistHolder.index = 0;
         store.addRecent(chosen, seriesChannel);
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -8263,7 +9179,7 @@ public class MainActivity extends Activity {
                 && channel.archiveDays > 0) {
             final Source source = active;
             setLoading(true, "Chargement du replay…");
-            io.execute(() -> {
+            executeIo(() -> {
                 List<XtreamClient.ReplayItem> items = new ArrayList<>();
                 try {
                     items = XtreamClient.loadReplayListings(source, channel);
@@ -8412,6 +9328,7 @@ public class MainActivity extends Activity {
         PlaylistHolder.parentChannel = null;
         PlaylistHolder.channels = single;
         PlaylistHolder.index = 0;
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -8432,6 +9349,22 @@ public class MainActivity extends Activity {
      * aucun partiel, refresh complet à la fin.
      */
     private void loadEpg(Source source, List<Channel> loadedLive,
+                         List<Channel> loadedVod, String loadWarning,
+                         String discoveredEpgUrl) {
+        // 1.6.33 : EPG sous le verrou fournisseur global.
+        try {
+            CatalogFetch.runExclusive(null, () -> {
+                loadEpgInternal(source, loadedLive, loadedVod,
+                        loadWarning, discoveredEpgUrl);
+                return null;
+            });
+        } catch (Throwable ignored) {
+            // EPG best-effort, jamais fatal.
+        }
+    }
+
+    private void loadEpgInternal(Source source,
+                         List<Channel> loadedLive,
                          List<Channel> loadedVod, String loadWarning,
                          String discoveredEpgUrl) {
         if (loadGate.isBlocking()) {
@@ -8859,7 +9792,7 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
         }
         final String installed = installedVersionName();
-        io.execute(() -> {
+        executeIo(() -> {
             UpdateChecker.Release release = null;
             Exception failure = null;
             try {
@@ -8954,7 +9887,7 @@ public class MainActivity extends Activity {
                 .create();
         progressDialog.show();
 
-        io.execute(() -> {
+        executeIo(() -> {
             File apk = null;
             Exception failure = null;
             try {
@@ -9317,6 +10250,7 @@ public class MainActivity extends Activity {
                     if (catalogCache != null) {
                         catalogCache.remove(victim.id);
                     }
+                    store.clearSessionState(victim.id);
                     if (active != null && active.id.equals(victim.id)) {
                         store.setActiveSourceId("");
                         live = new ArrayList<>();
@@ -9735,6 +10669,14 @@ public class MainActivity extends Activity {
                     store.setActiveSourceId(s.id);
                     active = s;
                     loadingSourceId = null; // forcer le rechargement
+                    if (editing) {
+                        // Adresse/identifiants changés : ancien
+                        // cache et refroidissement ne valent plus.
+                        if (catalogCache != null) {
+                            catalogCache.remove(s.id);
+                        }
+                        store.clearSessionState(s.id);
+                    }
                     clearCatalogForSourceSwitch();
                     emptyLayout.setVisibility(View.GONE);
                     mainLayout.setVisibility(View.VISIBLE);
@@ -9742,7 +10684,7 @@ public class MainActivity extends Activity {
                     tab = "direct";
                     category = "";
                     updateTabStyles();
-                    loadActiveSource();
+                    loadActiveSourceExplicit();
                   } catch (Throwable e) {
                     journalStartup("ajout-source", e);
                     Toast.makeText(this,
@@ -9800,7 +10742,7 @@ public class MainActivity extends Activity {
      *  stockage chiffré de l'appareil, puis connexion. */
     private void showImportSourcePicker() {
         stopPreview();
-        io.execute(() -> {
+        executeIo(() -> {
             List<File> files = scanStorageFiles(
                     new String[]{"donbonbon-source.txt",
                             "donbonbon-source.json"},
@@ -9823,7 +10765,7 @@ public class MainActivity extends Activity {
     /** Playlist M3U locale : même sélecteur interne (scan USB/
      *  stockage, télécommande), même repli système. */
     private void showM3uFilePicker() {
-        io.execute(() -> {
+        executeIo(() -> {
             List<File> files = scanStorageFiles(new String[0],
                     new String[]{".m3u", ".m3u8"});
             runOnUiThread(() -> showStorageFilePicker(
@@ -10023,7 +10965,7 @@ public class MainActivity extends Activity {
     }
 
     private void readImportFile(File file) {
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 String content = readStorageFile(
                         file, SourceImport.MAX_BYTES);
@@ -10045,7 +10987,7 @@ public class MainActivity extends Activity {
     }
 
     private void readM3uFile(File file) {
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 String content = readStorageFile(file, 20_000_000);
                 runOnUiThread(() -> {
@@ -10148,7 +11090,7 @@ public class MainActivity extends Activity {
             tab = "direct";
             category = "";
             updateTabStyles();
-            loadActiveSource();
+            loadActiveSourceExplicit();
         }
     }
 
@@ -10159,7 +11101,7 @@ public class MainActivity extends Activity {
                 && data != null) {
             Uri uri = data.getData();
             if (uri == null) return;
-            io.execute(() -> {
+            executeIo(() -> {
                 try (InputStream in = getContentResolver()
                         .openInputStream(uri)) {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -10191,7 +11133,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_FILE && resultCode == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri == null) return;
-            io.execute(() -> {
+            executeIo(() -> {
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buf = new byte[8192];
@@ -10630,7 +11572,7 @@ public class MainActivity extends Activity {
                     ? iaSeriesLoading : iaFilmsLoading;
             req.iaSeriesLoaded = iaSeriesItems.size();
         }
-        listIo.execute(() -> {
+        executeListIo(() -> {
             ListResult result;
             try {
                 result = computeList(req);
@@ -10922,7 +11864,7 @@ public class MainActivity extends Activity {
         }
         Toast.makeText(this, "Ouverture de " + channel.name
                 + " (portail MAC)…", Toast.LENGTH_SHORT).show();
-        io.execute(() -> {
+        executeIo(() -> {
             try {
                 String link = StalkerClient.createLink(
                         source, channel);
@@ -10965,6 +11907,21 @@ public class MainActivity extends Activity {
             return fallback;
         } catch (Throwable e) {
             return "";
+        }
+    }
+
+    /** Lecture demandée pendant une actualisation catalogue :
+     *  l'actualisation est annulée (sockets fermés, catalogue
+     *  conservé) avant d'ouvrir le flux. Depuis 1.6.27/1.6.32,
+     *  le catalogue utilisable pendant le refresh arrière-plan
+     *  permettait lecture + catalogue en parallèle vers un
+     *  panneau à 1 connexion : refus en cascade. */
+    private void cancelCatalogLoadForPlayback() {
+        if ((loadGate.isBlocking() || loadGate.isBackground())
+                && networkLoadsInFlight.get() > 0) {
+            journalCatalog("session evenement="
+                    + "lecture-prioritaire-annule-catalogue");
+            cancelCatalogLoading();
         }
     }
 
@@ -11073,6 +12030,7 @@ public class MainActivity extends Activity {
             previewChannel = null;
             previewStartedKey = "";
         }
+        cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -11276,7 +12234,7 @@ public class MainActivity extends Activity {
             previewFailedKey = "";
             showPreviewInfo(channel, "Aperçu…");
             Source source = sourceForChannel(channel);
-            io.execute(() -> {
+            executeIo(() -> {
                 try {
                     channel.url = StalkerClient.createLink(
                             source, channel);
@@ -12855,6 +13813,22 @@ public class MainActivity extends Activity {
             // Fichier corrompu/tronqué : le jeter et retenter réseau.
             //noinspection ResultOfMethodCallIgnored
             diskFile.delete();
+        }
+        // 1.6.33 : affiches réseau en attente pendant un
+        // chargement catalogue (souvent même hôte fournisseur,
+        // 1 connexion) ; le cache disque ci-dessus reste libre.
+        long posterWaitDeadline = System.currentTimeMillis()
+                + 120_000L;
+        while ((networkLoadsInFlight.get() > 0
+                || CatalogFetch.providerRequestInFlight())
+                && System.currentTimeMillis()
+                        < posterWaitDeadline) {
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
         }
         try (Net.Response response = Net.open(request.url, null,
                 posterPolicy.connectTimeoutMs,

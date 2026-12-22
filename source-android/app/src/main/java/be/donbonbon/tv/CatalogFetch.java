@@ -62,21 +62,35 @@ public final class CatalogFetch {
      *  mettre ce temps à générer le JSON avant le premier octet ;
      *  couper plus tôt créerait de faux échecs répétés. */
     public static final int READ_TIMEOUT_LARGE_MS = 20_000;
-    /** Essais par requête catalogue principale. */
-    public static final int MAX_ATTEMPTS = 3;
-    /** Essais de l'étape connexion (1.6.30) : 2 maximum, sous
+    /** Essais par requête catalogue principale (1.6.33 : 1 seul,
+     *  partout. Les réessais automatiques martelaient un panneau
+     *  à 1 connexion et entretenaient refus/rate-limit ; seul
+     *  Actualiser, après refroidissement, relance). */
+    public static final int MAX_ATTEMPTS = 1;
+    /** Essais de l'étape connexion (1.6.32) : 1 seul, sous
      *  la date limite globale LoadWatchdog.CONNECTION_MS.
-     *  Avant : 3 essais sans borne globale = écran connexion
-     *  jusqu'à ~90 s, puis catalogue séquentiel en plus. */
-    public static final int MAX_ATTEMPTS_CONNECTION = 2;
+     *  Retour David : le compte à rebours de connexion
+     *  repartait à chaque réessai automatique (boucle perçue).
+     *  Le décompte reste affiché, mais à zéro l'écran sort
+     *  vers cache/secours/sources, sans recommencer la
+     *  connexion : seule une action explicite relance. */
+    public static final int MAX_ATTEMPTS_CONNECTION = 1;
     /** Essais pour une requête optionnelle (catégories VOD/séries,
      *  playlist de la source gratuite) : son échec n'est pas fatal,
      *  elle ne doit pas retarder le reste. */
-    public static final int MAX_ATTEMPTS_OPTIONAL = 2;
+    public static final int MAX_ATTEMPTS_OPTIONAL = 1;
     /** Date limite d'un essai « petite réponse » (auth, catégories). */
     public static final long DEADLINE_SMALL_MS = 20_000;
     /** Date limite d'un essai « gros catalogue » (flux, playlist). */
     public static final long DEADLINE_LARGE_MS = 90_000;
+    /** Direct Xtream 1.6.32 : date limite courte d'un essai
+     *  get_live_streams (30 s, 1 seul essai côté client) pour
+     *  que les chaînes ne bloquent ni Films ni Séries ; un
+     *  échec Direct conserve le cache de cette section. */
+    public static final long DEADLINE_LIVE_MS = 30_000;
+    /** Silence toléré get_live_streams / get_live_categories :
+     *  20 s maximum avant échec de la seule section Direct. */
+    public static final int READ_TIMEOUT_LIVE_MS = 20_000;
     /** Pauses avant le 2e puis le 3e essai. */
     static final long[] BACKOFF_MS = {800, 2_000};
 
@@ -109,6 +123,14 @@ public final class CatalogFetch {
                              Throwable error, long nextDelayMs) {}
         default void onFailure(String section, String stage, int attempts,
                                long durationMs, Throwable error) {}
+        /** Étape catalogue terminée (1.6.32) : requête nommée
+         *  par son action seule (get_live_streams…), statut
+         *  HTTP, octets reçus, nombre d'entrées, durée, type
+         *  d'erreur. Jamais d'URL, d'identifiant ni de MAC :
+         *  les libellés sont des constantes internes. */
+        default void onStep(String section, String request,
+                            int httpStatus, long bytes, int count,
+                            long durationMs, Throwable error) {}
     }
 
     public static final Listener NO_LISTENER = new Listener() {};
@@ -283,8 +305,93 @@ public final class CatalogFetch {
                 cancelled, listener, clock, sleeper, 0L, operation);
     }
 
+    // ------------------------------------------------- Single-flight
+    // 1.6.33 : UNE seule requête fournisseur à la fois, dans tout
+    // le processus (toutes activités, toutes sections, fiches,
+    // épisodes). Avant, smartphone = sections parallèles (2 à 4)
+    // + EPG/affiches/fiche en plus, et une ancienne activité
+    // détruite pouvait encore charger pendant que la nouvelle
+    // rouvrait une connexion : panneau à 1 connexion saturé,
+    // sessions non libérées, 401/429 en cascade.
+    private static final java.util.concurrent.Semaphore
+            PROVIDER_GATE = new java.util.concurrent.Semaphore(1, true);
+    private static final ThreadLocal<Integer> PROVIDER_DEPTH =
+            ThreadLocal.withInitial(() -> 0);
+
+    /** Une requête fournisseur est-elle en cours (autre fil) ? */
+    public static boolean providerRequestInFlight() {
+        return PROVIDER_GATE.availablePermits() <= 0
+                && PROVIDER_DEPTH.get() <= 0;
+    }
+
+    private static void acquireProviderGate(
+            BooleanSupplier cancelled) throws CancelledException {
+        if (PROVIDER_DEPTH.get() > 0) {
+            // Réentrance même fil : pas d'auto-blocage.
+            PROVIDER_DEPTH.set(PROVIDER_DEPTH.get() + 1);
+            return;
+        }
+        while (true) {
+            if (cancelled != null && cancelled.getAsBoolean()) {
+                throw new CancelledException();
+            }
+            try {
+                if (PROVIDER_GATE.tryAcquire(200,
+                        java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    PROVIDER_DEPTH.set(1);
+                    return;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CancelledException();
+            }
+        }
+    }
+
+    private static void releaseProviderGate() {
+        int depth = PROVIDER_DEPTH.get();
+        if (depth <= 1) {
+            PROVIDER_DEPTH.set(0);
+            PROVIDER_GATE.release();
+        } else {
+            PROVIDER_DEPTH.set(depth - 1);
+        }
+    }
+
+    /** Exécute une requête fournisseur sous le verrou global
+     *  (EPG, portail Stalker : chemins hors withRetry). */
+    public interface ExclusiveOperation<T> {
+        T run() throws Exception;
+    }
+
+    public static <T> T runExclusive(BooleanSupplier cancelled,
+            ExclusiveOperation<T> operation) throws Exception {
+        acquireProviderGate(cancelled);
+        try {
+            return operation.run();
+        } finally {
+            releaseProviderGate();
+        }
+    }
+
     /** Variante horloge/pause/borne globale injectables. */
     public static <T> T withRetry(String section, String stage,
+                           int maxAttempts, LiveProgress live,
+                           BooleanSupplier cancelled, Listener listener,
+                           Clock clock, Sleeper sleeper,
+                           long globalDeadlineMs,
+                           Operation<T> operation) throws Exception {
+        acquireProviderGate(cancelled);
+        try {
+            return withRetryLocked(section, stage, maxAttempts, live,
+                    cancelled, listener, clock, sleeper,
+                    globalDeadlineMs, operation);
+        } finally {
+            releaseProviderGate();
+        }
+    }
+
+    private static <T> T withRetryLocked(String section, String stage,
                            int maxAttempts, LiveProgress live,
                            BooleanSupplier cancelled, Listener listener,
                            Clock clock, Sleeper sleeper,
@@ -373,7 +480,9 @@ public final class CatalogFetch {
             return false;
         }
         int code = httpCodeOf(error);
-        if (code > 0) return code == 429 || code >= 500;
+        // 1.6.33 : 429 jamais réessayé automatiquement (le
+        // refroidissement persisté SessionPolicy prend le relais).
+        if (code > 0) return code >= 500;
         if (error instanceof SocketTimeoutException
                 || error instanceof ConnectException
                 || error instanceof UnknownHostException
@@ -396,18 +505,34 @@ public final class CatalogFetch {
     /** Code HTTP porté par l'erreur, ou -1. Lit {@link Net.HttpException}
      *  et, par compatibilité, les anciens messages « HTTP 503 ». */
     public static int httpCodeOf(Throwable error) {
-        if (error instanceof Net.HttpException) {
-            return ((Net.HttpException) error).code;
-        }
-        String msg = error == null ? null : error.getMessage();
-        if (msg != null && msg.startsWith("HTTP ")) {
-            try {
-                return Integer.parseInt(msg.substring(5).trim());
-            } catch (Exception ignored) {
-                return -1;
+        // 1.6.33 : traverse les causes (FailureException enveloppe
+        // souvent le HttpException d'origine).
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            if (e instanceof Net.HttpException) {
+                return ((Net.HttpException) e).code;
             }
+            String msg = e.getMessage();
+            if (msg != null && msg.startsWith("HTTP ")) {
+                try {
+                    return Integer.parseInt(msg.substring(5).trim());
+                } catch (Exception ignored) {
+                    // continuer vers la cause
+                }
+            }
+            if (e.getCause() == e) break;
         }
         return -1;
+    }
+
+    /** Retry-After (ms) porté par l'erreur ou sa cause, 0 sinon. */
+    public static long retryAfterMsOf(Throwable error) {
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            if (e instanceof Net.HttpException) {
+                return ((Net.HttpException) e).retryAfterMs;
+            }
+            if (e.getCause() == e) break;
+        }
+        return 0L;
     }
 
     // ------------------------------------------------------ Date limite
@@ -522,6 +647,26 @@ public final class CatalogFetch {
                 + " erreur=" + (error == null ? "-"
                         : error.getClass().getSimpleName())
                 + " http=" + (code > 0 ? String.valueOf(code) : "-");
+    }
+
+    /** Ligne de journal d'étape sanitisée (1.6.32) : requête
+     *  (action seule), statut, taille, nombre, durée, erreur.
+     *  Aucune URL, aucun identifiant, aucune MAC par
+     *  construction ; libellés re-nettoyés par prudence. */
+    public static String stepLogLine(String section, String request,
+                                     int httpStatus, long bytes,
+                                     int count, long durationMs,
+                                     Throwable error) {
+        int code = httpStatus > 0 ? httpStatus : httpCodeOf(error);
+        return "catalogue etape section=" + clean(section)
+                + " requete=" + clean(request)
+                + " statut=" + (code > 0
+                        ? String.valueOf(code) : "-")
+                + " octets=" + Math.max(0L, bytes)
+                + " nombre=" + Math.max(0, count)
+                + " duree_ms=" + Math.max(0L, durationMs)
+                + " erreur=" + (error == null ? "-"
+                        : error.getClass().getSimpleName());
     }
 
     private static String clean(String value) {

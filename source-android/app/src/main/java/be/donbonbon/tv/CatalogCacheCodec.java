@@ -23,19 +23,196 @@ import java.util.Map;
  * intègre existe. Sinon, écran de chargement et catalogue
  * réseau, point.
  *
+ * 1.6.34 : format v2 par section (direct/films/séries/
+ * épisodes), en flux ligne par ligne, découpé en chunks
+ * bornés compressés puis chiffrés par CatalogCache, meta
+ * atomique en dernier (point de validation par section).
+ * Avant, tout le catalogue était encodé en un seul texte
+ * (StringBuilder + String + octets : plusieurs copies d'un
+ * texte de dizaines de Mio) puis abandonné en silence si
+ * le texte dépassait MAX_CHARS — sur Formuler (Films 42 127,
+ * Séries 13 686, cast jusqu'à 1 000 caractères par entrée),
+ * plafond dépassé ou mémoire épuisée pendant l'encodage,
+ * aucun cache écrit, reconnexion imposée à la réouverture.
+ * Le texte entier du catalogue n'existe plus jamais en
+ * mémoire ; une section en échec n'empêche ni l'écriture ni
+ * la restauration des autres. L'ancien format v1 reste lu.
+ *
  * Format lignes TSV échappées, plafonds d'entrées au décodage
  * (un cache corrompu ou démesuré est rejeté, jamais fatal).
  */
 public final class CatalogCacheCodec {
 
     static final String MAGIC = "DONBONBON-CATALOG-1";
-    /** Plafond du texte sérialisé accepté (avant chiffrement). */
+    static final String MAGIC2 = "DONBONBON-CATALOG-2";
+    /** Plafond du texte sérialisé v1 accepté (ancien format,
+     *  lecture seulement depuis 1.6.34 ; plus aucune écriture
+     *  tout-ou-rien sous ce plafond). */
     public static final int MAX_CHARS = 32 * 1024 * 1024;
     static final int MAX_LIVE = 40_000;
     static final int MAX_VOD = 60_000;
     static final int MAX_SERIES = 20_000;
     static final int MAX_EPISODES = 60_000;
     static final int MAX_CATEGORIES = 30_000;
+
+    // ---- Format v2 par section (1.6.34) ----
+    public static final int SECTION_DIRECT = 0;
+    public static final int SECTION_FILMS = 1;
+    public static final int SECTION_SERIES = 2;
+    public static final int SECTION_EPISODES = 3;
+    public static final int SECTIONS = 4;
+    /** Noms de section pour journal/fichiers (jamais d'URL). */
+    public static final String[] SECTION_NAMES =
+            {"direct", "films", "series", "episodes"};
+    /** Bornes d'un chunk : entrées et caractères en clair.
+     *  Un chunk = un fichier compressé+chiffré ; la mémoire
+     *  d'écriture/lecture est bornée par le chunk, jamais par
+     *  le catalogue entier. */
+    public static final int MAX_CHUNK_ENTRIES = 2_000;
+    public static final int MAX_CHUNK_CHARS = 2_000_000;
+    public static final int MAX_CHUNKS_PER_SECTION = 256;
+    /** Plafond texte en clair par section (streaming : ce
+     *  plafond borne le disque, pas la mémoire). Films
+     *  42 127 entrées avec cast long restent largement
+     *  dessous ; au-delà, seule cette section est refusée,
+     *  journalisée, les autres sont conservées. */
+    public static final long MAX_SECTION_CHARS =
+            128L * 1024 * 1024;
+
+    public static int maxEntries(int section) {
+        switch (section) {
+            case SECTION_DIRECT: return MAX_LIVE;
+            case SECTION_FILMS: return MAX_VOD;
+            case SECTION_SERIES: return MAX_SERIES;
+            default: return MAX_EPISODES;
+        }
+    }
+
+    static char sectionKind(int section) {
+        switch (section) {
+            case SECTION_DIRECT: return 'L';
+            case SECTION_FILMS: return 'V';
+            case SECTION_SERIES: return 'S';
+            default: return 'E';
+        }
+    }
+
+    /** Description d'une section persistée (meta v2). */
+    public static final class SectionMeta {
+        public int section;
+        public long generation;
+        public int count;
+        public int categories;
+        public int chunks;
+        public long plainChars;
+        public long fileBytes;
+        public boolean complete;
+        public long savedAtMs;
+    }
+
+    /** Meta v2 : point de validation atomique du cache.
+     *  Chaque section y est remplacée indépendamment, dès
+     *  qu'elle est chargée ; un crash pendant l'écriture
+     *  d'une section laisse l'ancienne meta (et l'ancienne
+     *  génération de chunks) intacte. */
+    public static final class Meta {
+        public String sourceId = "";
+        public long savedAtMs;
+        public final SectionMeta[] sections =
+                new SectionMeta[SECTIONS];
+    }
+
+    public static String encodeMeta(Meta meta) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(MAGIC2).append('\t')
+                .append(escape(meta.sourceId)).append('\t')
+                .append(meta.savedAtMs).append('\n');
+        int present = 0;
+        for (SectionMeta s : meta.sections) {
+            if (s == null) continue;
+            present++;
+            sb.append('S').append('\t').append(s.section)
+                    .append('\t').append(s.generation)
+                    .append('\t').append(s.count)
+                    .append('\t').append(s.categories)
+                    .append('\t').append(s.chunks)
+                    .append('\t').append(s.plainChars)
+                    .append('\t').append(s.fileBytes)
+                    .append('\t').append(s.complete ? '1' : '0')
+                    .append('\t').append(s.savedAtMs)
+                    .append('\n');
+        }
+        sb.append("END").append('\t').append(present).append('\n');
+        return sb.toString();
+    }
+
+    /** Meta décodée, ou null si invalide/démesurée/autre source. */
+    public static Meta decodeMeta(String text,
+                                  String expectedSourceId) {
+        try {
+            if (text == null || text.length() > 65_536) return null;
+            String[] lines = text.split("\n", -1);
+            if (lines.length < 2) return null;
+            String[] head = lines[0].split("\t", -1);
+            if (head.length < 3 || !MAGIC2.equals(head[0])) {
+                return null;
+            }
+            Meta meta = new Meta();
+            meta.sourceId = unescape(head[1]);
+            if (expectedSourceId != null
+                    && !expectedSourceId.equals(meta.sourceId)) {
+                return null;
+            }
+            meta.savedAtMs = parseLong(head[2]);
+            int present = 0;
+            boolean seenEnd = false;
+            for (int i = 1; i < lines.length; i++) {
+                String line = lines[i];
+                if (line.isEmpty()) continue;
+                if (seenEnd) return null;
+                String[] f = line.split("\t", -1);
+                if ("END".equals(f[0])) {
+                    if (f.length < 2
+                            || parseInt(f[1]) != present) {
+                        return null;
+                    }
+                    seenEnd = true;
+                    continue;
+                }
+                if (!"S".equals(f[0]) || f.length < 10) return null;
+                SectionMeta s = new SectionMeta();
+                s.section = parseInt(f[1]);
+                if (s.section < 0 || s.section >= SECTIONS
+                        || meta.sections[s.section] != null) {
+                    return null;
+                }
+                s.generation = parseLong(f[2]);
+                s.count = parseInt(f[3]);
+                s.categories = parseInt(f[4]);
+                s.chunks = parseInt(f[5]);
+                s.plainChars = parseLong(f[6]);
+                s.fileBytes = parseLong(f[7]);
+                s.complete = "1".equals(f[8]);
+                s.savedAtMs = parseLong(f[9]);
+                if (s.generation <= 0 || s.count < 0
+                        || s.count > maxEntries(s.section)
+                        || s.categories < 0
+                        || s.categories > MAX_CATEGORIES
+                        || s.chunks < 0
+                        || s.chunks > MAX_CHUNKS_PER_SECTION
+                        || s.plainChars < 0
+                        || s.plainChars > MAX_SECTION_CHARS
+                        || s.fileBytes < 0) {
+                    return null;
+                }
+                meta.sections[s.section] = s;
+                present++;
+            }
+            return seenEnd ? meta : null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
 
     public static final class Snapshot {
         public String sourceId = "";
@@ -49,8 +226,291 @@ public final class CatalogCacheCodec {
         public Map<String, String> liveCategories = new HashMap<>();
         public Map<String, String> vodCategories = new HashMap<>();
         public Map<String, String> seriesCategories = new HashMap<>();
-        /** Ligne de fin présente et comptes exacts (anti-troncature). */
+        /** Ligne de fin présente et comptes exacts (anti-troncature).
+         *  V2 : au moins une section entièrement validée. */
         public boolean integrityVerified;
+        /** V2 : sections validées une à une (une section
+         *  illisible est vidée, les autres restent utilisables). */
+        public final boolean[] sectionOk = new boolean[SECTIONS];
+    }
+
+    /** Liste d'une section du snapshot (épisodes aplatis à part). */
+    public static List<Channel> sectionList(Snapshot snapshot,
+                                            int section) {
+        switch (section) {
+            case SECTION_DIRECT: return snapshot.live;
+            case SECTION_FILMS: return snapshot.vod;
+            case SECTION_SERIES: return snapshot.series;
+            default: return null;
+        }
+    }
+
+    public static Map<String, String> sectionCategories(
+            Snapshot snapshot, int section) {
+        switch (section) {
+            case SECTION_DIRECT: return snapshot.liveCategories;
+            case SECTION_FILMS: return snapshot.vodCategories;
+            case SECTION_SERIES: return snapshot.seriesCategories;
+            default: return null;
+        }
+    }
+
+    public static int sectionCount(Snapshot snapshot, int section) {
+        if (snapshot == null) return 0;
+        if (section == SECTION_EPISODES) {
+            int total = 0;
+            if (snapshot.episodes != null) {
+                for (List<Channel> list
+                        : snapshot.episodes.values()) {
+                    if (list != null) total += list.size();
+                }
+            }
+            return total;
+        }
+        List<Channel> list = sectionList(snapshot, section);
+        return list == null ? 0 : list.size();
+    }
+
+    /**
+     * Encodage en flux d'une section, une ligne à la fois
+     * (1.6.34) : catégories d'abord, puis entrées, jamais le
+     * texte de la section entière en mémoire. Les champs
+     * sont bornés aux mêmes limites que le décodage (un champ
+     * pathologique est tronqué, pas toute la section perdue).
+     */
+    public static final class SectionEncoder {
+        private final Snapshot snapshot;
+        private final int section;
+        private final java.util.Iterator<Map.Entry<String, String>>
+                categoryIt;
+        private final java.util.Iterator<Channel> channelIt;
+        private final java.util.Iterator<
+                Map.Entry<String, List<Channel>>> episodeIt;
+        private String episodeKey = "";
+        private java.util.Iterator<Channel> episodeChannels;
+        public int count;
+        public int categories;
+        public long plainChars;
+
+        public SectionEncoder(Snapshot snapshot, int section) {
+            this.snapshot = snapshot;
+            this.section = section;
+            Map<String, String> cats =
+                    sectionCategories(snapshot, section);
+            categoryIt = cats == null ? null
+                    : cats.entrySet().iterator();
+            List<Channel> list = sectionList(snapshot, section);
+            channelIt = list == null ? null : list.iterator();
+            episodeIt = section == SECTION_EPISODES
+                    && snapshot.episodes != null
+                    ? snapshot.episodes.entrySet().iterator()
+                    : null;
+        }
+
+        /** En-tête d'un chunk (validation source/section/ordre). */
+        public String headerLine(int chunkIndex) {
+            return MAGIC2 + "\t" + section + "\t" + chunkIndex
+                    + "\t" + escape(snapshot.sourceId)
+                    + "\t" + snapshot.savedAtMs + "\n";
+        }
+
+        /** Ligne suivante (catégorie ou entrée), ou null. */
+        public String nextLine() {
+            while (categoryIt != null && categoryIt.hasNext()
+                    && categories >= MAX_CATEGORIES) {
+                // Catégories excédentaires ignorées, jamais
+                // la section entière (itératif, pas de
+                // récursion sur un catalogue pathologique).
+                categoryIt.next();
+            }
+            if (categoryIt != null && categoryIt.hasNext()) {
+                Map.Entry<String, String> e = categoryIt.next();
+                categories++;
+                StringBuilder sb = new StringBuilder();
+                sb.append('C').append('\t')
+                        .append(sectionKind(section)).append('\t')
+                        .append(boundedEscape(e.getKey(), 512))
+                        .append('\t')
+                        .append(boundedEscape(e.getValue(), 1024))
+                        .append('\n');
+                plainChars += sb.length();
+                return sb.toString();
+            }
+            Channel channel = null;
+            String containerKey = "";
+            if (section == SECTION_EPISODES) {
+                while (episodeChannels == null
+                        || !episodeChannels.hasNext()) {
+                    if (episodeIt == null || !episodeIt.hasNext()) {
+                        return null;
+                    }
+                    Map.Entry<String, List<Channel>> e =
+                            episodeIt.next();
+                    episodeKey = e.getKey() == null
+                            ? "" : e.getKey();
+                    episodeChannels = e.getValue() == null
+                            ? java.util.Collections
+                                    .<Channel>emptyList().iterator()
+                            : e.getValue().iterator();
+                }
+                channel = episodeChannels.next();
+                containerKey = episodeKey;
+            } else {
+                if (channelIt == null || !channelIt.hasNext()) {
+                    return null;
+                }
+                channel = channelIt.next();
+            }
+            if (count >= maxEntries(section)) return null;
+            count++;
+            StringBuilder sb = new StringBuilder(512);
+            appendChannel(sb, sectionKind(section),
+                    containerKey, channel);
+            plainChars += sb.length();
+            return sb.toString();
+        }
+    }
+
+    /**
+     * Décode un chunk v2 en flux dans le snapshot. Valide
+     * en-tête, section, comptes de fin et lit jusqu'à EOF
+     * (vérification gzip + tag GCM par l'appelant). Bornes :
+     * chunk, section, catégories. False = chunk/section
+     * illisible (l'appelant vide cette seule section).
+     * counters = {entrées section, catégories section}.
+     */
+    public static boolean decodeChunk(
+            java.io.BufferedReader reader, String expectedSourceId,
+            int section, int chunkIndex, Snapshot snapshot,
+            int[] counters) {
+        try {
+            String first = reader.readLine();
+            if (first == null) return false;
+            long chunkChars = first.length() + 1L;
+            String[] head = first.split("\t", -1);
+            if (head.length < 5 || !MAGIC2.equals(head[0])
+                    || parseInt(head[1]) != section
+                    || parseInt(head[2]) != chunkIndex
+                    || (expectedSourceId != null
+                            && !expectedSourceId.equals(
+                                    unescape(head[3])))) {
+                return false;
+            }
+            int chunkEntries = 0;
+            int chunkCategories = 0;
+            boolean seenEnd = false;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                chunkChars += line.length() + 1L;
+                if (chunkChars > MAX_CHUNK_CHARS + 65_536L) {
+                    return false;
+                }
+                if (line.isEmpty()) continue;
+                if (seenEnd) return false;
+                String[] f = line.split("\t", -1);
+                if (f.length < 2) return false;
+                if ("ENDCHUNK".equals(f[0])) {
+                    if (f.length < 3
+                            || parseInt(f[1]) != chunkEntries
+                            || parseInt(f[2]) != chunkCategories) {
+                        return false;
+                    }
+                    seenEnd = true;
+                    continue;
+                }
+                char kind = f[0].charAt(0);
+                if (kind == 'C') {
+                    if (section == SECTION_EPISODES
+                            || f.length < 4
+                            || f[1].length() != 1
+                            || f[1].charAt(0)
+                                    != sectionKind(section)
+                            || f[2].length() > 512
+                            || f[3].length() > 1024
+                            || counters[1] + 1 > MAX_CATEGORIES) {
+                        return false;
+                    }
+                    sectionCategories(snapshot, section)
+                            .put(unescape(f[2]), unescape(f[3]));
+                    counters[1]++;
+                    chunkCategories++;
+                    continue;
+                }
+                if (kind != sectionKind(section)
+                        || chunkEntries + 1 > MAX_CHUNK_ENTRIES
+                        || counters[0] + 1 > maxEntries(section)) {
+                    return false;
+                }
+                Channel c = parseChannel(f);
+                if (c == null) return false;
+                if (section == SECTION_EPISODES) {
+                    String key = unescape(f[1]);
+                    List<Channel> list = snapshot.episodes.get(key);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        snapshot.episodes.put(key, list);
+                    }
+                    list.add(c);
+                } else {
+                    sectionList(snapshot, section).add(c);
+                }
+                counters[0]++;
+                chunkEntries++;
+            }
+            return seenEnd;
+        } catch (Throwable e) {
+            // Format, lecture, gzip/GCM, mémoire : section
+            // illisible, jamais un crash au démarrage.
+            return false;
+        }
+    }
+
+    /** Vide une section (lecture v2 en échec) sans toucher
+     *  aux autres. */
+    public static void clearSection(Snapshot snapshot, int section) {
+        if (snapshot == null) return;
+        List<Channel> list = sectionList(snapshot, section);
+        if (list != null) list.clear();
+        Map<String, String> cats =
+                sectionCategories(snapshot, section);
+        if (cats != null) cats.clear();
+        if (section == SECTION_EPISODES
+                && snapshot.episodes != null) {
+            snapshot.episodes.clear();
+        }
+        snapshot.sectionOk[section] = false;
+    }
+
+    /**
+     * Ligne de journal cache sanitisée par construction
+     * (1.6.34) : section, succès/échec, nombre, tailles,
+     * chunks, durée, classe d'erreur seulement — jamais
+     * d'URL, d'identifiant ni de nom de source.
+     */
+    public static String logLine(String action, int section,
+                                 boolean ok, int count,
+                                 long plainChars, long fileBytes,
+                                 int chunks, long durationMs,
+                                 Throwable error) {
+        String errorName = "-";
+        if (error != null) {
+            String name = error.getClass().getSimpleName();
+            if (name != null && name.matches("[A-Za-z0-9_.$]+")) {
+                errorName = name;
+            } else {
+                errorName = "erreur";
+            }
+        }
+        return "cache " + action
+                + " section=" + (section >= 0 && section < SECTIONS
+                        ? SECTION_NAMES[section] : "-")
+                + " ok=" + (ok ? "oui" : "non")
+                + " nombre=" + count
+                + " caracteres=" + plainChars
+                + " octets=" + fileBytes
+                + " chunks=" + chunks
+                + " duree_ms=" + Math.max(0L, durationMs)
+                + " erreur=" + errorName;
     }
 
     /**
@@ -113,6 +573,12 @@ public final class CatalogCacheCodec {
 
     private CatalogCacheCodec() {}
 
+    /**
+     * Ancien encodage v1 tout-en-un-texte. Conservé pour les
+     * tests et la compatibilité de format ; plus jamais
+     * utilisé en production (1.6.34 : texte entier en mémoire
+     * = plafond/OOM sur gros catalogue, voir en-tête).
+     */
     public static String encode(Snapshot snapshot) {
         StringBuilder sb = new StringBuilder();
         sb.append(MAGIC).append('\t')
@@ -255,7 +721,12 @@ public final class CatalogCacheCodec {
                         return null;
                 }
             }
-            return seenEnd ? snapshot : snapshot;
+            if (seenEnd && snapshot.integrityVerified) {
+                for (int i = 0; i < SECTIONS; i++) {
+                    snapshot.sectionOk[i] = true;
+                }
+            }
+            return snapshot;
         } catch (Throwable e) {
             // Format, lecture ou mémoire : cache ignoré, jamais fatal.
             return null;
@@ -271,29 +742,34 @@ public final class CatalogCacheCodec {
         if (cats == null) return;
         for (Map.Entry<String, String> e : cats.entrySet()) {
             sb.append('C').append('\t').append(kind).append('\t')
-                    .append(escape(e.getKey())).append('\t')
-                    .append(escape(e.getValue())).append('\n');
+                    .append(boundedEscape(e.getKey(), 512)).append('\t')
+                    .append(boundedEscape(e.getValue(), 1024))
+                    .append('\n');
         }
     }
 
     private static void appendChannel(StringBuilder sb, char kind,
                                       String containerKey, Channel c) {
-        sb.append(kind).append('\t').append(escape(containerKey));
-        appendField(sb, c.name);
-        appendField(sb, c.url);
-        appendField(sb, c.altUrl);
-        appendField(sb, c.logo);
-        appendField(sb, c.group);
-        appendField(sb, c.tvgId);
-        appendField(sb, c.sourceId);
-        appendField(sb, c.streamId);
-        appendField(sb, c.seriesId);
-        appendField(sb, c.categoryId);
-        appendField(sb, c.catchupType);
-        appendField(sb, c.catchupSource);
-        appendField(sb, c.episodeTitle);
-        appendField(sb, c.archiveId);
-        appendField(sb, c.groupKey);
+        // Champs bornés aux limites du décodage (1.6.34) :
+        // un champ démesuré est tronqué à l'écriture au lieu
+        // de rendre tout le cache illisible à la relecture.
+        sb.append(kind).append('\t')
+                .append(boundedEscape(containerKey, 1024));
+        appendField(sb, c.name, 8192);
+        appendField(sb, c.url, 8192);
+        appendField(sb, c.altUrl, 8192);
+        appendField(sb, c.logo, 8192);
+        appendField(sb, c.group, 8192);
+        appendField(sb, c.tvgId, 8192);
+        appendField(sb, c.sourceId, 8192);
+        appendField(sb, c.streamId, 8192);
+        appendField(sb, c.seriesId, 8192);
+        appendField(sb, c.categoryId, 8192);
+        appendField(sb, c.catchupType, 8192);
+        appendField(sb, c.catchupSource, 8192);
+        appendField(sb, c.episodeTitle, 8192);
+        appendField(sb, c.archiveId, 8192);
+        appendField(sb, c.groupKey, 8192);
         sb.append('\t').append(c.vod ? '1' : '0')
                 .append('\t').append(c.series ? '1' : '0')
                 .append('\t').append(c.groupedSeries ? '1' : '0')
@@ -313,13 +789,13 @@ public final class CatalogCacheCodec {
                 .append('\t').append(c.yearEnd);
         // Fiche film/série (1.6.24) : champs ajoutés en fin de
         // ligne, un ancien cache sans eux reste lisible.
-        appendField(sb, c.cast);
-        appendField(sb, c.director);
-        appendField(sb, c.genre);
+        appendField(sb, c.cast, 4096);
+        appendField(sb, c.director, 1024);
+        appendField(sb, c.genre, 1024);
         // Stalker (1.6.29) : fin de ligne, ancien cache lisible.
-        appendField(sb, c.stalkerCmd);
-        appendField(sb, c.stalkerType);
-        appendField(sb, c.stalkerEpisodes);
+        appendField(sb, c.stalkerCmd, 8192);
+        appendField(sb, c.stalkerType, 64);
+        appendField(sb, c.stalkerEpisodes, 8192);
         sb.append('\n');
     }
 
@@ -382,8 +858,16 @@ public final class CatalogCacheCodec {
         return c;
     }
 
-    private static void appendField(StringBuilder sb, String value) {
-        sb.append('\t').append(escape(value));
+    private static void appendField(StringBuilder sb, String value,
+                                    int maxChars) {
+        sb.append('\t').append(boundedEscape(value, maxChars));
+    }
+
+    /** Échappe puis borne à maxChars (limite du décodage). */
+    static String boundedEscape(String value, int maxChars) {
+        String escaped = escape(value);
+        return escaped.length() <= maxChars ? escaped
+                : escaped.substring(0, maxChars);
     }
 
     static String escape(String value) {

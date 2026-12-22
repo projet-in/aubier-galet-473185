@@ -59,12 +59,11 @@ public final class CatalogRestorePolicy {
             return Mode.KEEP_MEMORY_REFRESH_BACKGROUND;
         }
         if (!usableCache) return Mode.BLOCKING_NO_CACHE;
-        if (!restoreEnabled) {
-            return Mode.BLOCKING_CACHE_FALLBACK_ONLY;
-        }
-        return safeStartup
-                ? Mode.SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL
-                : Mode.SHOW_CACHE_REFRESH_BACKGROUND;
+        // 1.6.33 : cache utilisable (même ancien/partiel, même
+        // reprise autrefois désactivée) = affiché seul, aucune
+        // reconnexion automatique. Le mode garde son nom
+        // historique ; l'appelant ne lance plus le réseau.
+        return Mode.SHOW_CACHE_REFRESH_BACKGROUND;
     }
 
     /** L'ancien catalogue doit-il être affiché/utilisable
@@ -80,13 +79,7 @@ public final class CatalogRestorePolicy {
      *  boîtier faible) ; 0 sinon. Annulable pendant l'attente. */
     public static long refreshDelayMs(Mode mode,
                                       boolean safeStartup) {
-        if (mode == Mode.SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL) {
-            return 700L;
-        }
-        if (mode == Mode.KEEP_MEMORY_REFRESH_BACKGROUND
-                && safeStartup) {
-            return 300L;
-        }
+        // 1.6.33 : plus d'actualisation automatique différée.
         return 0L;
     }
 
@@ -97,8 +90,8 @@ public final class CatalogRestorePolicy {
     public static int refreshParallelism(boolean safeStartup,
                                          boolean oldCatalogInMemory,
                                          int parallelRequests) {
-        return (safeStartup || oldCatalogInMemory)
-                ? 1 : Math.max(1, parallelRequests);
+        // 1.6.33 : toujours 1 (panneau souvent à 1 connexion).
+        return 1;
     }
 
     /**
@@ -122,14 +115,12 @@ public final class CatalogRestorePolicy {
                                           boolean oldCatalogInMemory,
                                           long totalRamBytes,
                                           int memoryClassMb) {
-        boolean weak = safeStartup
-                || (totalRamBytes > 0
-                        && totalRamBytes <= 2_600_000_000L)
-                || (memoryClassMb > 0 && memoryClassMb <= 128);
-        if (weak) return 1;
-        if (oldCatalogInMemory) return 2;
-        return (memoryClassMb >= 256
-                || totalRamBytes >= 6_000_000_000L) ? 4 : 3;
+        // 1.6.33 : toujours 1, smartphone compris. Le
+        // parallélisme smartphone (2 à 4 requêtes catalogue
+        // simultanées vers un panneau à 1 connexion) est une
+        // cause directe du « Films seul, puis rien » de David :
+        // les sections se refusaient mutuellement l'accès.
+        return SessionPolicy.parallelism();
     }
 
     /** Une section fraîchement reçue vide ne remplace jamais

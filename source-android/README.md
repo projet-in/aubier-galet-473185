@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.31 (versionCode 39)
+- Version : 1.6.32 (versionCode 40)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,22 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.32
+
+- Connexion boîtier bornée : authentification séparée du
+  catalogue, compte à rebours connexion de 15 s conservé ;
+  à zéro, sortie vers cache/secours/sources, aucune relance
+  automatique. Direct Xtream : catégories et chaînes en
+  1 essai, silence 20 s, essai chaînes 30 s maximum.
+- Sections indépendantes : Direct appliqué et caché dès
+  qu'il est prêt (chaînes utilisables sans attendre
+  Films/Séries, progression par section visible) ; échec
+  d'une section non bloquant, cache partiel par section
+  conservé, journal nommant la section/requête exacte.
+- Séries en rangées par catégories comme les films
+  (category_id tableau accepté, catégories avant le flux,
+  repli genre si catégorie « Autre »/absente).
 
 ## Nouveauté 1.6.31
 

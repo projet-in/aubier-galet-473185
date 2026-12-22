@@ -10,6 +10,7 @@ import be.donbonbon.tv.CatalogLoadProgress;
 import be.donbonbon.tv.Net;
 import be.donbonbon.tv.CatalogLoadGate;
 import be.donbonbon.tv.CatalogCacheCodec;
+import be.donbonbon.tv.SessionMarker;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.CatalogRowWindow;
 import be.donbonbon.tv.StalkerProtocol;
@@ -113,6 +114,9 @@ public class TestMain {
         testPerf1629();
         testWatchdog1630();
         testSecoursJournal1631();
+        testSections1632();
+        testSession1633();
+        testCache1634();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -1942,7 +1946,7 @@ public class TestMain {
                         && light.maxCategory == Integer.MAX_VALUE);
         check("Affiches normal: inchangé smartphone/tablette",
                 !normal.light && normal.posterWidth == 260
-                        && normal.threads == 2 && normal.maxCards == 288
+                        && normal.threads == 1 && normal.maxCards == 288
                         && !normal.rgb565 && !normal.heroReuseOnly);
 
         // Échantillonnage : ne plus décoder au double de la cible.
@@ -2082,7 +2086,7 @@ public class TestMain {
         int[] attempts = {0};
         java.util.List<Long> pauses = new java.util.ArrayList<>();
         String value = CatalogFetch.withRetry("Direct",
-                "réception des chaînes", CatalogFetch.MAX_ATTEMPTS,
+                "réception des chaînes", 3,
                 null, null, null, CatalogFetch.SYSTEM_CLOCK,
                 pauses::add, (attempt, max) -> {
                     attempts[0]++;
@@ -2101,7 +2105,7 @@ public class TestMain {
         attempts[0] = 0;
         try {
             CatalogFetch.withRetry("Direct", "vérification du compte",
-                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    3, null, null, null,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
                         attempts[0]++;
@@ -2117,7 +2121,7 @@ public class TestMain {
         // HTTP 503 : transitoire, réessayé.
         attempts[0] = 0;
         value = CatalogFetch.withRetry("Films", "réception des films",
-                CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                3, null, null, null,
                 CatalogFetch.SYSTEM_CLOCK, ms -> {},
                 (attempt, max) -> {
                     attempts[0]++;
@@ -2149,7 +2153,7 @@ public class TestMain {
         };
         try {
             CatalogFetch.withRetry("Direct", "réception des chaînes",
-                    CatalogFetch.MAX_ATTEMPTS, null, null, listener,
+                    3, null, null, listener,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
                         throw new java.net.SocketTimeoutException(
@@ -2184,7 +2188,7 @@ public class TestMain {
         boolean[] cancelled = {false};
         try {
             CatalogFetch.withRetry("Direct", "réception des chaînes",
-                    CatalogFetch.MAX_ATTEMPTS, null,
+                    3, null,
                     () -> cancelled[0], null,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
@@ -2203,7 +2207,7 @@ public class TestMain {
         attempts[0] = 0;
         try {
             CatalogFetch.withRetry("Direct", "vérification du compte",
-                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    3, null, null, null,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
                         attempts[0]++;
@@ -2349,7 +2353,7 @@ public class TestMain {
         long started = System.currentTimeMillis();
         M3uParser.Result result = CatalogFetch.withRetry(
                 "Direct", "réception de la playlist",
-                CatalogFetch.MAX_ATTEMPTS, live, null, null,
+                3, live, null, null,
                 CatalogFetch.SYSTEM_CLOCK, ms -> {},
                 (attempt, max) -> {
                     live.beginStage("réception de la playlist",
@@ -2378,7 +2382,7 @@ public class TestMain {
         try {
             CatalogFetch.withRetry("Direct",
                     "réception de la playlist",
-                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    3, null, null, null,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
                         Thread.sleep(300);
@@ -2599,13 +2603,13 @@ public class TestMain {
         check("Reprise rapide: cache trop vieux -> bloquant",
                 bg.escalateToBlocking(escGen) && bg.isBlocking()
                         && !bg.isBackground() && bg.finish(escGen));
-        check("Reprise 1.6.27 UI: cache affiché, refresh arrière-plan",
-                main.contains("CatalogCacheCodec.isFresh(")
-                        && main.contains("CatalogRestorePolicy.decide(")
+        check("Reprise 1.6.33 UI: cache seul, aucune reconnexion auto",
+                main.contains("CatalogRestorePolicy.decide(")
+                        && main.contains("reopenCacheOnly(")
                         && main.contains(
                                 "downgradeToBackground(")
-                        && main.contains("forceSectionRefresh = true")
-                        && main.contains("cacheFreshHours()"));
+                        && !main.contains("forceSectionRefresh = true")
+                        && main.contains("loadActiveSourceExplicit()"));
         check("Démarrage 1.6.12: cache/index/chrome protégés, journal",
                 main.contains("applyPhoneChromeInternal()")
                         && main.contains("journalStartup(\"chrome-smartphone\"")
@@ -3356,7 +3360,7 @@ public class TestMain {
         String loaded = SourceConnection.connectThenLoad(() -> {
             return CatalogFetch.withRetry("Connexion",
                     "connexion à la source",
-                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    3, null, null, null,
                     CatalogFetch.SYSTEM_CLOCK, ms -> {},
                     (attempt, max) -> {
                         requests.add("auth");
@@ -3405,7 +3409,7 @@ public class TestMain {
                 try {
                     return CatalogFetch.withRetry("Connexion",
                             "connexion à la source",
-                            CatalogFetch.MAX_ATTEMPTS, null, null,
+                            3, null, null,
                             null, CatalogFetch.SYSTEM_CLOCK,
                             ms -> {}, (attempt, max) -> {
                                 requests.add("playlist");
@@ -3557,7 +3561,7 @@ public class TestMain {
             SourceConnection.connectThenLoad(() ->
                     CatalogFetch.withRetry("Connexion",
                             "connexion à la source",
-                            CatalogFetch.MAX_ATTEMPTS, null, null,
+                            3, null, null,
                             null, CatalogFetch.SYSTEM_CLOCK,
                             ms -> {}, (attempt, max) -> {
                                 authAttempts[0]++;
@@ -3815,7 +3819,7 @@ public class TestMain {
                         && player.contains("demarrage lecture impossible"));
         check("Boîtier 1.6.18: journal mode sanitisé sans URL",
                 main.contains("demarrage-connexion mode=")
-                        && main.contains("sur-cache-sequentiel"));
+                        && main.contains("automatique-cache-seul"));
         check("Boîtier 1.6.18: MAJ différée pendant arrière-plan",
                 main.contains("loadGate.isBackground()"));
     }
@@ -4618,17 +4622,14 @@ public class TestMain {
      *  conserve l'ancien ; réponse vide conserve l'ancien ;
      *  jamais vide si cache. Simulation logique + structure. */
     private static void testRestore1627() throws IOException {
-        check("Restore 1.6.27: Formuler + cache = affiché, refresh différé",
+        check("Restore 1.6.33: cache affiché seul, aucun refresh auto",
                 CatalogRestorePolicy.decide(false, true, true, true)
                         == CatalogRestorePolicy.Mode
-                                .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL
-                        && CatalogRestorePolicy.showOldCatalog(
-                                CatalogRestorePolicy.Mode
-                                        .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL)
+                                .SHOW_CACHE_REFRESH_BACKGROUND
                         && CatalogRestorePolicy.refreshDelayMs(
                                 CatalogRestorePolicy.Mode
-                                        .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL,
-                                true) == 700L);
+                                        .SHOW_CACHE_REFRESH_BACKGROUND,
+                                true) == 0L);
         check("Restore 1.6.27: tablette + cache = arrière-plan direct",
                 CatalogRestorePolicy.decide(false, true, true, false)
                         == CatalogRestorePolicy.Mode
@@ -4637,13 +4638,10 @@ public class TestMain {
                 CatalogRestorePolicy.decide(true, false, true, true)
                         == CatalogRestorePolicy.Mode
                                 .KEEP_MEMORY_REFRESH_BACKGROUND);
-        check("Restore 1.6.27: reprise désactivée = bloquant + repli cache",
+        check("Restore 1.6.33: cache toujours affiché, même reprise off",
                 CatalogRestorePolicy.decide(false, true, false, true)
                         == CatalogRestorePolicy.Mode
-                                .BLOCKING_CACHE_FALLBACK_ONLY
-                        && !CatalogRestorePolicy.showOldCatalog(
-                                CatalogRestorePolicy.Mode
-                                        .BLOCKING_CACHE_FALLBACK_ONLY));
+                                .SHOW_CACHE_REFRESH_BACKGROUND);
         check("Restore 1.6.27: sans cache = premier chargement bloquant",
                 CatalogRestorePolicy.decide(false, false, true, true)
                         == CatalogRestorePolicy.Mode
@@ -4654,7 +4652,7 @@ public class TestMain {
                         && CatalogRestorePolicy.refreshParallelism(
                                 true, false, 3) == 1
                         && CatalogRestorePolicy.refreshParallelism(
-                                false, false, 3) == 3);
+                                false, false, 3) == 1);
         check("Restore 1.6.27: section vide ne remplace pas l'ancienne",
                 CatalogRestorePolicy.keepOldSection(0, 120)
                         && !CatalogRestorePolicy.keepOldSection(0, 0)
@@ -4688,7 +4686,8 @@ public class TestMain {
                 java.nio.file.Path.of("app/src/main/java/be/"
                         + "donbonbon/tv/MainActivity.java"));
         check("Restore 1.6.27 UI: cache lu même boîtier sûr, avant réseau",
-                main.contains("if (!hadCatalog && !rescue) {")
+                main.contains("if (cachePresent) {")
+                        && main.contains("catalogCache.hasCache(source.id)")
                         && !main.contains("!hadCatalog && !safeStartup")
                         && main.contains("applyCachedCatalogData(cached")
                         && main.contains("hideBlockingOverlay();"));
@@ -5102,17 +5101,13 @@ public class TestMain {
                 be.donbonbon.tv.CatalogRestorePolicy
                         .adaptiveParallelism(true, false,
                                 2_000_000_000L, 128) == 1);
-        check("Perf 1.6.29: smartphone actualisation = 2, "
-                        + "premier = 3, grosse mémoire = 4",
+        check("Session 1.6.33: parallélisme toujours 1, tous appareils",
                 be.donbonbon.tv.CatalogRestorePolicy
                         .adaptiveParallelism(false, true,
-                                8_000_000_000L, 256) == 2
+                                8_000_000_000L, 256) == 1
                         && be.donbonbon.tv.CatalogRestorePolicy
                                 .adaptiveParallelism(false, false,
-                                        4_000_000_000L, 192) == 3
-                        && be.donbonbon.tv.CatalogRestorePolicy
-                                .adaptiveParallelism(false, false,
-                                        8_000_000_000L, 256) == 4);
+                                        8_000_000_000L, 256) == 1);
         StringBuilder json = new StringBuilder(
                 "{\"js\":{\"data\":[");
         for (int i = 0; i < 20_000; i++) {
@@ -5394,7 +5389,7 @@ public class TestMain {
                         && main.contains("listGeneration")
                         && main.contains("listIo.execute"));
         check("Perf 1.6.25: EPG fil dédié borné + cache",
-                main.contains("epgIo.execute(epgLoad)")
+                main.contains("executeEpgIo(epgLoad)")
                         && main.contains("EPG_TIMEOUT_MS = 60_000")
                         && main.contains("epgCacheValue")
                         && main.contains("applyEpg("));
@@ -5423,12 +5418,12 @@ public class TestMain {
      *  réessai automatique, dialogue 3 choix structurel. */
     private static void testWatchdog1630() throws Exception {
         check("Watchdog 1.6.30: bornes connexion/total/section",
-                be.donbonbon.tv.LoadWatchdog.CONNECTION_MS == 45_000L
+                be.donbonbon.tv.LoadWatchdog.CONNECTION_MS == 15_000L
                         && be.donbonbon.tv.LoadWatchdog.TOTAL_MS
                                 == 240_000L
                         && be.donbonbon.tv.LoadWatchdog.SECTION_MS
                                 == 150_000L
-                        && CatalogFetch.MAX_ATTEMPTS_CONNECTION == 2
+                        && CatalogFetch.MAX_ATTEMPTS_CONNECTION == 1
                         && CatalogFetch.DEADLINE_LARGE_MS == 90_000L);
         // Serveur lent simulé : l'essai consomme toute la borne
         // globale puis échoue transitoire -> aucun 2e essai.
@@ -5550,7 +5545,7 @@ public class TestMain {
                         + "relancée automatiquement",
                 !be.donbonbon.tv.LoadWatchdog
                         .sectionAutoRetryAllowed(1_000L)
-                        && be.donbonbon.tv.LoadWatchdog
+                        && !be.donbonbon.tv.LoadWatchdog
                                 .sectionAutoRetryAllowed(0L));
         // Fourre-tout rangées.
         check("Rangées 1.6.31: détection fourre-tout",
@@ -5642,6 +5637,533 @@ public class TestMain {
                         + "séquentiels si parallelism=1",
                 stalker.contains("boolean sequential")
                         && stalker.contains("sequential ? 1"));
+    }
+
+    /** 1.6.32 : auth/catalogue séparés et bornés, sections
+     *  indépendantes, journal section exacte, séries par
+     *  catégories/genres. */
+    private static void testSections1632() throws Exception {
+        check("Bornes 1.6.32: connexion 15 s gardée, Direct "
+                        + "20 s silence / 30 s essai / 1 essai auth",
+                be.donbonbon.tv.LoadWatchdog.CONNECTION_MS
+                        == 15_000L
+                        && CatalogFetch.MAX_ATTEMPTS_CONNECTION == 1
+                        && CatalogFetch.READ_TIMEOUT_LIVE_MS
+                                == 20_000
+                        && CatalogFetch.DEADLINE_LIVE_MS == 30_000L
+                        && CatalogFetch.DEADLINE_SMALL_MS == 20_000L);
+        String step = CatalogFetch.stepLogLine("Direct",
+                "get_live_streams", 503, 12345, 0, 30_000,
+                new java.net.SocketTimeoutException("x"));
+        check("Journal 1.6.32: section/requête exacte en échec",
+                step.contains("section=Direct")
+                        && step.contains(
+                                "requete=get_live_streams")
+                        && step.contains("statut=503")
+                        && step.contains("duree_ms=30000")
+                        && !step.contains("http://"));
+        // Séries toutes « Autre » mais genres fournis :
+        // rangées par genre, pas seulement Récents+Autre.
+        java.util.List<Channel> series =
+                new java.util.ArrayList<>();
+        String[][] data = {{"S1", "Action, Drame"},
+                {"S2", "Comédie"}, {"S3", "Action"},
+                {"S4", "Drame"}};
+        for (int i = 0; i < data.length; i++) {
+            Channel c = film(data[i][0], "Autre",
+                    1_700_000_000_000L + i);
+            c.series = true;
+            c.genre = data[i][1];
+            series.add(c);
+        }
+        java.util.List<String> titles =
+                new java.util.ArrayList<>();
+        for (CatalogRows.Row r : CatalogRows.build(series,
+                null, series, null)) {
+            titles.add(r.title);
+        }
+        check("Séries 1.6.32: rangées catégories/genres, "
+                        + "pas que Récents+Autre",
+                titles.contains("Action")
+                        && titles.contains("Comédie")
+                        && titles.contains("Drame")
+                        && !titles.contains("Autre"));
+        // Catégorie réelle + titres « Autre » avec genre :
+        // ces derniers rejoignent leur genre.
+        Channel real = film("S5", "[FR] Policier", 0);
+        real.series = true;
+        series.add(real);
+        titles.clear();
+        for (CatalogRows.Row r : CatalogRows.build(series,
+                null, null, null)) {
+            titles.add(r.title);
+        }
+        check("Séries 1.6.32: mixte catégorie réelle + genre",
+                titles.contains("[FR] Policier")
+                        && titles.contains("Action")
+                        && !titles.contains("Autre"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/XtreamClient.java"));
+        String stalker = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/StalkerClient.java"));
+        check("Sections 1.6.32: callback par section, "
+                        + "déblocage Direct, cache partiel",
+                xtream.contains("SectionCallback")
+                        && xtream.contains(
+                                "notifySection(sectionCallback, "
+                                        + "\"Direct\"")
+                        && main.contains("applyLoadedSection(")
+                        && main.contains(
+                                "downgradeToBackground(generation)")
+                        && main.contains("catalogCacheIo")
+                        && main.contains("section echec section=")
+                        && stalker.contains("result.liveComplete"));
+        check("Direct 1.6.32: 1 essai chaînes/catégories, "
+                        + "ordre catégories avant flux par section",
+                xtream.indexOf("get_live_categories")
+                        < xtream.indexOf("get_live_streams")
+                        && xtream.indexOf("get_live_streams")
+                        < xtream.indexOf("get_vod_categories")
+                        && xtream.indexOf("get_series_categories")
+                        < xtream.indexOf("loadSeries(s, null")
+                        && xtream.contains("DEADLINE_LIVE_MS")
+                        && xtream.contains("category_ids"));
+        check("Compte à rebours 1.6.32: affiché, sortie zéro "
+                        + "cache/secours/sources sans relance",
+                main.contains("watchdogRemainingSeconds()")
+                        && main.contains(
+                                "aucune relance automatique")
+                        && main.contains("loadingRescueButton")
+                        && main.contains("\"Mes sources\"")
+                        && !be.donbonbon.tv.LoadWatchdog
+                                .sectionAutoRetryAllowed(1L));
+    }
+
+
+    /** Session 1.6.33 : cache seul à la réouverture, Actualiser
+     *  explicite seul, single-flight global, refroidissement
+     *  persisté 401/403/429, sockets fermés à la sortie. */
+    private static void testSession1633() throws Exception {
+        check("Session 1.6.33: réouverture cache partiel/ancien = cache seul",
+                be.donbonbon.tv.SessionPolicy.reopenCacheOnly(true, false)
+                        && !be.donbonbon.tv.SessionPolicy
+                                .reopenCacheOnly(true, true)
+                        && !be.donbonbon.tv.SessionPolicy
+                                .reopenCacheOnly(false, false));
+        check("Session 1.6.33: refroidissements 429/401/générique",
+                be.donbonbon.tv.SessionPolicy.cooldownMs(429, false, 0)
+                        == 300_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .cooldownMs(429, false, 600_000L)
+                                == 600_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .cooldownMs(401, false, 0) == 120_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .cooldownMs(403, false, 0) == 120_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .cooldownMs(-1, true, 0) == 120_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .cooldownMs(-1, false, 0) == 45_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .parseRetryAfterMs("120") == 120_000L
+                        && be.donbonbon.tv.SessionPolicy
+                                .parseRetryAfterMs("nimporte") == 0L);
+        check("Session 1.6.33: 1 requête, 1 essai, 429 non réessayé",
+                be.donbonbon.tv.SessionPolicy.parallelism() == 1
+                        && be.donbonbon.tv.SessionPolicy.attempts() == 1
+                        && CatalogFetch.MAX_ATTEMPTS == 1
+                        && CatalogFetch.MAX_ATTEMPTS_OPTIONAL == 1
+                        && !CatalogFetch.isRetryable(
+                                new Net.HttpException(429))
+                        && !CatalogFetch.isRetryable(
+                                new Net.HttpException(401)));
+        // Single-flight global : deux fils, jamais en parallèle.
+        java.util.concurrent.atomic.AtomicInteger inside =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxInside =
+                new java.util.concurrent.atomic.AtomicInteger();
+        Runnable job = () -> {
+            try {
+                CatalogFetch.runExclusive(null, () -> {
+                    int now = inside.incrementAndGet();
+                    maxInside.accumulateAndGet(now, Math::max);
+                    Thread.sleep(60L);
+                    inside.decrementAndGet();
+                    return null;
+                });
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        Thread t1 = new Thread(job);
+        Thread t2 = new Thread(job);
+        t1.start(); t2.start(); t1.join(); t2.join();
+        check("Session 1.6.33: single-flight global effectif",
+                maxInside.get() == 1);
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String store = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Store.java"));
+        String net = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Net.java"));
+        check("Session 1.6.33 UI: cache seul, Actualiser explicite, "
+                        + "cooldown persisté, sockets fermés",
+                main.contains("automatique-cache-seul")
+                        && main.contains("loadActiveSourceExplicit()")
+                        && main.contains("GLOBAL_CATALOG_LOAD")
+                        && main.contains("Net.closeAllOpen()")
+                        && main.contains(
+                                "cancelCatalogLoadForPlayback()")
+                        && store.contains("recordSessionFailure")
+                        && store.contains("sessionCooldownUntilMs")
+                        && net.contains("closeAllOpen()")
+                        && net.contains("Retry-After"));
+        String log = be.donbonbon.tv.SessionPolicy.logLine(
+                "echec-refroidissement", 429, 300_000L, 299_000L);
+        check("Session 1.6.33: journal sanitisé codes/délais",
+                log.contains("http=429")
+                        && log.contains("refroidissement_s=300")
+                        && !log.contains("http://"));
+    }
+
+
+    /** Cache 1.6.34 : sections en chunks bornés compressés,
+     *  persistance immédiate par section, échec isolé, ancien
+     *  format lu, journal sanitisé, fermeture précédente. */
+    private static void testCache1634() throws Exception {
+        // Catalogue aux comptes réels du Formuler (Films 42 127,
+        // Séries 13 686) avec cast long type Xtream : l'ancien
+        // encodage tout-en-un dépassait le plafond/mémoire.
+        CatalogCacheCodec.Snapshot big =
+                new CatalogCacheCodec.Snapshot();
+        big.sourceId = "source-1634";
+        big.savedAtMs = 1_700_000_000_000L;
+        big.vodComplete = true;
+        big.seriesComplete = true;
+        String cast = "Acteur Un, Actrice Deux, Acteur Trois, "
+                + "Actrice Quatre, Acteur Cinq, Actrice Six, "
+                + "Acteur Sept, Actrice Huit, Acteur Neuf, "
+                + "Actrice Dix, Acteur Onze, Actrice Douze";
+        for (int i = 0; i < 42_127; i++) {
+            Channel c = new Channel(
+                    "FR - Un film au titre assez long " + i
+                            + " (2024)",
+                    "http://serveur.exemple.invalid:8080/movie/"
+                            + "utilisateur/motdepasse/"
+                            + (100_000 + i) + ".mkv",
+                    "https://image.tmdb.org/t/p/"
+                            + "w600_and_h900_bestv2/abcdef" + i
+                            + ".jpg",
+                    "Films Action", "");
+            c.sourceId = big.sourceId;
+            c.streamId = String.valueOf(100_000 + i);
+            c.categoryId = "12";
+            c.vod = true;
+            c.addedAtMs = 1_700_000_000_000L;
+            c.releaseYear = 2024;
+            c.rating = 7.5;
+            c.cast = cast;
+            c.director = "Realisateur Exemple";
+            c.genre = "Action, Drame";
+            big.vod.add(c);
+        }
+        for (int i = 0; i < 13_686; i++) {
+            Channel c = new Channel(
+                    "FR - Une serie au titre assez long " + i
+                            + " (2023)", "",
+                    "https://image.tmdb.org/t/p/"
+                            + "w600_and_h900_bestv2/xyzabc" + i
+                            + ".jpg",
+                    "Series Drame", "");
+            c.sourceId = big.sourceId;
+            c.seriesId = String.valueOf(200_000 + i);
+            c.categoryId = "34";
+            c.series = true;
+            c.addedAtMs = 1_700_000_000_000L;
+            c.releaseYear = 2023;
+            c.rating = 8.1;
+            c.cast = cast;
+            c.director = "Realisateur Exemple";
+            c.genre = "Drame";
+            big.series.add(c);
+        }
+        big.vodCategories.put("12", "Films Action");
+        big.seriesCategories.put("34", "Series Drame");
+        Channel direct = new Channel("Chaîne Une",
+                "http://serveur.exemple.invalid:8080/live/"
+                        + "utilisateur/motdepasse/1.ts",
+                "", "Général", "c1");
+        direct.sourceId = big.sourceId;
+        big.live.add(direct);
+
+        // Écriture par section en chunks bornés gzip, comme
+        // CatalogCache (qui ajoute chiffrement AES-GCM).
+        java.util.Map<Integer, java.util.List<byte[]>> chunks =
+                new java.util.HashMap<>();
+        CatalogCacheCodec.Meta meta = new CatalogCacheCodec.Meta();
+        meta.sourceId = big.sourceId;
+        meta.savedAtMs = big.savedAtMs;
+        long totalPlain = 0;
+        long totalCompressed = 0;
+        boolean chunksBounded = true;
+        for (int section = 0; section < CatalogCacheCodec.SECTIONS;
+                section++) {
+            CatalogCacheCodec.SectionEncoder encoder =
+                    new CatalogCacheCodec.SectionEncoder(big, section);
+            java.util.List<byte[]> sectionChunks =
+                    new java.util.ArrayList<>();
+            String pending = encoder.nextLine();
+            long plain = 0;
+            while (pending != null || sectionChunks.isEmpty()) {
+                ByteArrayOutputStream bytes =
+                        new ByteArrayOutputStream();
+                java.io.BufferedWriter writer =
+                        new java.io.BufferedWriter(
+                                new java.io.OutputStreamWriter(
+                                        new GZIPOutputStream(bytes),
+                                        StandardCharsets.UTF_8));
+                String header = encoder.headerLine(
+                        sectionChunks.size());
+                writer.write(header);
+                long chunkChars = header.length();
+                int entries = 0;
+                int cats = 0;
+                while (pending != null) {
+                    boolean category = pending.charAt(0) == 'C';
+                    if (entries + cats > 0
+                            && (entries >= CatalogCacheCodec
+                                    .MAX_CHUNK_ENTRIES
+                                    || chunkChars + pending.length()
+                                            > CatalogCacheCodec
+                                                    .MAX_CHUNK_CHARS)) {
+                        break;
+                    }
+                    writer.write(pending);
+                    chunkChars += pending.length();
+                    if (category) cats++; else entries++;
+                    pending = encoder.nextLine();
+                }
+                writer.write("ENDCHUNK\t" + entries + "\t" + cats
+                        + "\n");
+                writer.close();
+                if (entries > CatalogCacheCodec.MAX_CHUNK_ENTRIES
+                        || chunkChars > CatalogCacheCodec
+                                .MAX_CHUNK_CHARS + 65_536L) {
+                    chunksBounded = false;
+                }
+                plain += chunkChars;
+                totalCompressed += bytes.size();
+                sectionChunks.add(bytes.toByteArray());
+                if (pending == null) break;
+            }
+            chunks.put(section, sectionChunks);
+            totalPlain += plain;
+            CatalogCacheCodec.SectionMeta sectionMeta =
+                    new CatalogCacheCodec.SectionMeta();
+            sectionMeta.section = section;
+            sectionMeta.generation = 42L;
+            sectionMeta.count = encoder.count;
+            sectionMeta.categories = encoder.categories;
+            sectionMeta.chunks = sectionChunks.size();
+            sectionMeta.plainChars = plain;
+            sectionMeta.complete = true;
+            sectionMeta.savedAtMs = big.savedAtMs;
+            meta.sections[section] = sectionMeta;
+        }
+        System.out.println("INFO cache 1.6.34 gros catalogue: "
+                + "caracteres=" + totalPlain
+                + " compresse_octets=" + totalCompressed
+                + " chunks_films=" + chunks.get(
+                        CatalogCacheCodec.SECTION_FILMS).size()
+                + " chunks_series=" + chunks.get(
+                        CatalogCacheCodec.SECTION_SERIES).size());
+        check("Cache 1.6.34: chunks bornés, compression utile",
+                chunksBounded
+                        && totalCompressed < totalPlain / 2
+                        && chunks.get(CatalogCacheCodec.SECTION_FILMS)
+                                .size() > 1);
+
+        // Meta aller-retour + falsification rejetée.
+        CatalogCacheCodec.Meta metaDecoded =
+                CatalogCacheCodec.decodeMeta(
+                        CatalogCacheCodec.encodeMeta(meta),
+                        "source-1634");
+        check("Cache 1.6.34: meta par section aller-retour",
+                metaDecoded != null
+                        && metaDecoded.sections[
+                                CatalogCacheCodec.SECTION_FILMS].count
+                                == 42_127
+                        && metaDecoded.sections[
+                                CatalogCacheCodec.SECTION_SERIES].count
+                                == 13_686
+                        && CatalogCacheCodec.decodeMeta(
+                                CatalogCacheCodec.encodeMeta(meta)
+                                        .replace("END\t4", "END\t9"),
+                                "source-1634") == null
+                        && CatalogCacheCodec.decodeMeta(
+                                CatalogCacheCodec.encodeMeta(meta),
+                                "autre") == null);
+
+        // Relecture en flux section par section.
+        CatalogCacheCodec.Snapshot restored =
+                new CatalogCacheCodec.Snapshot();
+        restored.sourceId = big.sourceId;
+        restored.savedAtMs = big.savedAtMs;
+        boolean allOk = true;
+        for (int section = 0; section < CatalogCacheCodec.SECTIONS;
+                section++) {
+            int[] counters = {0, 0};
+            java.util.List<byte[]> sectionChunks =
+                    chunks.get(section);
+            for (int i = 0; i < sectionChunks.size(); i++) {
+                java.io.BufferedReader reader =
+                        new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.util.zip
+                                                .GZIPInputStream(
+                                                new ByteArrayInputStream(
+                                                        sectionChunks
+                                                                .get(i))),
+                                        StandardCharsets.UTF_8));
+                if (!CatalogCacheCodec.decodeChunk(reader,
+                        big.sourceId, section, i, restored,
+                        counters)) {
+                    allOk = false;
+                }
+                reader.close();
+            }
+            restored.sectionOk[section] = counters[0]
+                    == meta.sections[section].count;
+            allOk = allOk && restored.sectionOk[section];
+        }
+        restored.integrityVerified = true;
+        restored.vodComplete = true;
+        restored.seriesComplete = true;
+        check("Cache 1.6.34: Films 42127 + Séries 13686 restaurés",
+                allOk && restored.vod.size() == 42_127
+                        && restored.series.size() == 13_686
+                        && restored.live.size() == 1
+                        && CatalogCacheCodec.isUsableComplete(
+                                restored, big.sourceId)
+                        && cast.equals(restored.vod.get(0).cast));
+
+        // Une section illisible n'invalide pas les autres.
+        CatalogCacheCodec.Snapshot partial =
+                new CatalogCacheCodec.Snapshot();
+        partial.sourceId = big.sourceId;
+        partial.savedAtMs = big.savedAtMs;
+        partial.live.add(direct);
+        partial.series.add(big.series.get(0));
+        partial.vod.add(big.vod.get(0));
+        partial.sectionOk[CatalogCacheCodec.SECTION_DIRECT] = true;
+        partial.sectionOk[CatalogCacheCodec.SECTION_SERIES] = true;
+        CatalogCacheCodec.clearSection(partial,
+                CatalogCacheCodec.SECTION_FILMS);
+        partial.integrityVerified = true;
+        check("Cache 1.6.34: section illisible isolée, reste usable",
+                partial.vod.isEmpty()
+                        && partial.live.size() == 1
+                        && partial.series.size() == 1
+                        && CatalogCacheCodec.isUsableComplete(
+                                partial, big.sourceId));
+
+        // Journal cache sanitisé : tailles oui, URL/id jamais.
+        String log = CatalogCacheCodec.logLine("ecriture",
+                CatalogCacheCodec.SECTION_FILMS, false, 42_127,
+                totalPlain, totalCompressed, 22, 1234L,
+                new java.io.IOException(
+                        "http://serveur.invalid/u/motdepasse"));
+        check("Cache 1.6.34: journal section sanitisé",
+                log.contains("section=films")
+                        && log.contains("ok=non")
+                        && log.contains("nombre=42127")
+                        && log.contains("erreur=IOException")
+                        && !log.contains("serveur.invalid")
+                        && !log.contains("motdepasse")
+                        && !log.contains("source-1634"));
+
+        // Cache absent : aucun budget watchdog cache.
+        check("Cache 1.6.34: absent = sortie immédiate sans 90 s",
+                be.donbonbon.tv.LoadWatchdog
+                        .cachePhaseBudgetMs(false) == 0L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cachePhaseBudgetMs(true)
+                                == be.donbonbon.tv.LoadWatchdog
+                                        .CACHE_READ_MS
+                        && be.donbonbon.tv.LoadWatchdog
+                                .CONNECTION_MS == 15_000L);
+
+        // Fermeture précédente : propre/brutale, sanitisée.
+        SessionMarker marker = new SessionMarker(1_700_000_000_000L);
+        marker.phase = SessionMarker.PHASE_CACHE_ECRITURE;
+        marker.cacheSection = "films";
+        marker.direct = 10;
+        marker.films = 42_127;
+        marker.series = 13_686;
+        marker.updatedMs = 1_700_000_060_000L;
+        SessionMarker decodedMarker =
+                SessionMarker.decode(marker.encode());
+        String previous = SessionMarker.previousLogLine(
+                decodedMarker, 1_700_000_120_000L);
+        SessionMarker hostile = SessionMarker.decode(
+                "DONBONBON-SESSION-1\t1\t2\t0\t"
+                        + "http://serveur.invalid/u/p\t0\t0\t0\t"
+                        + "motdepasse\tjava.lang.OutOfMemoryError\n");
+        String hostileLog = SessionMarker.previousLogLine(
+                hostile, 3000L);
+        check("Session 1.6.34: fermeture précédente sanitisée",
+                decodedMarker != null
+                        && previous.contains("propre=non")
+                        && previous.contains("phase=cache-ecriture")
+                        && previous.contains("films=42127")
+                        && previous.contains("ecriture_cache=films")
+                        && hostileLog.contains("phase=inconnu")
+                        && hostileLog.contains(
+                                "crash=OutOfMemoryError")
+                        && !hostileLog.contains("serveur.invalid")
+                        && !hostileLog.contains("motdepasse")
+                        && SessionMarker.decode("n'importe quoi")
+                                == null);
+
+        // Structure : production sans texte entier, écriture
+        // atomique+fsync, par section, exécuteurs sûrs.
+        String cache = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/CatalogCache.java"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Cache 1.6.34 structure: chunks gzip, atomique, fsync",
+                cache.contains("GZIPOutputStream")
+                        && cache.contains("GZIPInputStream")
+                        && cache.contains("writeSection")
+                        && cache.contains("renameAtomic")
+                        && cache.contains("getFD().sync()")
+                        && cache.contains("hasCache")
+                        && !cache.contains(
+                                "CatalogCacheCodec.encode(")
+                        && !cache.contains("MAX_CHARS) return"));
+        check("Cache 1.6.34 structure: section immédiate, "
+                        + "exécuteurs sûrs, marqueur",
+                main.contains("maybeWriteCatalogCacheSection")
+                        && main.contains("executeCacheIo")
+                        && main.contains(
+                                "RejectedExecutionException")
+                        && main.contains(
+                                "cache absent sortie immediate")
+                        && main.contains(
+                                "cache illisible sortie")
+                        && main.contains("journalPreviousSession")
+                        && main.contains("SessionMarker")
+                        && !main.contains("pendingCacheSnapshot;"));
     }
 
 }
