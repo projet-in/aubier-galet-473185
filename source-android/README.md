@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.14 (versionCode 22)
+- Version : 1.6.15 (versionCode 23)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,19 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.15
+
+Smartphone : la barre de navigation basse (Direct/Films/
+Séries/Replay/Sources) ne passe plus sous les boutons
+tactiles système Android. Cause : targetSdk 35 impose le
+dessin bord à bord dès Android 15 et aucun inset n'était
+appliqué. Correctif : insets des barres système (navigation
+gestuelle comme 3 boutons) et de l'encoche ajoutés en
+padding du contenu sur écran tactile, barre basse
+entièrement au-dessus de la zone système, zones tactiles
+des boutons garanties (hauteur 56 dp, largeur >= 48 dp),
+en-tête sous la barre de statut. Boîtier/TV inchangés.
 
 ## Nouveauté 1.6.14
 

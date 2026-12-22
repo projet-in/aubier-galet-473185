@@ -28,6 +28,7 @@ import android.util.LruCache;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
@@ -340,6 +341,10 @@ public class MainActivity extends Activity {
     private LinearLayout filtersRow;
     private boolean phoneSearchOpen;
     private boolean replayAvailable;
+    // Insets barres système (1.6.15 / 1.7.12) : racine de
+    // l'écran principal, pour redemander les insets après
+    // rotation (navigation gestuelle ou 3 boutons).
+    private View rootLayout;
     private LinearLayout sideMenu;
     private View sideMenuFirst;
     private LinearLayout searchRowLayout;
@@ -432,6 +437,7 @@ public class MainActivity extends Activity {
                 fallback.setTextColor(TEXT);
                 fallback.setBackgroundColor(BG);
                 fallback.setPadding(dp(24), dp(24), dp(24), dp(24));
+                installSystemBarInsets(fallback, dp(24));
                 mainLayout = null;
                 emptyLayout = null;
                 setContentView(fallback);
@@ -480,6 +486,7 @@ public class MainActivity extends Activity {
         Button update = makeButton("Vérifier les mises à jour");
         update.setOnClickListener(v -> checkForUpdate(true));
         root.addView(update);
+        installSystemBarInsets(root, dp(24));
         mainLayout = root;
         emptyLayout = root;
         setContentView(root);
@@ -654,6 +661,10 @@ public class MainActivity extends Activity {
             posterPolicy = detected;
         }
         lastWideLayout = null;
+        // Rotation : la barre système peut changer de côté ou
+        // de hauteur (3 boutons en paysage), redemander les
+        // insets pour replacer la barre basse au-dessus.
+        if (rootLayout != null) rootLayout.requestApplyInsets();
         applyPhoneChrome();
         refreshList();
     }
@@ -711,6 +722,11 @@ public class MainActivity extends Activity {
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BG);
+        rootLayout = root;
+        // Insets des barres système en padding de la racine
+        // (smartphone/tablette tactiles) : tout le contenu,
+        // barre basse comprise, reste hors des zones système.
+        installSystemBarInsets(root, 0);
 
         mainLayout = new LinearLayout(this);
         mainLayout.setOrientation(LinearLayout.VERTICAL);
@@ -1235,6 +1251,76 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /**
+     * Insets des barres système (1.6.15 personnel / 1.7.12
+     * store). Cause du bug : targetSdk 35/36 impose le dessin
+     * bord à bord dès Android 15, sans aucun inset appliqué la
+     * barre basse smartphone (Direct/Films/Séries/Replay/
+     * Sources) passait sous les boutons tactiles système
+     * (navigation 3 boutons, ~48 dp) ou la barre gestuelle.
+     * Ici, sur écran tactile (smartphone/tablette) seulement :
+     * dessin bord à bord explicite (cohérent avant Android 15)
+     * et insets des barres système + encoche ajoutés en
+     * padding de la racine, donc barre basse entièrement
+     * au-dessus de la zone système et en-tête sous la barre de
+     * statut, en gestuel comme en 3 boutons, portrait comme
+     * paysage. Boîtier/TV (leanback, mode TV, sans tactile) :
+     * rien n'est installé, mise en page inchangée.
+     */
+    private void installSystemBarInsets(final View root,
+                                        final int basePaddingPx) {
+        Configuration c = getResources().getConfiguration();
+        boolean leanback = getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_LEANBACK);
+        boolean television = (c.uiMode
+                & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
+        boolean notouch = c.touchscreen
+                == Configuration.TOUCHSCREEN_NOTOUCH;
+        final boolean apply = PhoneLayout.applySystemBarInsets(
+                leanback, television, notouch);
+        if (!apply) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            // Avant Android 11 : même dessin bord à bord via
+            // les drapeaux de mise en page (sans masquer les
+            // barres système, juste dessiner derrière).
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left, top, right, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = bars.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(
+                    PhoneLayout.contentPaddingPx(true,
+                            basePaddingPx, left),
+                    PhoneLayout.contentPaddingPx(true,
+                            basePaddingPx, top),
+                    PhoneLayout.contentPaddingPx(true,
+                            basePaddingPx, right),
+                    PhoneLayout.contentPaddingPx(true,
+                            basePaddingPx, bottom));
+            return insets;
+        });
+        root.requestApplyInsets();
+    }
+
     /** Barre basse fixe smartphone : icônes + libellés
      *  Direct/Films/Séries/Replay/Sources. Replay masqué si la
      *  source ne le propose pas (comme l'ancien onglet). */
@@ -1259,9 +1345,20 @@ public class MainActivity extends Activity {
             b.setTextSize(12);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(4), dp(6), dp(4), dp(6));
-            b.setMinHeight(dp(56));
+            // Zone tactile >= 48 dp garantie : hauteur fixe
+            // 56 dp, largeur minimale 48 dp (poids égaux, voir
+            // PhoneLayout.bottomNavButtonWidthDp).
+            b.setMinWidth(dp(
+                    PhoneLayout.BOTTOM_NAV_MIN_TOUCH_TARGET_DP));
+            b.setMinimumWidth(dp(
+                    PhoneLayout.BOTTOM_NAV_MIN_TOUCH_TARGET_DP));
+            b.setMinHeight(dp(
+                    PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP));
+            b.setMinimumHeight(dp(
+                    PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    0, dp(PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP),
+                    1f);
             lp.setMargins(dp(2), 0, dp(2), 0);
             b.setLayoutParams(lp);
             if ("sources".equals(def[0])) {

@@ -63,4 +63,47 @@ public final class PhoneLayout {
         if (!phone) return true;
         return searchOpen || (query != null && !query.trim().isEmpty());
     }
+
+    /** Zone tactile minimale des boutons de la barre basse
+     *  smartphone (recommandation Android : 48 dp). */
+    public static final int BOTTOM_NAV_MIN_TOUCH_TARGET_DP = 48;
+    /** Hauteur des boutons de la barre basse smartphone. */
+    public static final int BOTTOM_NAV_BUTTON_HEIGHT_DP = 56;
+
+    /**
+     * Insets des barres système (1.6.15 personnel / 1.7.12
+     * store) : avec targetSdk 35/36, Android dessine l'app
+     * bord à bord (edge-to-edge imposé dès Android 15) et la
+     * barre basse smartphone passait sous les boutons tactiles
+     * système (navigation 3 boutons) ou la barre gestuelle,
+     * difficiles à toucher. On ajoute donc les insets des
+     * barres système en padding du contenu sur les écrans
+     * tactiles (smartphone/tablette) : navigation basse
+     * entièrement au-dessus de la zone système, en-tête sous
+     * la barre de statut, rien de masqué, en navigation
+     * gestuelle comme en 3 boutons. Boîtier/TV (leanback, mode
+     * TV, sans tactile) : aucun inset, inchangés.
+     */
+    public static boolean applySystemBarInsets(boolean leanback,
+                                               boolean televisionUiMode,
+                                               boolean touchscreenNotouch) {
+        return !leanback && !televisionUiMode && !touchscreenNotouch;
+    }
+
+    /** Padding contenu = base + inset système (jamais négatif),
+     *  seulement si les insets s'appliquent à cet appareil. */
+    public static int contentPaddingPx(boolean applyInsets,
+                                       int basePx, int insetPx) {
+        return basePx + (applyInsets ? Math.max(0, insetPx) : 0);
+    }
+
+    /** Largeur d'un bouton de la barre basse : padding de la
+     *  barre 4 dp de chaque côté, marges 2 dp de chaque côté de
+     *  chaque bouton, poids égaux. À 320 dp avec Replay
+     *  (5 boutons) : 58 dp, au-dessus des 48 dp minimaux. */
+    public static int bottomNavButtonWidthDp(int screenWidthDp,
+                                             int itemCount) {
+        if (screenWidthDp <= 0 || itemCount <= 0) return 0;
+        return (screenWidthDp - 8 - 4 * itemCount) / itemCount;
+    }
 }

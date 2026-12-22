@@ -1794,6 +1794,69 @@ public class TestMain {
         check("Boîtier: menu télécommande et hero conservés",
                 main.contains("buildSideMenu(root)")
                         && main.contains("updateHero(channel)"));
+
+        // Insets barres système (1.6.15) : la barre basse ne
+        // passe plus sous les boutons tactiles système
+        // (3 boutons) ni la barre gestuelle ; boîtier/TV exclus.
+        check("Insets: smartphone/tablette tactiles = appliqués",
+                PhoneLayout.applySystemBarInsets(false, false, false));
+        check("Insets: boîtier leanback = inchangé",
+                !PhoneLayout.applySystemBarInsets(true, false, true));
+        check("Insets: mode TV = inchangé",
+                !PhoneLayout.applySystemBarInsets(false, true, false));
+        check("Insets: sans tactile = inchangé",
+                !PhoneLayout.applySystemBarInsets(false, false, true));
+        // Navigation 3 boutons (~48 dp, ex. 144 px à densité 3)
+        // et gestuelle (~16-24 dp) : padding = base + inset.
+        check("Insets: 3 boutons, barre basse au-dessus (base 0)",
+                PhoneLayout.contentPaddingPx(true, 0, 144) == 144);
+        check("Insets: gestuel, petit inset ajouté à la base",
+                PhoneLayout.contentPaddingPx(true, 12, 48) == 60);
+        check("Insets: aucun inset système = base seule",
+                PhoneLayout.contentPaddingPx(true, 12, 0) == 12);
+        check("Insets: inset négatif borné à 0",
+                PhoneLayout.contentPaddingPx(true, 12, -30) == 12);
+        check("Insets: boîtier/TV, padding inchangé malgré inset",
+                PhoneLayout.contentPaddingPx(false, 12, 144) == 12
+                        && PhoneLayout.contentPaddingPx(false, 0, 144)
+                                == 0);
+        // Zones tactiles barre basse >= 48 dp, même à 320 dp
+        // avec les 5 boutons (Replay présent).
+        check("Barre basse: hauteur bouton 56 dp >= 48 dp",
+                PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP >= 48
+                        && PhoneLayout.BOTTOM_NAV_MIN_TOUCH_TARGET_DP
+                                == 48);
+        check("Barre basse: largeur bouton 320 dp/5 = 58 dp >= 48",
+                PhoneLayout.bottomNavButtonWidthDp(320, 5) == 58
+                        && PhoneLayout.bottomNavButtonWidthDp(320, 5)
+                                >= PhoneLayout
+                                        .BOTTOM_NAV_MIN_TOUCH_TARGET_DP);
+        check("Barre basse: largeur bouton 360 dp/4 et 360 dp/5",
+                PhoneLayout.bottomNavButtonWidthDp(360, 4) == 84
+                        && PhoneLayout.bottomNavButtonWidthDp(360, 5)
+                                == 66);
+        check("Barre basse: largeur inconnue = 0",
+                PhoneLayout.bottomNavButtonWidthDp(0, 5) == 0
+                        && PhoneLayout.bottomNavButtonWidthDp(360, 0)
+                                == 0);
+        // Structure MainActivity : insets installés sur la
+        // racine, bord à bord explicite, zones tactiles.
+        check("Insets: listener barres système + encoche installé",
+                main.contains("installSystemBarInsets(root, 0)")
+                        && main.contains("setOnApplyWindowInsetsListener")
+                        && main.contains("WindowInsets.Type.systemBars()")
+                        && main.contains("WindowInsets.Type.displayCutout()")
+                        && main.contains("getSystemWindowInsetBottom()"));
+        check("Insets: bord à bord explicite, boîtier/TV exclus",
+                main.contains("setDecorFitsSystemWindows(false)")
+                        && main.contains("SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION")
+                        && main.contains("PhoneLayout.applySystemBarInsets(")
+                        && main.contains("if (!apply) return;"));
+        check("Insets: redemandés après rotation",
+                main.contains("rootLayout.requestApplyInsets()"));
+        check("Barre basse: zone tactile 48x56 dp dans le code",
+                main.contains("BOTTOM_NAV_MIN_TOUCH_TARGET_DP")
+                        && main.contains("BOTTOM_NAV_BUTTON_HEIGHT_DP"));
     }
 
     // ---------------- Affiches boîtier faible (1.6.7)
