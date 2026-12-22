@@ -101,6 +101,7 @@ public class TestMain {
         testCategoryLanguageSort1624();
         testTitleInfo1624();
         testPerf1625();
+        testFiche1626();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -4530,6 +4531,63 @@ public class TestMain {
                         && xtream.contains("\"get_series_info\"")
                         && xtream.contains("loadTitleInfo")
                         && main.contains("titleInfoCache"));
+    }
+
+    /** Fiche défilante + année 1.6.26 : parsing année toutes
+     *  formes fournisseur, résumé borné, structure barre fixe /
+     *  défilement / focus (vérification structurelle, le rendu
+     *  D-pad réel se teste sur boîtier). */
+    private static void testFiche1626() throws IOException {
+        check("Année 1.6.26: ISO et année seule",
+                "2024".equals(TitleInfo.yearLabel("2024-04-20", 0))
+                        && "2024".equals(
+                                TitleInfo.yearLabel("2024", 0)));
+        check("Année 1.6.26: jour/mois avant année (bug 20 A)",
+                "2024".equals(TitleInfo.yearLabel(
+                        "20 April 2024", 0))
+                        && "2023".equals(TitleInfo.yearLabel(
+                                "20/04/2023", 0))
+                        && "2022".equals(TitleInfo.yearLabel(
+                                "April 20, 2022", 0))
+                        && "2021".equals(TitleInfo.yearLabel(
+                                "20 août 2021", 0)));
+        check("Année 1.6.26: inconnue omise, repli catalogue",
+                TitleInfo.yearLabel("20 April", 0).isEmpty()
+                        && TitleInfo.yearLabel("", 0).isEmpty()
+                        && TitleInfo.yearLabel(null, 20).isEmpty()
+                        && "1999".equals(
+                                TitleInfo.yearLabel("n/a", 1999))
+                        && TitleInfo.yearLabel(
+                                "1713571200", 0).isEmpty());
+        StringBuilder longPlot = new StringBuilder();
+        for (int i = 0; i < 60; i++) longPlot.append("Résumé long. ");
+        check("Résumé 1.6.26: long replié, court entier",
+                TitleInfo.plotNeedsToggle(longPlot.toString())
+                        && !TitleInfo.plotNeedsToggle(
+                                "Synopsis court.")
+                        && !TitleInfo.plotNeedsToggle(null));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Fiche 1.6.26: barre fixe Lire/Favori/Fermer",
+                main.contains("ficheBarButton(\"Fermer\"")
+                        && main.contains("actionBar.addView")
+                        && main.contains("☆ Favori")
+                        && main.contains("📺 Saisons et épisodes"));
+        check("Fiche 1.6.26: défilement borné + indicateur",
+                main.contains("scroll.setFillViewport(true)")
+                        && main.contains("updateFicheScrollHint")
+                        && main.contains("Faire défiler")
+                        && main.contains("scrollFicheIntoView")
+                        && main.contains("Lire tout le résumé"));
+        check("Fiche 1.6.26: focus D-pad barre->acteurs, retour",
+                main.contains("wireFicheFocus(barButtons,")
+                        && main.contains("previousFocus.requestFocus()")
+                        && main.contains(
+                                "TitleInfo.yearLabel(info.releaseDate,"));
+        check("Fiche 1.6.26: plus de substring année brut",
+                !main.contains(
+                        "info.releaseDate.substring(0, 4)"));
     }
 
     /**

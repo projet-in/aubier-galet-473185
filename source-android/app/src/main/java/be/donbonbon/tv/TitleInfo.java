@@ -324,6 +324,51 @@ public final class TitleInfo {
         return result;
     }
 
+    /** Longueur au-delà de laquelle le résumé est replié
+     *  (bouton « Lire tout le résumé ») pour ne pas repousser
+     *  acteurs/infos hors d'atteinte (1.6.26). */
+    public static final int PLOT_PREVIEW_CHARS = 420;
+
+    public static boolean plotNeedsToggle(String plot) {
+        return plot != null && plot.trim().length()
+                > PLOT_PREVIEW_CHARS;
+    }
+
+    /**
+     * Année affichable depuis une date fournisseur quelconque
+     * (1.6.26, bug « 20 A ») : « 2024-04-20 », « 20/04/2024 »,
+     * « 20 April 2024 », « April 20, 2024 », « 2024 » donnent
+     * « 2024 ». Jamais les 4 premiers caractères bruts.
+     * Aucune année plausible (1800-2099, 4 chiffres isolés) :
+     * repli sur fallbackYear s'il est plausible, sinon ""
+     * (année omise proprement, jamais tronquée/inventée).
+     */
+    public static String yearLabel(String releaseDate,
+                                   int fallbackYear) {
+        if (releaseDate != null) {
+            String s = releaseDate.trim();
+            int i = 0;
+            while (i < s.length()) {
+                if (!Character.isDigit(s.charAt(i))) {
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j < s.length()
+                        && Character.isDigit(s.charAt(j))) j++;
+                if (j - i == 4) {
+                    int y = Integer.parseInt(s.substring(i, j));
+                    if (y >= 1800 && y <= 2099) {
+                        return String.valueOf(y);
+                    }
+                }
+                i = j;
+            }
+        }
+        return fallbackYear >= 1800 && fallbackYear <= 2099
+                ? String.valueOf(fallbackYear) : "";
+    }
+
     /** Durée lisible « 1 h 47 » / « 52 min », ou "". */
     public static String durationLabel(int seconds) {
         if (seconds <= 0) return "";

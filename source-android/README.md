@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.24 (versionCode 32)
+- Version : 1.6.26 (versionCode 34)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,34 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.26
+
+Fiche film/série défilante : zone centrale bornée à l'écran
+(D-pad, tactile, molette) avec indicateur de défilement,
+résumé long replié (6 lignes, « Lire tout le résumé »),
+acteurs accessibles en descendant, barre d'actions fixe en
+bas (Lire/Saisons/Favori/Fermer toujours visibles), retour
+restauré sur l'affiche. Année complète parsée depuis la date
+fournisseur (« 20 April 2024 » -> 2024, jamais « 20 A »),
+omise si inconnue.
+
+## Nouveauté 1.6.25
+
+Performance gros catalogues / boîtier faible : recherche
+débouncée 300 ms, filtrage/tri/rangées en arrière-plan sur
+instantané immuable avec annulation par génération (seul
+le dernier résultat s'applique, l'ancienne liste reste
+affichée pendant le calcul), index de recherche normalisé
+pré-calculé au chargement du catalogue, catégories/années
+en cache, rendu affiches incrémental, anti-relayout.
+Clic acteur : dialogue immédiat annulable, balayage borné
+(15 s, 200 résultats) progressif avec cache, aucun appel
+réseau en masse. EPG : fil dédié basse priorité après le
+catalogue, délai 60 s / 256 Mio bornés, partiels affichés
+au fil de l'eau, cache mémoire 30 min, message discret si
+indisponible — les chaînes restent utilisables dans tous
+les cas.
 
 ## Nouveauté 1.6.24
 

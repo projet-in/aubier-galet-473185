@@ -5459,9 +5459,12 @@ public class MainActivity extends Activity {
         installTopBarFocus(b, () -> styleTopBarButton(b, primary));
         b.setOnFocusChangeListener((v, hasFocus) -> {
             styleTopBarButton(b, primary);
+            // 1.6.26 : amener le bouton focalisé dans la zone
+            // visible (offset réel dans le ScrollView, pas
+            // getTop() relatif au parent direct, qui empêchait
+            // d'atteindre acteurs/infos sous un long résumé).
             if (hasFocus && scroll != null) {
-                b.post(() -> scroll.smoothScrollTo(0,
-                        Math.max(0, b.getTop() - dp(60))));
+                scrollFicheIntoView(scroll, b);
             }
         });
         styleTopBarButton(b, primary);
@@ -5470,29 +5473,128 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /** Chaîne D-pad haut/bas explicite de la fiche, bornée. */
-    private void wireFicheFocus(List<Button> focusables) {
-        for (int i = 0; i < focusables.size(); i++) {
-            Button b = focusables.get(i);
-            b.setNextFocusUpId(focusables.get(
+    /** Bouton de la barre d'actions FIXE en bas de fiche
+     *  (1.6.26) : Lire/Saisons/Favori/Fermer toujours visibles,
+     *  quel que soit le défilement du résumé/des acteurs. */
+    private Button ficheBarButton(String label, boolean primary,
+                                  List<Button> barButtons,
+                                  Runnable action) {
+        Button b = makeButton(label);
+        b.setId(View.generateViewId());
+        b.setTextSize(15);
+        b.setMinHeight(dp(56));
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(6), dp(8), dp(6), dp(8));
+        b.setMaxLines(2);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setContentDescription(label);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        b.setLayoutParams(lp);
+        installTopBarFocus(b, () -> styleTopBarButton(b, primary));
+        b.setOnFocusChangeListener((v, hasFocus) ->
+                styleTopBarButton(b, primary));
+        styleTopBarButton(b, primary);
+        b.setOnClickListener(v -> action.run());
+        barButtons.add(b);
+        return b;
+    }
+
+    /** Fait défiler la fiche pour rendre {@code view} entièrement
+     *  visible ; ne bouge pas si elle l'est déjà. */
+    private void scrollFicheIntoView(ScrollView scroll, View view) {
+        view.post(() -> {
+            if (scroll.getHeight() <= 0) return;
+            int top = 0;
+            View cur = view;
+            while (cur != null && cur != scroll) {
+                top += cur.getTop();
+                android.view.ViewParent parent = cur.getParent();
+                cur = parent instanceof View ? (View) parent : null;
+            }
+            int bottom = top + view.getHeight();
+            int visibleTop = scroll.getScrollY();
+            int visibleBottom = visibleTop + scroll.getHeight();
+            if (top >= visibleTop + dp(4)
+                    && bottom <= visibleBottom - dp(4)) return;
+            int target = top < visibleTop
+                    ? top - dp(12)
+                    : bottom - scroll.getHeight() + dp(12);
+            View child = scroll.getChildCount() > 0
+                    ? scroll.getChildAt(0) : null;
+            int max = child == null ? 0 : Math.max(0,
+                    child.getHeight() - scroll.getHeight());
+            scroll.smoothScrollTo(0,
+                    Math.max(0, Math.min(max, target)));
+        });
+    }
+
+    /** Indicateur de défilement de la fiche (1.6.26) : toujours
+     *  dire s'il reste du contenu dessous/dessus. */
+    private void updateFicheScrollHint(ScrollView scroll,
+                                       TextView hint) {
+        scroll.post(() -> {
+            boolean below = scroll.canScrollVertically(1);
+            boolean above = scroll.canScrollVertically(-1);
+            if (below) {
+                hint.setText("▼ Faire défiler : résumé, acteurs"
+                        + " et infos (flèche bas / toucher / molette)");
+                hint.setVisibility(View.VISIBLE);
+            } else if (above) {
+                hint.setText("▲ Haut de la fiche : flèche haut");
+                hint.setVisibility(View.VISIBLE);
+            } else {
+                hint.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    /** Navigation D-pad fiche (1.6.26) : barre fixe gauche/droite,
+     *  bas -> premier élément défilant (résumé/acteur) ou la zone
+     *  défilante elle-même ; chaîne haut/bas dans la zone
+     *  défilante, haut du premier -> barre fixe. Bornée. */
+    private void wireFicheFocus(List<Button> barButtons,
+                                List<Button> scrollButtons,
+                                ScrollView scroll) {
+        for (int i = 0; i < barButtons.size(); i++) {
+            Button b = barButtons.get(i);
+            b.setNextFocusLeftId(barButtons.get(
                     Math.max(0, i - 1)).getId());
-            b.setNextFocusDownId(focusables.get(Math.min(
-                    focusables.size() - 1, i + 1)).getId());
+            b.setNextFocusRightId(barButtons.get(Math.min(
+                    barButtons.size() - 1, i + 1)).getId());
+            b.setNextFocusUpId(b.getId());
+            b.setNextFocusDownId(!scrollButtons.isEmpty()
+                    ? scrollButtons.get(0).getId()
+                    : scroll.getId());
+        }
+        for (int i = 0; i < scrollButtons.size(); i++) {
+            Button b = scrollButtons.get(i);
+            b.setNextFocusUpId(i > 0
+                    ? scrollButtons.get(i - 1).getId()
+                    : barButtons.isEmpty() ? b.getId()
+                            : barButtons.get(0).getId());
+            b.setNextFocusDownId(scrollButtons.get(Math.min(
+                    scrollButtons.size() - 1, i + 1)).getId());
             b.setNextFocusLeftId(b.getId());
             b.setNextFocusRightId(b.getId());
         }
     }
 
     /**
-     * Fiche film/série au clic (1.6.24) : affiche, métadonnées
-     * disponibles, synopsis, réalisateur et acteurs cliquables
-     * (-> films ET séries du catalogue avec cette personne),
-     * lecture/reprise, saisons/épisodes (série), favori.
+     * Fiche film/série au clic (1.6.24, défilement 1.6.26) :
+     * affiche, métadonnées, résumé replié/dépliable,
+     * réalisateur et acteurs cliquables (-> films ET séries du
+     * catalogue avec cette personne), lecture/reprise,
+     * saisons/épisodes (série), favori.
+     * 1.6.26 : zone centrale défilante bornée (D-pad, tactile,
+     * molette) avec indicateur, barre d'actions fixe en bas
+     * (Lire/Saisons/Favori/Fermer toujours accessibles), focus
+     * acteurs atteint en descendant, retour restaure le focus.
      * Infos Xtream chargées en arrière-plan à l'ouverture
      * seulement (get_vod_info/get_series_info), en cache par
      * source/id ; M3U : infos présentes seulement. Acteurs
-     * absents = « indisponibles », jamais inventés. Retour
-     * restaure le focus précédent.
+     * absents = « indisponibles », jamais inventés.
      */
     private void showTitleDetail(Channel channel) {
         if (channel == null || loadGate.isBlocking()) return;
@@ -5501,17 +5603,48 @@ public class MainActivity extends Activity {
         View previousFocus = getCurrentFocus();
         boolean[] openedAction = {false};
 
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setId(View.generateViewId());
+        scroll.setBackgroundColor(BG);
+        // Focalisable seulement comme repli D-pad quand aucun
+        // bouton défilant n'existe (voir wireFicheFocus) ;
+        // le focus initial reste sur Lire/Saisons.
+        scroll.setFocusable(true);
+        scroll.setFocusableInTouchMode(false);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(false);
+        scroll.setScrollBarSize(dp(6));
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(BG);
-        box.setPadding(dp(16), dp(10), dp(16), dp(10));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFocusable(false);
-        scroll.setVerticalScrollBarEnabled(true);
-        scroll.setScrollbarFadingEnabled(false);
+        box.setPadding(dp(16), dp(10), dp(16), dp(16));
         scroll.addView(box);
+        root.addView(scroll);
 
+        TextView hint = makeLabel("", 13, ACCENT);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(8), dp(4), dp(8), dp(4));
+        hint.setBackgroundColor(PANEL);
+        root.addView(hint);
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) ->
+                updateFicheScrollHint(scroll, hint));
+
+        LinearLayout actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        actionBar.setBackgroundColor(PANEL);
+        actionBar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        root.addView(actionBar);
+
+        // En-tête : affiche + métadonnées seulement. Le résumé
+        // est dessous, pleine largeur, replié si long : il ne
+        // repousse plus actions/acteurs hors d'atteinte.
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         ImageView poster = new ImageView(this);
@@ -5533,23 +5666,27 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView meta = makeLabel("", 14, MUTED);
         headTexts.addView(meta);
-        TextView plot = makeLabel("", 14, TEXT);
-        headTexts.addView(plot);
         head.addView(headTexts);
         box.addView(head);
 
-        List<Button> focusables = new ArrayList<>();
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        box.addView(actions);
+        box.addView(makeLabel("Résumé", 14, ACCENT));
+        TextView plot = makeLabel("", 14, TEXT);
+        box.addView(plot);
+        LinearLayout plotToggleBox = new LinearLayout(this);
+        plotToggleBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(plotToggleBox);
         LinearLayout people = new LinearLayout(this);
         people.setOrientation(LinearLayout.VERTICAL);
         box.addView(people);
 
+        List<Button> barButtons = new ArrayList<>();
+        List<Button> scrollButtons = new ArrayList<>();
+        boolean[] plotExpanded = {false};
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(channel.name)
-                .setView(scroll)
-                .setNegativeButton("Fermer", null)
+                .setView(root)
+                .setCancelable(true)
                 .create();
         dialog.setOnDismissListener(d -> {
             if (!openedAction[0] && previousFocus != null
@@ -5557,46 +5694,72 @@ public class MainActivity extends Activity {
                 previousFocus.requestFocus();
             }
         });
+        // Repli D-pad sur la zone défilante (aucun bouton
+        // défilant) : bas/haut défilent, haut en butée revient
+        // à la barre fixe. Tactile/molette : ScrollView natif.
+        scroll.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return false;
+            }
+            int page = Math.max(dp(120),
+                    scroll.getHeight() * 3 / 4);
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                    || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+                scroll.smoothScrollBy(0, page);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                    || keyCode == KeyEvent.KEYCODE_PAGE_UP) {
+                if (scroll.getScrollY() <= 0
+                        && !barButtons.isEmpty()) {
+                    barButtons.get(0).requestFocus();
+                } else {
+                    scroll.smoothScrollBy(0, -page);
+                }
+                return true;
+            }
+            return false;
+        });
 
-        // Actions principales : lecture/reprise, saisons, favori.
+        // Actions principales : barre fixe, toujours visibles.
         if (seriesItem) {
             Store.Entry offerEntry = seriesResumeOffer(channel);
             if (offerEntry != null) {
                 long offer = ResumeChoice.offerPositionMs(
                         offerEntry.positionMs, offerEntry.durationMs);
-                actions.addView(ficheButton(
+                actionBar.addView(ficheBarButton(
                         ResumeChoice.seriesResumeLabel(
                                 offerEntry.season, offerEntry.episode,
                                 offer),
-                        true, focusables, scroll, () -> {
+                        true, barButtons, () -> {
                             openedAction[0] = true;
                             dialog.dismiss();
                             playSeriesFromChoice(channel, offerEntry,
                                     SeriesResumeAction.RESUME);
                         }));
             }
-            actions.addView(ficheButton(
+            actionBar.addView(ficheBarButton(
                     "📺 Saisons et épisodes",
-                    offerEntry == null, focusables, scroll, () -> {
+                    offerEntry == null, barButtons, () -> {
                         openedAction[0] = true;
                         dialog.dismiss();
                         openSeriesEpisodes(channel);
                     }));
         } else {
             long offer = resumeOfferPosition(channel);
-            actions.addView(ficheButton(
+            actionBar.addView(ficheBarButton(
                     offer > 0
                             ? ResumeChoice.filmResumeLabel(offer)
                             : "▶ Lire",
-                    true, focusables, scroll, () -> {
+                    true, barButtons, () -> {
                         openedAction[0] = true;
                         dialog.dismiss();
                         playFilmFromDetail(channel, false);
                     }));
             if (offer > 0) {
-                actions.addView(ficheButton(
+                actionBar.addView(ficheBarButton(
                         ResumeChoice.filmBeginningLabel(),
-                        false, focusables, scroll, () -> {
+                        false, barButtons, () -> {
                             openedAction[0] = true;
                             dialog.dismiss();
                             playFilmFromDetail(channel, true);
@@ -5605,33 +5768,63 @@ public class MainActivity extends Activity {
         }
         if (channel.isFavoriteable()) {
             Button[] favRef = {null};
-            Button fav = ficheButton(favoriteButtonLabel(channel),
-                    false, focusables, scroll, () -> {
+            Button fav = ficheBarButton(
+                    store.isFavorite(channel)
+                            ? "★ Favori" : "☆ Favori",
+                    false, barButtons, () -> {
                         toggleFavoriteUi(channel, null);
                         if (favRef[0] != null) {
-                            favRef[0].setText(
+                            favRef[0].setText(store.isFavorite(channel)
+                                    ? "★ Favori" : "☆ Favori");
+                            favRef[0].setContentDescription(
                                     favoriteButtonLabel(channel));
                         }
                     });
+            fav.setContentDescription(favoriteButtonLabel(channel));
             favRef[0] = fav;
-            actions.addView(fav);
+            actionBar.addView(fav);
         }
+        actionBar.addView(ficheBarButton("Fermer", false,
+                barButtons, dialog::dismiss));
 
-        // Réalisateur/acteurs : reconstruits quand la fiche
-        // fournisseur arrive ; chaque personne est cliquable.
+        // Résumé + réalisateur/acteurs : reconstruits quand la
+        // fiche fournisseur arrive ; chaque personne cliquable.
         Runnable[] renderPeople = {null};
         renderPeople[0] = () -> {
             TitleInfo info = effectiveTitleInfo(channel);
             meta.setText(titleDetailMeta(channel, info));
-            plot.setText(info.plot.isEmpty()
+            String plotText = info.plot.isEmpty()
                     ? "Synopsis indisponible dans ta source."
-                    : info.plot);
-            // Retirer les anciens boutons personnes du focus.
-            for (int i = people.getChildCount() - 1; i >= 0; i--) {
-                View child = people.getChildAt(i);
-                if (child instanceof Button) {
-                    focusables.remove(child);
-                }
+                    : info.plot;
+            plot.setText(plotText);
+            scrollButtons.clear();
+            plotToggleBox.removeAllViews();
+            if (TitleInfo.plotNeedsToggle(plotText)) {
+                Button[] toggleRef = {null};
+                Runnable applyPlot = () -> {
+                    plot.setMaxLines(plotExpanded[0]
+                            ? Integer.MAX_VALUE : 6);
+                    plot.setEllipsize(plotExpanded[0] ? null
+                            : TextUtils.TruncateAt.END);
+                    if (toggleRef[0] != null) {
+                        toggleRef[0].setText(plotExpanded[0]
+                                ? "▲ Réduire le résumé"
+                                : "▼ Lire tout le résumé");
+                    }
+                };
+                Button toggle = ficheButton(
+                        "▼ Lire tout le résumé", false,
+                        scrollButtons, scroll, () -> {
+                            plotExpanded[0] = !plotExpanded[0];
+                            applyPlot.run();
+                            updateFicheScrollHint(scroll, hint);
+                        });
+                toggleRef[0] = toggle;
+                plotToggleBox.addView(toggle);
+                applyPlot.run();
+            } else {
+                plot.setMaxLines(Integer.MAX_VALUE);
+                plot.setEllipsize(null);
             }
             people.removeAllViews();
             if (!info.director.isEmpty()) {
@@ -5639,7 +5832,7 @@ public class MainActivity extends Activity {
                 for (String person
                         : TitleInfo.parseCast(info.director)) {
                     people.addView(ficheButton("🎬 " + person,
-                            false, focusables, scroll,
+                            false, scrollButtons, scroll,
                             () -> showActorResults(person, channel)));
                 }
             }
@@ -5647,7 +5840,7 @@ public class MainActivity extends Activity {
             if (info.hasCast()) {
                 for (String actor : info.cast) {
                     people.addView(ficheButton("👤 " + actor,
-                            false, focusables, scroll,
+                            false, scrollButtons, scroll,
                             () -> showActorResults(actor, channel)));
                 }
             } else if (canFetchTitleInfo(channel)
@@ -5660,29 +5853,29 @@ public class MainActivity extends Activity {
                         "Acteurs indisponibles dans ta source.",
                         14, MUTED));
             }
-            wireFicheFocus(focusables);
+            wireFicheFocus(barButtons, scrollButtons, scroll);
+            updateFicheScrollHint(scroll, hint);
         };
         renderPeople[0].run();
 
         dialog.show();
-        Button close = dialog.getButton(
-                AlertDialog.BUTTON_NEGATIVE);
-        if (close != null) {
-            installTopBarFocus(close,
-                    () -> styleTopBarButton(close, false));
-            styleTopBarButton(close, false);
-            if (!focusables.isEmpty()) {
-                focusables.get(focusables.size() - 1)
-                        .setNextFocusDownId(close.getId());
-                close.setNextFocusUpId(
-                        focusables.get(0).getId());
-            }
+        // Fiche bornée à l'écran : la zone centrale défile,
+        // la barre du bas reste toujours visible.
+        if (dialog.getWindow() != null) {
+            android.util.DisplayMetrics dm =
+                    getResources().getDisplayMetrics();
+            dialog.getWindow().setLayout(
+                    Math.min(dm.widthPixels * 96 / 100, dp(980)),
+                    dm.heightPixels * 92 / 100);
+            dialog.getWindow().setBackgroundDrawable(
+                    new ColorDrawable(BG));
         }
-        if (!focusables.isEmpty()) {
-            Button first = focusables.get(0);
+        if (!barButtons.isEmpty()) {
+            Button first = barButtons.get(0);
             first.requestFocus();
             first.post(first::requestFocus);
         }
+        updateFicheScrollHint(scroll, hint);
 
         // Chargement async de la fiche fournisseur, une fois,
         // en cache ; erreur propre sans fermer la fiche.
@@ -5709,12 +5902,6 @@ public class MainActivity extends Activity {
                         }
                         if (dialog.isShowing()) {
                             renderPeople[0].run();
-                            if (close != null
-                                    && !focusables.isEmpty()) {
-                                focusables.get(focusables.size() - 1)
-                                        .setNextFocusDownId(
-                                                close.getId());
-                            }
                         }
                     });
                 } catch (Throwable e) {
@@ -5725,15 +5912,14 @@ public class MainActivity extends Activity {
                                         + "chargement depuis la source.",
                                 14, MUTED));
                         Button retry = ficheButton("↻ Réessayer",
-                                false, focusables, scroll, () -> {
+                                false, scrollButtons, scroll, () -> {
                                     dialog.dismiss();
                                     showTitleDetail(channel);
                                 });
                         people.addView(retry);
-                        wireFicheFocus(focusables);
-                        if (close != null) {
-                            retry.setNextFocusDownId(close.getId());
-                        }
+                        wireFicheFocus(barButtons, scrollButtons,
+                                scroll);
+                        updateFicheScrollHint(scroll, hint);
                     });
                 }
             });
@@ -5746,12 +5932,14 @@ public class MainActivity extends Activity {
                 ? "Série" : "Film");
         String grouped = SeriesGrouping.containerMeta(channel);
         if (!grouped.isEmpty()) sb.append("  •  ").append(grouped);
-        String year = info.releaseDate.length() >= 4
-                ? info.releaseDate.substring(0, 4) : "";
-        if (channel.releaseYear > 0) {
-            year = String.valueOf(channel.releaseYear);
+        // 1.6.26 : année complète parsée (jamais « 20 A »
+        // depuis « 20 April 2024 »), omise si inconnue ;
+        // pas de doublon si le méta série groupée la donne.
+        String year = TitleInfo.yearLabel(info.releaseDate,
+                channel.releaseYear);
+        if (grouped.isEmpty() && !year.isEmpty()) {
+            sb.append("  •  ").append(year);
         }
-        if (!year.isEmpty()) sb.append("  •  ").append(year);
         if (info.rating >= 0) {
             sb.append("  •  Note ").append(String.format(
                     java.util.Locale.FRANCE, "%.1f/10", info.rating));
