@@ -1,6 +1,9 @@
 package be.donbonbon.tv;
 
 import android.app.Activity;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.os.Handler;
@@ -142,7 +145,12 @@ public class PlayerActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(8), dp(8), dp(8), dp(8));
-        top.setBackgroundColor(0x66000000);
+        // Voile dégradé haut (statique) : lisible sur image
+        // claire, fondu vers la vidéo, aucun flou.
+        top.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xD906090E, 0x0006090E}));
+        top.setPadding(dp(10), dp(10), dp(10), dp(18));
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         topLp.gravity = Gravity.TOP;
@@ -154,8 +162,10 @@ public class PlayerActivity extends Activity {
         top.addView(back);
 
         titleView = new TextView(this);
-        titleView.setTextColor(0xFFFFFFFF);
-        titleView.setTextSize(17);
+        titleView.setTextColor(0xFFF7F9FC);
+        titleView.setTextSize(18);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setShadowLayer(dp(2), 0, dp(1), 0xAA000000);
         titleView.setMaxLines(1);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleView.setPadding(dp(10), 0, dp(10), 0);
@@ -193,12 +203,14 @@ public class PlayerActivity extends Activity {
         loadingLayout = new LinearLayout(this);
         loadingLayout.setOrientation(LinearLayout.VERTICAL);
         loadingLayout.setGravity(Gravity.CENTER);
-        loadingLayout.setBackgroundColor(0x66000000);
+        loadingLayout.setBackgroundColor(0x9906090E);
         ProgressBar spinner = new ProgressBar(this);
         loadingLayout.addView(spinner);
         loadingText = new TextView(this);
-        loadingText.setTextColor(0xFFFFFFFF);
-        loadingText.setTextSize(16);
+        loadingText.setTextColor(0xFFF7F9FC);
+        loadingText.setTextSize(17);
+        loadingText.setTypeface(Typeface.create(
+                "sans-serif-medium", Typeface.NORMAL));
         loadingText.setGravity(Gravity.CENTER);
         loadingText.setPadding(dp(16), dp(12), dp(16), dp(16));
         loadingLayout.addView(loadingText);
@@ -213,11 +225,15 @@ public class PlayerActivity extends Activity {
         errorLayout.setOrientation(LinearLayout.VERTICAL);
         errorLayout.setGravity(Gravity.CENTER);
         errorLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
-        errorLayout.setBackgroundColor(0xCC101418);
+        errorLayout.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF182233, 0xFF0B0F16, 0xFF05080D}));
         errorLayout.setVisibility(View.GONE);
         errorText = new TextView(this);
-        errorText.setTextColor(0xFFF5F7FA);
-        errorText.setTextSize(16);
+        errorText.setTextColor(0xFFF7F9FC);
+        errorText.setTextSize(17);
+        errorText.setLineSpacing(0, 1.3f);
+        errorText.setPadding(0, 0, 0, dp(16));
         errorText.setGravity(Gravity.CENTER);
         errorLayout.addView(errorText);
         LinearLayout errorButtons = new LinearLayout(this);
@@ -263,9 +279,42 @@ public class PlayerActivity extends Activity {
     private Button overlayButton(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextColor(0xFFFFFFFF);
-        b.setBackgroundColor(0xFF1A222C);
         b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setTypeface(Typeface.create(
+                "sans-serif-medium", Typeface.NORMAL));
+        // Focus D-pad orange + contour blanc (même langage que
+        // l'écran principal), pressé ambre, repos translucide.
+        StateListDrawable states = new StateListDrawable();
+        GradientDrawable pressed = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFFFFC46B, 0xFFFFB84D});
+        pressed.setCornerRadius(dp(12));
+        pressed.setStroke(dp(3), 0xFFF7F9FC);
+        states.addState(new int[]{android.R.attr.state_pressed},
+                pressed);
+        GradientDrawable focused = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFFFF9A4D, 0xFFFF8A3D});
+        focused.setCornerRadius(dp(12));
+        focused.setStroke(dp(3), 0xFFF7F9FC);
+        states.addState(new int[]{android.R.attr.state_focused},
+                focused);
+        GradientDrawable rest = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xE6232F42, 0xE61B2432});
+        rest.setCornerRadius(dp(12));
+        rest.setStroke(dp(1), 0xFF2E3D52);
+        states.addState(new int[]{}, rest);
+        b.setBackground(states);
+        int[][] textStates = {
+                {android.R.attr.state_pressed},
+                {android.R.attr.state_focused}, {}};
+        b.setTextColor(new android.content.res.ColorStateList(
+                textStates, new int[]{0xFF16100A, 0xFF16100A,
+                        0xFFF7F9FC}));
         b.setFocusable(true);
         b.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) showTopBar(false);

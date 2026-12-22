@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fond cinéma sombre 1.6.27 : dégradé statique, aucun flou. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#182233"
+        android:centerColor="#0B0F16"
+        android:endColor="#05080D"
+        android:type="linear" />
+</shape>

@@ -22,8 +22,14 @@ import java.util.Set;
 public final class CatalogRows {
 
     static final int MAX_SPECIAL = 20;
-    static final int MAX_CATEGORY = 30;
-    static final int MAX_SINGLE = 60;
+    /** 1.6.27 : aucun plafond d'accès catégorie/recherche —
+     *  tout le catalogue filtré est dans les rangées (références
+     *  seulement), les vues cartes sont fenêtrées/recyclées
+     *  par l'UI (PosterPolicy). Seules les rangées spéciales
+     *  (Récemment/Favoris/Récents, doublons des catégories)
+     *  restent bornées. */
+    static final int MAX_CATEGORY = Integer.MAX_VALUE;
+    static final int MAX_SINGLE = Integer.MAX_VALUE;
 
     public static final class Row {
         public final String title;
@@ -45,8 +51,9 @@ public final class CatalogRows {
                 MAX_SPECIAL, MAX_CATEGORY, MAX_SINGLE);
     }
 
-    /** Variante plafonds réduits (mode léger boîtier faible,
-     *  voir PosterPolicy) : mêmes rangées, moins de cartes. */
+    /** Variante mode léger boîtier faible (voir PosterPolicy) :
+     *  rangée spéciale réduite, accès catégorie/recherche
+     *  intégral dans tous les cas (1.6.27). */
     public static List<Row> build(List<Channel> displayed,
                                   List<Channel> favorites,
                                   List<Channel> recents,

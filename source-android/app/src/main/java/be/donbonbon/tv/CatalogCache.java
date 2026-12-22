@@ -124,13 +124,12 @@ public final class CatalogCache {
     }
 
     /** Écrit le catalogue chiffré (best-effort, borné).
-     *  Seulement un catalogue complet (Films et Séries terminés) :
-     *  un chargement partiel ou en échec n'écrase jamais le
-     *  dernier cache complet connu. */
+     *  1.6.27 : catalogue partiel accepté (sections présentes
+     *  restaurées au retour, complétées par l'actualisation) ;
+     *  jamais un catalogue entièrement vide. */
     public void write(CatalogCacheCodec.Snapshot snapshot) {
         if (snapshot == null || snapshot.sourceId == null
                 || snapshot.sourceId.isEmpty()) return;
-        if (!snapshot.vodComplete || !snapshot.seriesComplete) return;
         if (snapshot.live.isEmpty() && snapshot.vod.isEmpty()
                 && snapshot.series.isEmpty()) return;
         try {

@@ -94,11 +94,18 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT = 43;
     /** Rendu borné des listes (optimisation gros catalogues). */
     private static final int PAGE_SIZE = 500;
-    private static final int BG = 0xFF101418;
-    private static final int PANEL = 0xFF1A222C;
+    // Palette cinéma sombre 1.6.27 (voir helpers thème plus bas).
+    private static final int BG = 0xFF0B0F16;
+    private static final int PANEL = 0xFF1B2432;
+    private static final int PANEL_HI = 0xFF232F42;
+    private static final int LINE = 0xFF2E3D52;
     private static final int ACCENT = 0xFFFF8A3D;
-    private static final int TEXT = 0xFFF5F7FA;
-    private static final int MUTED = 0xFFB8C2CC;
+    private static final int AMBER = 0xFFFFC46B;
+    private static final int TEXT = 0xFFF7F9FC;
+    private static final int MUTED = 0xFFC2CDDA;
+    private static final int INK = 0xFF16100A;
+    private static final Typeface FONT_MEDIUM =
+            Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private Store store;
     private final ExecutorService io = Executors.newFixedThreadPool(3);
@@ -192,10 +199,7 @@ public class MainActivity extends Activity {
     // Rangées construites par tranches en mode léger : la suite
     // s'ajoute au défilement/focus, sans perdre l'accès au reste.
     private List<CatalogRows.Row> pendingCatalogRows = new ArrayList<>();
-    private int builtCatalogRows;
     private int builtCatalogCards;
-    private boolean catalogTruncated;
-    private TextView catalogTruncatedNote;
     private final Map<String, View> catalogCardByKey = new HashMap<>();
 
     private List<Source> sources = new ArrayList<>();
@@ -540,7 +544,7 @@ public class MainActivity extends Activity {
                         + "Ferme puis rouvre l'application, "
                         + "ou réinstalle la dernière version.");
                 fallback.setTextColor(TEXT);
-                fallback.setBackgroundColor(BG);
+                fallback.setBackground(appBackground());
                 fallback.setPadding(dp(24), dp(24), dp(24), dp(24));
                 installSystemBarInsets(fallback, dp(24));
                 mainLayout = null;
@@ -577,7 +581,7 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setPadding(dp(24), dp(24), dp(24), dp(24));
-        root.setBackgroundColor(BG);
+        root.setBackground(appBackground());
         TextView title = makeLabel("Donbonbon TV", 26, TEXT);
         title.setGravity(Gravity.CENTER);
         root.addView(title);
@@ -810,9 +814,11 @@ public class MainActivity extends Activity {
     private Button makeButton(String text) {
         Button b = new Button(this);
         b.setText(text);
-        b.setTextColor(TEXT);
-        b.setBackgroundColor(PANEL);
         b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setMinHeight(dp(44));
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        styleButton(b, false);
         b.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -826,8 +832,9 @@ public class MainActivity extends Activity {
         e.setHint(hint);
         e.setHintTextColor(MUTED);
         e.setTextColor(TEXT);
-        e.setBackgroundColor(PANEL);
-        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setTextSize(16);
+        e.setBackground(topBarFieldBackground(false));
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
         e.setSingleLine(true);
         if (password) {
             e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -846,7 +853,112 @@ public class MainActivity extends Activity {
         t.setText(text);
         t.setTextSize(size);
         t.setTextColor(color);
+        t.setLineSpacing(0, 1.15f);
         t.setPadding(0, dp(6), 0, dp(2));
+        return t;
+    }
+
+
+    // ------------------------------------------------- Thème 1.6.27
+    // Cinéma moderne sombre, pensé boîtier faible RAM : dégradés
+    // statiques (un seul par écran/panneau, aucun flou, aucune
+    // animation), cartes arrondies à liseré fin, ombre seulement
+    // sur l'élément au focus / les panneaux uniques (jamais une
+    // ombre par carte au repos), drawables d'état réutilisés par
+    // la vue (pas de nouvelle allocation à chaque focus de carte :
+    // les deux états sont créés une fois à la construction).
+    // Focus D-pad : orange franc + contour blanc épais, lisible
+    // à 3 m comme sur smartphone.
+
+    /** Fond d'écran : dégradé diagonal subtil haut-bleuté. */
+    private GradientDrawable appBackground() {
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF182233, BG, 0xFF05080D});
+        return d;
+    }
+
+    /** Panneau/carte : dégradé vertical léger + liseré. */
+    private GradientDrawable panelBackground(int top, int bottom,
+            int stroke, int strokeDp, int radiusDp) {
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{top, bottom});
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) d.setStroke(dp(strokeDp), stroke);
+        return d;
+    }
+
+    private GradientDrawable panelBackground() {
+        return panelBackground(PANEL_HI, PANEL, LINE, 1, 14);
+    }
+
+    /** Affiche/logo en attente : placeholder dégradé arrondi. */
+    private GradientDrawable posterPlaceholder() {
+        return panelBackground(0xFF263449, 0xFF141D2B,
+                LINE, 1, 10);
+    }
+
+    /** Sélecteur de liste D-pad : voile orange + contour franc. */
+    private GradientDrawable listSelector() {
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x4DFF8A3D, 0x2EFF8A3D});
+        d.setCornerRadius(dp(10));
+        d.setStroke(dp(2), ACCENT);
+        return d;
+    }
+
+    /** Bouton générique : pressé ambre, focus orange/blanc,
+     *  repos panneau dégradé. Primaire = orange au repos. */
+    private StateListDrawable buttonBackground(boolean primary) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed},
+                panelBackground(0xFFFFC46B, 0xFFFFB84D,
+                        TEXT, 3, 12));
+        states.addState(new int[]{android.R.attr.state_focused},
+                panelBackground(primary ? 0xFFFF9A4D : 0xFF3A4E6B,
+                        primary ? ACCENT : 0xFF2A3A50,
+                        TEXT, 3, 12));
+        states.addState(new int[]{},
+                primary
+                        ? panelBackground(0xFFFF9A4D, 0xFFF97316,
+                                AMBER, 1, 12)
+                        : panelBackground(PANEL_HI, PANEL,
+                                LINE, 1, 12));
+        return states;
+    }
+
+    /** Style complet d'un bouton (fond d'état + texte + gras
+     *  au focus via le restyle existant des barres). */
+    private void styleButton(Button b, boolean primary) {
+        b.setBackground(buttonBackground(primary));
+        b.setTextColor(primary ? INK : TEXT);
+        b.setTypeface(FONT_MEDIUM);
+    }
+
+    /** Coins arrondis réels pour une affiche unique (hero,
+     *  fiche) : clip d'outline, réservé aux vues peu nombreuses
+     *  (jamais par carte de catalogue, coût boîtier). */
+    private void clipRounded(final View v, final int radiusDp) {
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view,
+                    android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(),
+                        view.getHeight(), dp(radiusDp));
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /** Titre de section (fiche, rangées) : gras, espacé, accent. */
+    private TextView sectionLabel(String text, float size) {
+        TextView t = makeLabel(text, size, ACCENT);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLetterSpacing(0.06f);
+        t.setAllCaps(true);
+        t.setPadding(dp(2), dp(14), 0, dp(4));
         return t;
     }
 
@@ -857,7 +969,7 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG);
+        root.setBackground(appBackground());
         rootLayout = root;
         // Insets des barres système en padding de la racine
         // (smartphone/tablette tactiles) : tout le contenu,
@@ -882,7 +994,17 @@ public class MainActivity extends Activity {
         headerTexts.setOrientation(LinearLayout.VERTICAL);
         headerTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        titleView = makeLabel("Donbonbon TV", 22, TEXT);
+        View headerAccent = new View(this);
+        headerAccent.setBackground(panelBackground(
+                0xFFFF9A4D, 0xFFF97316, 0, 0, 3));
+        LinearLayout.LayoutParams accentLp =
+                new LinearLayout.LayoutParams(dp(5), dp(40));
+        accentLp.setMargins(0, dp(4), dp(10), dp(4));
+        headerAccent.setLayoutParams(accentLp);
+        headerTop.addView(headerAccent);
+        titleView = makeLabel("Donbonbon TV", 23, TEXT);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setLetterSpacing(0.01f);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setLayoutParams(new LinearLayout.LayoutParams(
@@ -1067,7 +1189,7 @@ public class MainActivity extends Activity {
         categorySpinner.setContentDescription("Catégorie");
         installTopBarFocus(categorySpinner,
                 this::styleTopBarSpinners);
-        categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        categorySpinner.setPopupBackgroundDrawable(panelBackground());
         categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 // Reconstruction de l'adaptateur (refreshCategories)
@@ -1090,7 +1212,7 @@ public class MainActivity extends Activity {
         catalogFiltersLayout.setGravity(Gravity.CENTER_VERTICAL);
         sortSpinner = new Spinner(this);
         installTopBarFocus(sortSpinner, this::styleTopBarSpinners);
-        sortSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        sortSpinner.setPopupBackgroundDrawable(panelBackground());
         sortSpinner.setContentDescription("Tri des films et séries");
         sortSpinner.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1116,7 +1238,7 @@ public class MainActivity extends Activity {
         catalogFiltersLayout.addView(sortSpinner);
         yearSpinner = new Spinner(this);
         installTopBarFocus(yearSpinner, this::styleTopBarSpinners);
-        yearSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+        yearSpinner.setPopupBackgroundDrawable(panelBackground());
         yearSpinner.setContentDescription("Filtre par année");
         yearSpinner.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1150,6 +1272,9 @@ public class MainActivity extends Activity {
                 android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.setProgress(0);
+        progress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        progress.setProgressBackgroundTintList(
+                ColorStateList.valueOf(LINE));
         progress.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
         loadProgressLayout.addView(progress);
@@ -1163,13 +1288,11 @@ public class MainActivity extends Activity {
         adapter = new ChannelAdapter();
         listView = new ListView(this);
         listView.setAdapter(adapter);
-        listView.setDivider(new ColorDrawable(0xFF242E3A));
+        listView.setDivider(new ColorDrawable(LINE));
         listView.setDividerHeight(1);
         // Focus D-pad bien visible sur la ligne sélectionnée.
-        GradientDrawable selector = new GradientDrawable();
-        selector.setColor(0x33FF8A3D);
-        selector.setStroke(dp(2), ACCENT);
-        listView.setSelector(selector);
+        listView.setSelector(listSelector());
+        listView.setDrawSelectorOnTop(true);
         listView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // Validation D-pad/télécommande (OK) = plein écran.
@@ -1198,17 +1321,21 @@ public class MainActivity extends Activity {
         // Clic/OK sur l'aperçu = plein écran sur la même chaîne.
         previewPanel = new LinearLayout(this);
         previewPanel.setOrientation(LinearLayout.VERTICAL);
-        previewPanel.setBackgroundColor(PANEL);
-        previewPanel.setPadding(dp(10), dp(10), dp(10), dp(10));
+        previewPanel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        previewPanel.setElevation(dp(4));
         previewPanel.setFocusable(true);
         previewPanel.setContentDescription(
                 "Aperçu de la chaîne sélectionnée, valider pour le plein écran");
+        // Deux états créés une fois, échangés au focus (aucune
+        // allocation par déplacement D-pad).
+        final GradientDrawable previewBg = panelBackground();
+        final GradientDrawable previewBgFocus = panelBackground(
+                0xFF2C3D57, PANEL_HI, ACCENT, 3, 14);
+        previewPanel.setBackground(previewBg);
         previewPanel.setOnFocusChangeListener((v, hasFocus) -> {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(PANEL);
-            bg.setStroke(hasFocus ? dp(3) : 0, ACCENT);
-            bg.setCornerRadius(dp(8));
-            previewPanel.setBackground(bg);
+            previewPanel.setBackground(
+                    hasFocus ? previewBgFocus : previewBg);
+            previewPanel.setElevation(hasFocus ? dp(8) : dp(4));
         });
         previewPanel.setOnClickListener(v -> {
             if (previewChannel != null) {
@@ -1255,7 +1382,8 @@ public class MainActivity extends Activity {
         previewTexts.setPadding(dp(10), 0, 0, 0);
         previewTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        previewTitle = makeLabel("Sélectionne une chaîne", 18, TEXT);
+        previewTitle = makeLabel("Sélectionne une chaîne", 19, TEXT);
+        previewTitle.setTypeface(Typeface.DEFAULT_BOLD);
         previewTitle.setMaxLines(1);
         previewTitle.setEllipsize(TextUtils.TruncateAt.END);
         previewTexts.addView(previewTitle);
@@ -1300,11 +1428,21 @@ public class MainActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         heroLayout = hero;
         hero.setOrientation(LinearLayout.HORIZONTAL);
-        hero.setPadding(dp(6), dp(6), dp(6), dp(6));
+        hero.setBackground(panelBackground(
+                0xFF263449, 0xFF141D2B, LINE, 1, 16));
+        hero.setElevation(dp(4));
+        hero.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams heroLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        heroLp.setMargins(dp(2), dp(2), dp(2), dp(8));
+        hero.setLayoutParams(heroLp);
         heroPoster = new ImageView(this);
         heroPoster.setLayoutParams(new LinearLayout.LayoutParams(dp(92), dp(138)));
         heroPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        heroPoster.setBackgroundColor(PANEL);
+        heroPoster.setBackground(posterPlaceholder());
+        clipRounded(heroPoster, 10);
         heroPoster.setFocusable(false);
         heroPoster.setClickable(false);
         hero.addView(heroPoster);
@@ -1313,11 +1451,13 @@ public class MainActivity extends Activity {
         heroTexts.setPadding(dp(12), 0, 0, 0);
         heroTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroTitle = makeLabel("", 20, TEXT);
+        heroTitle = makeLabel("", 21, TEXT);
+        heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
         heroTitle.setMaxLines(2);
         heroTitle.setEllipsize(TextUtils.TruncateAt.END);
         heroTexts.addView(heroTitle);
-        heroMeta = makeLabel("", 13, MUTED);
+        heroMeta = makeLabel("", 14, MUTED);
+        heroMeta.setLineSpacing(0, 1.25f);
         heroMeta.setMaxLines(5);
         heroMeta.setEllipsize(TextUtils.TruncateAt.END);
         heroTexts.addView(heroMeta);
@@ -1372,7 +1512,10 @@ public class MainActivity extends Activity {
         emptyLayout.setOrientation(LinearLayout.VERTICAL);
         emptyLayout.setGravity(Gravity.CENTER);
         emptyLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
-        TextView welcome = makeLabel("Donbonbon TV", 28, TEXT);
+        emptyLayout.setBackground(appBackground());
+        TextView welcome = makeLabel("Donbonbon TV", 32, TEXT);
+        welcome.setTypeface(Typeface.DEFAULT_BOLD);
+        welcome.setLetterSpacing(0.01f);
         welcome.setGravity(Gravity.CENTER);
         emptyLayout.addView(welcome);
         TextView sub = makeLabel("Commence en un toucher avec la source "
@@ -1382,8 +1525,7 @@ public class MainActivity extends Activity {
         sub.setGravity(Gravity.CENTER);
         emptyLayout.addView(sub);
         Button freeBtn = makeButton(FreeSource.BUTTON_LABEL);
-        freeBtn.setTextColor(0xFF101418);
-        freeBtn.setBackgroundColor(ACCENT);
+        styleButton(freeBtn, true);
         freeBtn.setOnClickListener(v -> activateFreeSource());
         emptyLayout.addView(freeBtn);
         TextView freeNote = makeLabel(FreeSource.HONESTY_TEXT, 13, MUTED);
@@ -1423,9 +1565,16 @@ public class MainActivity extends Activity {
      */
     private GradientDrawable topBarDrawable(int bg, int stroke,
                                             int strokeDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setCornerRadius(dp(8));
-        d.setColor(bg);
+        // Dégradé statique très léger : haut éclairci de ~6 %
+        // (mélange vers le blanc), bas = couleur demandée.
+        int top = android.graphics.Color.rgb(
+                Math.min(255, android.graphics.Color.red(bg) + 14),
+                Math.min(255, android.graphics.Color.green(bg) + 14),
+                Math.min(255, android.graphics.Color.blue(bg) + 14));
+        GradientDrawable d = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{top, bg});
+        d.setCornerRadius(dp(12));
         d.setStroke(dp(strokeDp), stroke);
         return d;
     }
@@ -1433,13 +1582,13 @@ public class MainActivity extends Activity {
     private StateListDrawable topBarBackground(boolean active) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed},
-                topBarDrawable(0xFFFFC46B, TEXT, 3));
+                topBarDrawable(AMBER, TEXT, 3));
         states.addState(new int[]{android.R.attr.state_focused},
                 topBarDrawable(active ? ACCENT : 0xFF34465C,
                         TEXT, 3));
         states.addState(new int[]{},
                 topBarDrawable(active ? ACCENT : PANEL,
-                        active ? 0xFFFFC46B : 0xFF3A4A5C,
+                        active ? AMBER : LINE,
                         active ? 2 : 1));
         return states;
     }
@@ -1452,7 +1601,7 @@ public class MainActivity extends Activity {
                 topBarDrawable(0xFF243242, TEXT, 3));
         states.addState(new int[]{},
                 topBarDrawable(PANEL,
-                        active ? ACCENT : 0xFF3A4A5C,
+                        active ? ACCENT : LINE,
                         active ? 2 : 1));
         return states;
     }
@@ -1471,7 +1620,7 @@ public class MainActivity extends Activity {
     private void styleTopBarButton(Button b, boolean active) {
         if (b == null) return;
         b.setBackground(topBarBackground(active));
-        b.setTextColor(active ? 0xFF101418 : TEXT);
+        b.setTextColor(active ? INK : TEXT);
         b.setTypeface(active || b.hasFocus()
                 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         b.setSelected(active);
@@ -1668,8 +1817,10 @@ public class MainActivity extends Activity {
     private void buildBottomNav() {
         bottomNavLayout = new LinearLayout(this);
         bottomNavLayout.setOrientation(LinearLayout.HORIZONTAL);
-        bottomNavLayout.setBackgroundColor(PANEL);
-        bottomNavLayout.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bottomNavLayout.setBackground(panelBackground(
+                PANEL_HI, 0xFF131B28, LINE, 1, 16));
+        bottomNavLayout.setElevation(dp(6));
+        bottomNavLayout.setPadding(dp(6), dp(6), dp(6), dp(6));
         bottomNavLayout.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1831,7 +1982,7 @@ public class MainActivity extends Activity {
         mainLayout.setPadding(dp(phone ? 8 : 12), dp(phone ? 6 : 10),
                 dp(phone ? 8 : 12), dp(phone ? 4 : 8));
         if (titleView != null) {
-            titleView.setTextSize(phone ? 18 : 22);
+            titleView.setTextSize(phone ? 19 : 23);
             titleView.setPadding(0, phone ? dp(2) : dp(6), 0, 0);
         }
         if (sourceView != null) {
@@ -2014,7 +2165,10 @@ public class MainActivity extends Activity {
             poster.setLayoutParams(new LinearLayout.LayoutParams(
                     dp(110), dp(165)));
             poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            poster.setBackgroundColor(PANEL);
+            poster.setBackground(posterPolicy.light
+                ? solidCard(0xFF1B2432, LINE, 1)
+                : posterPlaceholder());
+            clipRounded(poster, 12);
             box.addView(poster);
             loadPoster(channel.logo, poster, null);
         }
@@ -2108,7 +2262,7 @@ public class MainActivity extends Activity {
         // Voile : assombrit le contenu, consomme les clics
         // hors menu (fermeture), jamais focusable D-pad.
         sideMenuScrim = new View(this);
-        sideMenuScrim.setBackgroundColor(0x99000000);
+        sideMenuScrim.setBackgroundColor(0xB305080D);
         sideMenuScrim.setVisibility(View.GONE);
         sideMenuScrim.setClickable(true);
         sideMenuScrim.setFocusable(false);
@@ -2119,8 +2273,16 @@ public class MainActivity extends Activity {
 
         sideMenu = new LinearLayout(this);
         sideMenu.setOrientation(LinearLayout.VERTICAL);
-        sideMenu.setBackgroundColor(0xF2161D26);
-        sideMenu.setPadding(dp(18), dp(18), dp(18), dp(18));
+        GradientDrawable sideBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF5263449, 0xF50D141F});
+        float r = dp(20);
+        sideBg.setCornerRadii(new float[]{
+                0, 0, r, r, r, r, 0, 0});
+        sideBg.setStroke(dp(1), LINE);
+        sideMenu.setBackground(sideBg);
+        sideMenu.setElevation(dp(16));
+        sideMenu.setPadding(dp(18), dp(20), dp(18), dp(18));
         sideMenu.setVisibility(View.GONE);
         sideMenu.setClickable(true);
         sideMenu.setFocusable(false);
@@ -2128,7 +2290,9 @@ public class MainActivity extends Activity {
                 dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.START;
         sideMenu.setLayoutParams(lp);
-        TextView title = makeLabel("Donbonbon TV", 20, TEXT);
+        TextView title = makeLabel("Donbonbon TV", 22, TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setPadding(0, dp(2), 0, dp(14));
         title.setFocusable(false);
         sideMenu.addView(title);
         String[][] items = {
@@ -2201,13 +2365,14 @@ public class MainActivity extends Activity {
      *  section courante en gras visuel (liseré accent). */
     private void styleSideMenuButton(Button b, boolean focused) {
         boolean current = tab != null && tab.equals(b.getTag());
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(focused ? ACCENT : PANEL);
-        bg.setStroke(dp(focused ? 3 : current ? 2 : 1),
-                focused ? TEXT : current ? ACCENT : 0xFF242E3A);
-        b.setBackground(bg);
-        b.setTextColor(focused ? 0xFF101418 : TEXT);
+        b.setBackground(focused
+                ? panelBackground(0xFFFF9A4D, ACCENT, TEXT, 3, 12)
+                : panelBackground(PANEL_HI, PANEL,
+                        current ? ACCENT : LINE,
+                        current ? 2 : 1, 12));
+        b.setTextColor(focused ? INK : TEXT);
+        b.setTypeface(focused || current
+                ? Typeface.DEFAULT_BOLD : FONT_MEDIUM);
     }
 
     private void refreshSideMenuStyles() {
@@ -2447,13 +2612,10 @@ public class MainActivity extends Activity {
             list.setFocusableInTouchMode(true);
             list.setItemsCanFocus(false);
             list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-            list.setBackgroundColor(BG);
-            list.setDivider(new ColorDrawable(0xFF242E3A));
+            list.setBackgroundColor(0x00000000);
+            list.setDivider(new ColorDrawable(LINE));
             list.setDividerHeight(1);
-            GradientDrawable selector = new GradientDrawable();
-            selector.setColor(0x33FF8A3D);
-            selector.setStroke(dp(2), ACCENT);
-            list.setSelector(selector);
+            list.setSelector(listSelector());
             list.setDrawSelectorOnTop(true);
             list.setVerticalScrollBarEnabled(true);
             list.setScrollbarFadingEnabled(false);
@@ -2578,7 +2740,7 @@ public class MainActivity extends Activity {
     private void styleChoiceRow(TextView t, boolean current) {
         StateListDrawable bg = new StateListDrawable();
         bg.addState(new int[]{android.R.attr.state_pressed},
-                topBarDrawable(0xFFFFC46B, TEXT, 3));
+                topBarDrawable(AMBER, TEXT, 3));
         bg.addState(new int[]{android.R.attr.state_focused},
                 topBarDrawable(current ? ACCENT : 0xFF34465C,
                         TEXT, 3));
@@ -2587,7 +2749,7 @@ public class MainActivity extends Activity {
                         TEXT, 3));
         bg.addState(new int[]{},
                 topBarDrawable(current ? ACCENT : PANEL,
-                        current ? 0xFFFFC46B : 0xFF242E3A,
+                        current ? AMBER : LINE,
                         current ? 2 : 1));
         t.setBackground(bg);
         int[][] states = {
@@ -2595,17 +2757,18 @@ public class MainActivity extends Activity {
                 {android.R.attr.state_focused},
                 {android.R.attr.state_selected},
                 {}};
-        int[] colors = {0xFF101418,
-                current ? 0xFF101418 : TEXT,
-                current ? 0xFF101418 : TEXT,
-                current ? 0xFF101418 : TEXT};
+        int[] colors = {INK,
+                current ? INK : TEXT,
+                current ? INK : TEXT,
+                current ? INK : TEXT};
         t.setTextColor(new android.content.res.ColorStateList(
                 states, colors));
         t.setTypeface(current
                 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        t.setMinHeight(dp(48));
+        t.setMinHeight(dp(52));
+        t.setTextSize(16);
         t.setGravity(Gravity.CENTER_VERTICAL);
-        t.setPadding(dp(12), dp(12), dp(12), dp(12));
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
     }
 
     private void showSettingsDialog() {
@@ -2700,6 +2863,23 @@ public class MainActivity extends Activity {
             }
             return true; // consommée : aucun effet, aucun crash
         }
+        // Actualisation arrière-plan (cache/ancien catalogue
+        // affiché, 1.6.27) : Retour l'annule et conserve
+        // l'ancien catalogue, au lieu de quitter ou de vider.
+        // Menu latéral / recherche smartphone ouverts gardent
+        // leur Retour habituel (fermeture d'abord).
+        if (loadGate.isBackground() && loadGate.hasUsableCatalog()
+                && !sideMenuOpen()
+                && !(isPhoneLayout() && phoneSearchOpen)
+                && (event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                        || event.getKeyCode()
+                                == KeyEvent.KEYCODE_ESCAPE)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getRepeatCount() == 0) {
+                cancelCatalogLoading();
+            }
+            return true;
+        }
         // Menu latéral ouvert (1.6.23) : piège D-pad/OK/Retour
         // avant la vue au focus, même si elle est derrière le
         // menu. Fermé : touche Menu ouvre ici aussi, sans
@@ -2778,20 +2958,25 @@ public class MainActivity extends Activity {
      *  Direct/Films/Séries, note (cache de repli, Retour). */
     private void buildLoadingOverlay(FrameLayout root) {
         loadingOverlay = new FrameLayout(this);
-        loadingOverlay.setBackgroundColor(BG);
+        loadingOverlay.setBackground(appBackground());
         loadingOverlay.setClickable(true);
         loadingOverlay.setFocusable(true);
         loadingOverlay.setVisibility(View.GONE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(32), dp(24), dp(32), dp(24));
+        box.setBackground(panelBackground(
+                0xFF263449, 0xFF121A28, LINE, 1, 20));
+        box.setElevation(dp(8));
+        box.setPadding(dp(32), dp(28), dp(32), dp(28));
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         boxLp.gravity = Gravity.CENTER;
+        boxLp.setMargins(dp(24), dp(24), dp(24), dp(24));
         box.setLayoutParams(boxLp);
-        loadingTitle = makeLabel("Chargement du catalogue…", 24, TEXT);
+        loadingTitle = makeLabel("Chargement du catalogue…", 26, TEXT);
+        loadingTitle.setTypeface(Typeface.DEFAULT_BOLD);
         loadingTitle.setGravity(Gravity.CENTER);
         box.addView(loadingTitle);
         loadingConnectionLabel = makeLabel(
@@ -2808,7 +2993,7 @@ public class MainActivity extends Activity {
         loadingConnectionBar.setProgressTintList(
                 ColorStateList.valueOf(ACCENT));
         loadingConnectionBar.setProgressBackgroundTintList(
-                ColorStateList.valueOf(PANEL));
+                ColorStateList.valueOf(LINE));
         LinearLayout.LayoutParams connBarLp =
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
@@ -2826,7 +3011,7 @@ public class MainActivity extends Activity {
         loadingBar.setProgressTintList(
                 ColorStateList.valueOf(ACCENT));
         loadingBar.setProgressBackgroundTintList(
-                ColorStateList.valueOf(PANEL));
+                ColorStateList.valueOf(LINE));
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
         barLp.setMargins(0, dp(6), 0, dp(10));
@@ -3058,20 +3243,34 @@ public class MainActivity extends Activity {
         vodCatalogLoading = false;
         seriesCatalogLoading = false;
         pendingEpgLoad = null;
-        // Sections non terminées = échec signalé, réessai possible
-        // à l'ouverture de l'onglet (jamais un faux « prêt »).
+        // Annulation non destructive (1.6.27) : les sections
+        // déjà présentes (cache/ancien catalogue) restent
+        // « prêtes » avec leurs comptes ; seules les sections
+        // réellement absentes/incomplètes sont en échec
+        // (réessai à l'ouverture de l'onglet).
+        int[] keptSizes = {live.size(), vod.size(), series.size()};
+        boolean[] keptComplete = {!live.isEmpty(),
+                vodCatalogComplete, seriesCatalogComplete};
         for (int section = 0;
                 section < CatalogLoadProgress.SECTIONS; section++) {
             int state = catalogProgress.state(section);
             if (state == CatalogLoadProgress.PENDING
                     || state == CatalogLoadProgress.LOADING) {
-                catalogProgress.error(section);
+                if (keptComplete[section]) {
+                    catalogProgress.done(section,
+                            keptSizes[section]);
+                } else {
+                    catalogProgress.error(section);
+                }
             }
         }
         hideBlockingOverlay();
         genericLoading = false;
-        statusView.setText("Chargement annulé — catalogue déjà "
-                + "chargé conservé.");
+        statusView.setText("Actualisation annulée — catalogue "
+                + (catalogFromCache ? "local " : "")
+                + "conservé (" + live.size() + " chaîne(s), "
+                + vod.size() + " film(s), " + series.size()
+                + " série(s)).");
         renderLoadProgress();
         refreshCategories();
         updateCatalogControls();
@@ -3321,10 +3520,8 @@ public class MainActivity extends Activity {
         if (options == null || options.isEmpty()) return;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(BG);
         box.setPadding(dp(20), dp(12), dp(20), dp(12));
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
         scroll.setFocusable(false);
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this)
@@ -3554,7 +3751,9 @@ public class MainActivity extends Activity {
                 if (!(v instanceof TextView)) return v;
                 TextView t = (TextView) v;
                 t.setTextColor(TEXT);
-                t.setPadding(dp(12), dp(10), dp(12), dp(10));
+                t.setTextSize(15);
+                t.setTypeface(FONT_MEDIUM);
+                t.setPadding(dp(14), dp(10), dp(14), dp(10));
                 return t;
             }
 
@@ -3668,7 +3867,10 @@ public class MainActivity extends Activity {
 
     /** Charge une fois le catalogue complet borné de l'onglet courant. */
     private void ensureCatalogLoaded() {
-        if (loadGate.isBlocking()) return;
+        // Actualisation arrière-plan en cours : elle charge déjà
+        // toutes les sections, ne pas lancer un chargement
+        // concurrent/bloquant par-dessus (1.6.27).
+        if (loadGate.isBlocking() || loadGate.isBackground()) return;
         if (active != null && FreeSource.isFreeType(active.type)
                 && isCatalogTab()) {
             // Source gratuite : catalogue Internet Archive paginé,
@@ -4114,14 +4316,16 @@ public class MainActivity extends Activity {
         updateReplayTabVisibility();
     }
 
-    /** Écrit le cache catalogue chiffré seulement si le catalogue
-     *  est complet et sans échec : un chargement partiel n'écrase
-     *  jamais le dernier cache complet. */
+    /** Écrit le cache catalogue chiffré (1.6.27 : partiel
+     *  accepté, sections présentes restaurées au retour ;
+     *  jamais un catalogue entièrement vide, qui écraserait
+     *  un cache utile). */
     private void maybeWriteCatalogCache(Source source) {
         if (catalogCache == null || source == null) return;
-        if (!catalogProgress.isComplete()
-                || catalogProgress.hasError()) return;
-        if (!vodCatalogComplete || !seriesCatalogComplete) return;
+        if (!catalogProgress.isComplete()) return;
+        if (live.isEmpty() && vod.isEmpty() && series.isEmpty()) {
+            return;
+        }
         CatalogCacheCodec.Snapshot snapshot =
                 new CatalogCacheCodec.Snapshot();
         snapshot.sourceId = source.id;
@@ -4281,9 +4485,16 @@ public class MainActivity extends Activity {
         // mémoire, 2 Go). Seule une tablette tactile non
         // légère garde reprise rapide + parallélisme.
         final boolean safeStartup = isSafeStartup();
-        final int generation = hadCatalog || safeStartup
-                ? loadGate.begin(true)
-                : loadGate.beginBackground(false);
+        // 1.6.27 : catalogue en mémoire = actualisation
+        // arrière-plan non destructive ; sinon bloquant le
+        // temps de lire le cache local (séquentiel borné),
+        // puis cache affiché + actualisation arrière-plan
+        // différée/séquentielle sur boîtier faible
+        // (CatalogRestorePolicy), bloquant seulement sans
+        // cache utilisable.
+        final int generation = hadCatalog
+                ? loadGate.beginBackground(true)
+                : loadGate.begin(false);
         forceSectionRefresh = false;
         catalogFromCache = false;
         pendingEpgLoad = null;
@@ -4294,15 +4505,17 @@ public class MainActivity extends Activity {
             catalogErrorDetail[i] = "";
         }
         journalCatalog("demarrage-connexion mode="
-                + (safeStartup ? "sur-sequentiel-sans-cache-affiche"
-                        : "rapide-cache-parallele")
+                + (safeStartup
+                        ? "sur-cache-sequentiel-refresh-differe"
+                        : "cache-rapide")
                 + " type=" + (FreeSource.isFreeType(source.type)
                         ? "gratuit" : source.type));
         beginConnectionPhase(FreeSource.isFreeType(source.type)
                 ? "gratuit" : source.type);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, hadCatalog || safeStartup ? "Connexion à la source…"
+        setLoading(true, hadCatalog
+                ? "Actualisation en arrière-plan…"
                 : "Lecture du catalogue local…");
         io.execute(() -> {
             // Cache local chiffré, lu avant toute requête réseau :
@@ -4314,7 +4527,7 @@ public class MainActivity extends Activity {
             // On attend l'application sur le fil principal avant
             // de lancer le réseau (ordre d'affichage garanti).
             try {
-            if (!hadCatalog && !safeStartup) {
+            if (!hadCatalog) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
                 CatalogCacheCodec.Snapshot cached = catalogCache == null
@@ -4324,6 +4537,10 @@ public class MainActivity extends Activity {
                         source.id, System.currentTimeMillis(), freshMs);
                 boolean usable = CatalogCacheCodec.isUsableComplete(
                         cached, source.id);
+                final CatalogRestorePolicy.Mode restoreMode =
+                        CatalogRestorePolicy.decide(false, usable,
+                                store.cacheFreshHours() > 0,
+                                safeStartup);
                 // Index du cache construit ici, hors fil principal.
                 final Map<String, Channel> cachedIndex =
                         (fresh || usable) && cached != null
@@ -4348,17 +4565,24 @@ public class MainActivity extends Activity {
                                         new java.util.Date(
                                                 cached.savedAtMs))
                                 : "?";
-                        if (fresh) {
+                        if (CatalogRestorePolicy
+                                .showOldCatalog(restoreMode)) {
+                            // Cache restauré et utilisable tout de
+                            // suite (quel que soit son âge) ;
+                            // actualisation ensuite, arrière-plan
+                            // séquentiel différé si boîtier faible.
                             applyCachedCatalogData(cached, source, cachedIndex);
-                            loadGate.markUsableCatalog(generation);
+                            loadGate.downgradeToBackground(generation);
                             forceSectionRefresh = true;
+                            hideBlockingOverlay();
                             refreshCategories();
                             updateCatalogControls();
                             refreshList();
                             statusView.setText("Catalogue local du "
-                                    + when + " — reconnexion et "
-                                    + "actualisation en "
-                                    + "arrière-plan…");
+                                    + when + (fresh ? "" : " (ancien)")
+                                    + " — actualisation en "
+                                    + "arrière-plan… "
+                                    + "Retour annule l'actualisation.");
                             syncPhoneStatusVisibility();
                             if ("direct".equals(tab)
                                     && previewEnabled()) {
@@ -4367,25 +4591,25 @@ public class MainActivity extends Activity {
                                         + "arrière-plan…");
                             }
                             renderLoadProgress();
+                        } else if (usable) {
+                            // Reprise désactivée (fraîcheur 0) :
+                            // bloquant, cache en repli Retour/échec.
+                            applyCachedCatalogData(cached, source, cachedIndex);
+                            loadGate.markUsableCatalog(generation);
+                            renderBlockingOverlay(
+                                    "Catalogue local du " + when
+                                            + " gardé en repli — "
+                                            + "actualisation en "
+                                            + "cours… Retour : "
+                                            + "utiliser le catalogue "
+                                            + "local.");
                         } else {
-                            loadGate.escalateToBlocking(generation);
-                            if (usable) {
-                                applyCachedCatalogData(cached, source, cachedIndex);
-                                loadGate.markUsableCatalog(generation);
-                                renderBlockingOverlay(
-                                        "Catalogue local complet du "
-                                                + when + " gardé en "
-                                                + "repli — actualisation "
-                                                + "en cours…");
-                            } else {
-                                renderBlockingOverlay("");
-                            }
+                            renderBlockingOverlay("");
                         }
                     } catch (Throwable e) {
                         // Reprise cache impossible : écran bloquant
                         // et chargement réseau, jamais un crash.
                         journalStartup("reprise-cache", e);
-                        loadGate.escalateToBlocking(generation);
                         renderBlockingOverlay("");
                     } finally {
                         applied.countDown();
@@ -4403,8 +4627,28 @@ public class MainActivity extends Activity {
                 // Cache/préférences illisibles ou mémoire : écran
                 // bloquant puis réseau, jamais un crash démarrage.
                 journalStartup("lecture-cache", e);
-                loadGate.escalateToBlocking(generation);
                 runOnUiThread(() -> renderBlockingOverlay(""));
+            }
+            // Actualisation différée après affichage du cache
+            // (boîtier faible) : annulable pendant l'attente,
+            // aucun réseau avant.
+            long refreshDelay = CatalogRestorePolicy
+                    .refreshDelayMs(hadCatalog
+                            ? CatalogRestorePolicy.Mode
+                                    .KEEP_MEMORY_REFRESH_BACKGROUND
+                            : CatalogRestorePolicy.Mode
+                                    .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL,
+                            safeStartup);
+            if (refreshDelay > 0
+                    && (hadCatalog || catalogFromCache)
+                    && loadGate.isCurrent(generation)) {
+                try {
+                    Thread.sleep(refreshDelay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (!loadGate.isCurrent(generation)) return;
             }
             try {
                 List<Channel> newLive = new ArrayList<>();
@@ -4477,9 +4721,11 @@ public class MainActivity extends Activity {
                                             () -> !loadGate.isCurrent(
                                                     generation),
                                             catalogFetchListener,
-                                            SafeStartup
-                                                    .catalogParallelism(
+                                            CatalogRestorePolicy
+                                                    .refreshParallelism(
                                                             safeStartup,
+                                                            hadCatalog
+                                                                    || catalogFromCache,
                                                             XtreamClient
                                                                     .PARALLEL_REQUESTS)));
                     newLive = r.live;
@@ -4536,20 +4782,63 @@ public class MainActivity extends Activity {
                     warning = splitM3u(r, source, newLive, newVod,
                             newSeries, newEpisodes);
                 }
-                final List<Channel> loadedLive = newLive;
-                final List<Channel> loadedVod = newVod;
-                final List<Channel> loadedSeries = newSeries;
-                final Map<String, List<Channel>> loadedEpisodes = newEpisodes;
-                final Map<String, String> loadedLiveCats = newLiveCats;
-                final Map<String, String> loadedVodCats = newVodCats;
-                final Map<String, String> loadedSeriesCats = newSeriesCats;
-                final String loadWarning = warning;
+                List<Channel> loadedLive = newLive;
+                List<Channel> loadedVod = newVod;
+                List<Channel> loadedSeries = newSeries;
+                Map<String, List<Channel>> loadedEpisodes = newEpisodes;
+                Map<String, String> loadedLiveCats = newLiveCats;
+                Map<String, String> loadedVodCats = newVodCats;
+                Map<String, String> loadedSeriesCats = newSeriesCats;
+                String loadWarning = warning;
+                // Réponse vide d'une section ≠ catalogue vidé :
+                // l'ancienne section (cache/mémoire) est
+                // conservée, signalée, et le cache n'est pas
+                // écrasé par du vide (1.6.27).
+                boolean keptLive = CatalogRestorePolicy
+                        .keepOldSection(loadedLive.size(), live.size());
+                boolean keptVod = CatalogRestorePolicy
+                        .keepOldSection(loadedVod.size(), vod.size());
+                boolean keptSeries = CatalogRestorePolicy
+                        .keepOldSection(loadedSeries.size(),
+                                series.size());
+                if (keptLive) {
+                    loadedLive = live;
+                    loadedLiveCats = liveCategories;
+                }
+                if (keptVod) {
+                    loadedVod = vod;
+                    loadedVodCats = vodCategories;
+                }
+                if (keptSeries) {
+                    loadedSeries = series;
+                    loadedSeriesCats = seriesCategories;
+                    if (loadedEpisodes.isEmpty()
+                            && !m3uEpisodes.isEmpty()) {
+                        loadedEpisodes =
+                                new HashMap<>(m3uEpisodes);
+                    }
+                }
+                if (keptLive || keptVod || keptSeries) {
+                    String keptNote = "Réponse vide du "
+                            + "fournisseur pour une section : "
+                            + "ancien catalogue conservé.";
+                    loadWarning = loadWarning.isEmpty() ? keptNote
+                            : loadWarning + " " + keptNote;
+                }
                 final String loadDiscoveredEpgUrl = discoveredEpgUrl;
                 final boolean xtream = "xtream".equals(source.type);
-                final boolean filmsComplete = sectionVodComplete;
-                final boolean seriesComplete = sectionSeriesComplete;
-                final String filmsError = sectionVodError;
-                final String seriesError = sectionSeriesError;
+                final boolean filmsComplete = sectionVodComplete
+                        && !keptVod;
+                final boolean seriesComplete = sectionSeriesComplete
+                        && !keptSeries;
+                final String filmsError = keptVod
+                        ? "Films : réponse vide, ancien catalogue "
+                                + "conservé."
+                        : sectionVodError;
+                final String seriesError = keptSeries
+                        ? "Séries : réponse vide, ancien catalogue "
+                                + "conservé."
+                        : sectionSeriesError;
                 if (!xtream) {
                     catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                             "organisation du catalogue", 0, 0);
@@ -4557,29 +4846,40 @@ public class MainActivity extends Activity {
                 // Index favoris/récents construit hors fil principal :
                 // les trois sections sont là (Xtream parallèle
                 // 1.6.12, M3U/gratuite en une lecture).
+                final List<Channel> applyLive = loadedLive;
+                final List<Channel> applyVod = loadedVod;
+                final List<Channel> applySeries = loadedSeries;
+                final Map<String, List<Channel>> applyEpisodes =
+                        loadedEpisodes;
+                final Map<String, String> applyLiveCats =
+                        loadedLiveCats;
+                final Map<String, String> applyVodCats = loadedVodCats;
+                final Map<String, String> applySeriesCats =
+                        loadedSeriesCats;
+                final String applyWarning = loadWarning;
                 final Map<String, Channel> preparedIndex =
-                        buildChannelIndex(loadedLive, loadedVod,
-                                loadedSeries, loadedEpisodes);
+                        buildChannelIndex(applyLive, applyVod,
+                                applySeries, applyEpisodes);
                 runOnUiThread(() -> {
                   try {
                     if (!loadGate.isCurrent(generation)) return;
                     if (active == null || !source.id.equals(active.id)) {
                         return;
                     }
-                    live = loadedLive;
+                    live = applyLive;
                     // loadedVod/loadedSeries portent déjà le repli
                     // si la section Xtream a échoué (1.6.12).
-                    vod = loadedVod;
-                    series = loadedSeries;
+                    vod = applyVod;
+                    series = applySeries;
                     m3uSeriesContainers = xtream
-                            ? new ArrayList<>() : loadedSeries;
+                            ? new ArrayList<>() : applySeries;
                     if (!xtream) {
                         m3uEpisodes.clear();
-                        m3uEpisodes.putAll(loadedEpisodes);
+                        m3uEpisodes.putAll(applyEpisodes);
                     }
-                    liveCategories = loadedLiveCats;
-                    vodCategories = loadedVodCats;
-                    seriesCategories = loadedSeriesCats;
+                    liveCategories = applyLiveCats;
+                    vodCategories = applyVodCats;
+                    seriesCategories = applySeriesCats;
                     loadedVodCategory = filmsComplete ? "" : null;
                     loadedSeriesCategory = seriesComplete ? "" : null;
                     vodCatalogComplete = filmsComplete;
@@ -4593,8 +4893,8 @@ public class MainActivity extends Activity {
                     epg = null;
                     // EPG après le catalogue complet seulement :
                     // pas de concurrence avec Films/Séries/aperçu.
-                    pendingEpgLoad = () -> loadEpg(source, loadedLive,
-                            loadedVod, loadWarning,
+                    pendingEpgLoad = () -> loadEpg(source, applyLive,
+                            applyVod, applyWarning,
                             loadDiscoveredEpgUrl);
                     // Écran bloquant levé seulement ici, les trois
                     // sections terminées ou en échec signalé
@@ -4633,8 +4933,8 @@ public class MainActivity extends Activity {
                             + (series.isEmpty() ? ""
                                     : ", " + series.size()
                                             + " série(s)")
-                            + (loadWarning.isEmpty() ? ""
-                                    : " — " + loadWarning));
+                            + (applyWarning.isEmpty() ? ""
+                                    : " — " + applyWarning));
                     finishCatalogBlocking(generation);
                     maybeWriteCatalogCache(source);
                     if (!xtream) ensureCatalogLoaded();
@@ -4674,8 +4974,20 @@ public class MainActivity extends Activity {
                                     + "local/ancien conservé."
                             : "Connexion à la source impossible.");
                     finishCatalogBlocking(generation);
-                    showConnectionFailureDialog(e, keepShown,
-                            this::loadActiveSource);
+                    // Catalogue ancien/local utilisable : pas de
+                    // dialogue bloquant par-dessus, statut seul
+                    // (Actualiser pour réessayer).
+                    if (keepShown) {
+                        statusView.setText("Connexion "
+                                + "impossible — catalogue "
+                                + "local/ancien conservé et "
+                                + "utilisable. Actualiser pour "
+                                + "réessayer.");
+                        syncPhoneStatusVisibility();
+                    } else {
+                        showConnectionFailureDialog(e, false,
+                                this::loadActiveSource);
+                    }
                   } catch (Throwable uiError) {
                     journalStartup("echec-connexion-ui", uiError);
                     loadingSourceId = null;
@@ -4979,7 +5291,8 @@ public class MainActivity extends Activity {
             if (onDone != null) onDone.run();
             return;
         }
-        if (!background && loadGate.isBlocking()) return;
+        if (!background && (loadGate.isBlocking()
+                || loadGate.isBackground())) return;
         final Source source = active;
         final int gen = background ? generation
                 : loadGate.begin(true);
@@ -5123,7 +5436,8 @@ public class MainActivity extends Activity {
             if (onDone != null) onDone.run();
             return;
         }
-        if (!background && loadGate.isBlocking()) return;
+        if (!background && (loadGate.isBlocking()
+                || loadGate.isBackground())) return;
         final Source source = active;
         final int gen = background ? generation
                 : loadGate.begin(true);
@@ -5605,11 +5919,9 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setId(View.generateViewId());
-        scroll.setBackgroundColor(BG);
         // Focalisable seulement comme repli D-pad quand aucun
         // bouton défilant n'existe (voir wireFicheFocus) ;
         // le focus initial reste sur Lire/Saisons.
@@ -5623,23 +5935,26 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(BG);
-        box.setPadding(dp(16), dp(10), dp(16), dp(16));
+        box.setPadding(dp(20), dp(14), dp(20), dp(18));
         scroll.addView(box);
         root.addView(scroll);
 
         TextView hint = makeLabel("", 13, ACCENT);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(dp(8), dp(4), dp(8), dp(4));
-        hint.setBackgroundColor(PANEL);
+        hint.setPadding(dp(12), dp(6), dp(12), dp(6));
+        hint.setTypeface(FONT_MEDIUM);
+        hint.setBackground(panelBackground(
+                PANEL_HI, PANEL, LINE, 1, 10));
         root.addView(hint);
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) ->
                 updateFicheScrollHint(scroll, hint));
 
         LinearLayout actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
-        actionBar.setBackgroundColor(PANEL);
-        actionBar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        actionBar.setBackground(panelBackground(
+                PANEL_HI, 0xFF131B28, LINE, 1, 14));
+        actionBar.setElevation(dp(6));
+        actionBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         root.addView(actionBar);
 
         // En-tête : affiche + métadonnées seulement. Le résumé
@@ -5652,7 +5967,9 @@ public class MainActivity extends Activity {
         poster.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(posterW), dp(posterW * 3 / 2)));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        poster.setBackgroundColor(PANEL);
+        poster.setBackground(posterPlaceholder());
+        clipRounded(poster, 12);
+        poster.setElevation(dp(6));
         poster.setFocusable(false);
         poster.setContentDescription("Affiche : " + channel.name);
         head.addView(poster);
@@ -5664,13 +5981,15 @@ public class MainActivity extends Activity {
         headTexts.setPadding(dp(12), 0, 0, 0);
         headTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView meta = makeLabel("", 14, MUTED);
+        TextView meta = makeLabel("", 15, MUTED);
+        meta.setLineSpacing(0, 1.3f);
         headTexts.addView(meta);
         head.addView(headTexts);
         box.addView(head);
 
-        box.addView(makeLabel("Résumé", 14, ACCENT));
-        TextView plot = makeLabel("", 14, TEXT);
+        box.addView(sectionLabel("Résumé", 13));
+        TextView plot = makeLabel("", 15, TEXT);
+        plot.setLineSpacing(0, 1.3f);
         box.addView(plot);
         LinearLayout plotToggleBox = new LinearLayout(this);
         plotToggleBox.setOrientation(LinearLayout.VERTICAL);
@@ -5828,7 +6147,7 @@ public class MainActivity extends Activity {
             }
             people.removeAllViews();
             if (!info.director.isEmpty()) {
-                people.addView(makeLabel("Réalisateur", 14, ACCENT));
+                people.addView(sectionLabel("Réalisateur", 13));
                 for (String person
                         : TitleInfo.parseCast(info.director)) {
                     people.addView(ficheButton("🎬 " + person,
@@ -5836,7 +6155,7 @@ public class MainActivity extends Activity {
                             () -> showActorResults(person, channel)));
                 }
             }
-            people.addView(makeLabel("Acteurs", 14, ACCENT));
+            people.addView(sectionLabel("Acteurs", 13));
             if (info.hasCast()) {
                 for (String actor : info.cast) {
                     people.addView(ficheButton("👤 " + actor,
@@ -5868,7 +6187,8 @@ public class MainActivity extends Activity {
                     Math.min(dm.widthPixels * 96 / 100, dp(980)),
                     dm.heightPixels * 92 / 100);
             dialog.getWindow().setBackgroundDrawable(
-                    new ColorDrawable(BG));
+                    panelBackground(0xFF1E2A3D, 0xFF0D141F,
+                            LINE, 1, 18));
         }
         if (!barButtons.isEmpty()) {
             Button first = barButtons.get(0);
@@ -6023,13 +6343,16 @@ public class MainActivity extends Activity {
         // revenir en arrière pendant la recherche.
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(BG);
         box.setPadding(dp(16), dp(8), dp(16), dp(8));
         TextView status = makeLabel(
                 "Recherche dans le catalogue…", 14, MUTED);
         box.addView(status);
         ListView resultsList = new ListView(this);
-        resultsList.setBackgroundColor(BG);
+        resultsList.setBackgroundColor(0x00000000);
+        resultsList.setDivider(new ColorDrawable(LINE));
+        resultsList.setDividerHeight(1);
+        resultsList.setSelector(listSelector());
+        resultsList.setDrawSelectorOnTop(true);
         resultsList.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
         box.addView(resultsList);
@@ -6404,8 +6727,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setPadding(dp(14), dp(10), dp(14), dp(6));
+        root.setPadding(dp(16), dp(12), dp(16), dp(8));
 
         LinearLayout summaryRow = new LinearLayout(this);
         summaryRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -6490,8 +6812,8 @@ public class MainActivity extends Activity {
             selectorRow.addView(selectorLabel);
             seasonSpinner = new Spinner(this);
             seasonSpinner.setId(View.generateViewId());
-            seasonSpinner.setBackgroundColor(PANEL);
-            seasonSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+            seasonSpinner.setBackground(topBarFieldBackground(false));
+            seasonSpinner.setPopupBackgroundDrawable(panelBackground());
             seasonSpinner.setFocusableInTouchMode(true);
             seasonSpinner.setContentDescription("Choisir une saison");
             seasonSpinner.setLayoutParams(new LinearLayout.LayoutParams(
@@ -6552,17 +6874,14 @@ public class MainActivity extends Activity {
         // focusables (étoile tactile seule, D-pad sur la liste).
         ListView episodeList = new ListView(this);
         episodeList.setId(View.generateViewId());
-        episodeList.setBackgroundColor(BG);
-        episodeList.setDivider(new ColorDrawable(0xFF242E3A));
+        episodeList.setBackgroundColor(0x00000000);
+        episodeList.setDivider(new ColorDrawable(LINE));
         episodeList.setDividerHeight(1);
         episodeList.setFocusable(true);
         episodeList.setFocusableInTouchMode(true);
         episodeList.setItemsCanFocus(false);
         episodeList.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-        GradientDrawable episodeSelector = new GradientDrawable();
-        episodeSelector.setColor(0x33FF8A3D);
-        episodeSelector.setStroke(dp(2), ACCENT);
-        episodeList.setSelector(episodeSelector);
+        episodeList.setSelector(listSelector());
         episodeList.setDrawSelectorOnTop(true);
         episodeList.setVerticalScrollBarEnabled(true);
         episodeList.setScrollbarFadingEnabled(false);
@@ -6612,19 +6931,20 @@ public class MainActivity extends Activity {
                     row = new LinearLayout(MainActivity.this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    row.setPadding(dp(12), dp(10), dp(12), dp(10));
                     LinearLayout texts = new LinearLayout(MainActivity.this);
                     texts.setOrientation(LinearLayout.VERTICAL);
                     texts.setLayoutParams(new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     name = new TextView(MainActivity.this);
-                    name.setTextSize(16);
+                    name.setTextSize(17);
+                name.setTypeface(FONT_MEDIUM);
                     name.setTextColor(TEXT);
                     name.setMaxLines(2);
                     name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     texts.addView(name);
                     sub = new TextView(MainActivity.this);
-                    sub.setTextSize(12);
+                    sub.setTextSize(13);
                     sub.setTextColor(MUTED);
                     sub.setMaxLines(1);
                     texts.addView(sub);
@@ -7091,13 +7411,16 @@ public class MainActivity extends Activity {
             Button tabBtn = seasonTabs.get(i);
             boolean isSelected = i == selectedIndex;
             boolean focused = tabBtn.hasFocus();
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(8));
-            bg.setColor(isSelected ? ACCENT : PANEL);
-            bg.setStroke(dp(focused ? 3 : 1),
-                    focused ? TEXT : (isSelected ? ACCENT : 0xFF242E3A));
-            tabBtn.setBackground(bg);
-            tabBtn.setTextColor(isSelected ? 0xFF101418 : TEXT);
+            tabBtn.setBackground(isSelected
+                    ? panelBackground(0xFFFF9A4D, ACCENT,
+                            focused ? TEXT : AMBER,
+                            focused ? 3 : 1, 12)
+                    : panelBackground(PANEL_HI, PANEL,
+                            focused ? TEXT : LINE,
+                            focused ? 3 : 1, 12));
+            tabBtn.setTextColor(isSelected ? INK : TEXT);
+            tabBtn.setTypeface(isSelected || focused
+                    ? Typeface.DEFAULT_BOLD : FONT_MEDIUM);
         }
     }
 
@@ -8289,7 +8612,6 @@ public class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(20), dp(12), dp(20), dp(12));
-        form.setBackgroundColor(BG);
         scroll.addView(form);
 
         // Import USB/fichier en haut du formulaire d'ajout, quel
@@ -8578,7 +8900,7 @@ public class MainActivity extends Activity {
         paste.setHint("#EXTM3U\n#EXTINF:-1,Ma chaîne\nhttps://…");
         paste.setHintTextColor(MUTED);
         paste.setTextColor(TEXT);
-        paste.setBackgroundColor(PANEL);
+        paste.setBackground(topBarFieldBackground(false));
         paste.setMinLines(8);
         paste.setGravity(Gravity.TOP);
         new AlertDialog.Builder(this)
@@ -9520,7 +9842,11 @@ public class MainActivity extends Activity {
         if (cancelled.getAsBoolean()) return null;
         ListResult result = new ListResult();
         result.total = filtered.size();
-        result.displayed = result.total > req.displayLimit
+        // Films/Séries : aucun plafond dur (1.6.27) — tout le
+        // catalogue filtré est accessible, les vues cartes sont
+        // fenêtrées/recyclées. Direct garde sa pagination liste.
+        result.displayed = !req.catalog
+                && result.total > req.displayLimit
                 ? new ArrayList<>(filtered.subList(
                         0, req.displayLimit))
                 : filtered;
@@ -9565,7 +9891,7 @@ public class MainActivity extends Activity {
                 && (req.category.isEmpty()
                         || iaGroup.equals(req.category))
                 && req.iaTotal > archiveLoaded && !req.iaLoading;
-        if (result.total > req.displayLimit) {
+        if (!req.catalog && result.total > req.displayLimit) {
             result.moreVisible = true;
             result.moreText = "Afficher plus ("
                     + result.displayed.size() + " / "
@@ -9597,9 +9923,11 @@ public class MainActivity extends Activity {
                             : " — catalogue pas encore chargé";
         }
         result.resultText = result.total + " résultat(s) " + label
-                + (result.displayed.size() < result.total
-                        ? ", " + result.displayed.size()
-                                + " affiché(s)" : "")
+                + (req.catalog
+                        ? " — tout accessible au défilement"
+                        : result.displayed.size() < result.total
+                                ? ", " + result.displayed.size()
+                                        + " affiché(s)" : "")
                 + scope;
         if (req.source != null && result.displayed.isEmpty()) {
             if ("films".equals(req.tab)) {
@@ -9873,7 +10201,7 @@ public class MainActivity extends Activity {
                     dp(6), compactCatalog ? dp(2) : dp(6));
         }
         if (heroTitle != null) {
-            heroTitle.setTextSize(metrics.compact ? 17 : 20);
+            heroTitle.setTextSize(metrics.compact ? 18 : 21);
             heroTitle.setMaxLines(metrics.compact ? 1 : 2);
         }
         if (heroMeta != null) {
@@ -10155,7 +10483,7 @@ public class MainActivity extends Activity {
             }
             previewMeta.setText(sb.toString());
             previewLogo.setImageBitmap(null);
-            previewLogo.setBackgroundColor(PANEL);
+            previewLogo.setBackground(posterPlaceholder());
             if (channel.logo != null && channel.logo.startsWith("http")) {
                 loadLogo(channel.logo, previewLogo);
             }
@@ -10214,7 +10542,8 @@ public class MainActivity extends Activity {
         catalogRowsLayout.removeAllViews();
         posterSlots.clear();
         catalogCardByKey.clear();
-        catalogTruncatedNote = null;
+        catalogRowStates.clear();
+        catalogFocusedRow = -1;
         String singleTitle = !query.isEmpty()
                 ? "Résultats pour « " + query + " »"
                 : !category.isEmpty() ? category : null;
@@ -10225,9 +10554,11 @@ public class MainActivity extends Activity {
                 catalogTypeOnly(catalogRecents()),
                 singleTitle, posterPolicy.maxSpecial,
                 posterPolicy.maxCategory, posterPolicy.maxSingle);
-        builtCatalogRows = 0;
         builtCatalogCards = 0;
-        catalogTruncated = false;
+        for (int i = 0; i < pendingCatalogRows.size(); i++) {
+            catalogRowStates.add(new CatalogRowState(
+                    pendingCatalogRows.get(i), i));
+        }
         appendCatalogRows(posterPolicy.initialRows);
         // Détail par défaut : l'affiche au focus si elle existe
         // encore, sinon la première de la première rangée.
@@ -10264,88 +10595,385 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Construit les prochaines rangées en attente (mode léger),
-     *  dans la limite du plafond total de cartes. */
-    private void appendCatalogRows(int maxRows) {
-        int added = 0;
-        while (builtCatalogRows < pendingCatalogRows.size()
-                && added < maxRows) {
-            if (builtCatalogCards >= posterPolicy.maxCards) {
-                catalogTruncated = true;
-                break;
-            }
-            CatalogRows.Row row =
-                    pendingCatalogRows.get(builtCatalogRows);
-            CatalogLayout metrics = catalogMetrics();
-            TextView rowTitle = makeLabel(row.title,
-                    metrics.compact ? 15 : 17, TEXT);
-            rowTitle.setPadding(dp(6), metrics.compact ? dp(5) : dp(10),
-                    dp(6), dp(2));
-            if (catalogTruncatedNote != null) {
-                catalogRowsLayout.removeView(catalogTruncatedNote);
-                catalogTruncatedNote = null;
-            }
-            catalogRowsLayout.addView(rowTitle);
-            HorizontalScrollView scroller = new HorizontalScrollView(this);
-            scroller.setFocusable(false);
-            scroller.setHorizontalScrollBarEnabled(false);
-            scroller.setOnScrollChangeListener(
-                    (v, x, y, oldX, oldY) -> schedulePosterScan());
-            LinearLayout strip = new LinearLayout(this);
-            strip.setOrientation(LinearLayout.HORIZONTAL);
-            strip.setPadding(dp(2), dp(2), dp(2), dp(2));
-            for (Channel channel : row.items) {
-                if (builtCatalogCards >= posterPolicy.maxCards) {
-                    catalogTruncated = true;
-                    break;
-                }
-                builtCatalogCards++;
-                View card = makePosterCard(channel, scroller,
-                        builtCatalogRows);
-                strip.addView(card);
-                if (!catalogCardByKey.containsKey(channel.key())) {
-                    catalogCardByKey.put(channel.key(), card);
-                }
-            }
-            scroller.addView(strip);
-            catalogRowsLayout.addView(scroller);
-            builtCatalogRows++;
-            added++;
-        }
-        if (builtCatalogRows < pendingCatalogRows.size()
-                && builtCatalogCards >= posterPolicy.maxCards) {
-            catalogTruncated = true;
-        }
-        if (catalogTruncated && catalogTruncatedNote == null) {
-            catalogTruncatedNote = makeLabel("Affichage limité pour la "
-                    + "fluidité : affine par catégorie ou recherche.",
-                    12, MUTED);
-            catalogTruncatedNote.setPadding(dp(6), dp(8), dp(6), dp(8));
-            catalogRowsLayout.addView(catalogTruncatedNote);
+    // ------- Fenêtre recyclée Films/Séries (1.6.27) -------
+    // Tout le catalogue filtré est accessible (aucun plafond
+    // 500/120) ; seules les VUES sont fenêtrées : rangées
+    // construites par tranches au défilement vertical/focus,
+    // cartes par tranches au défilement horizontal/focus,
+    // rangées/cartes éloignées recyclées (espaceurs de même
+    // taille, affiches libérées, requêtes annulées) puis
+    // reconstruites au retour. Mémoire bornée par
+    // PosterPolicy (maxBuiltRows x maxBuiltCardsPerRow),
+    // aucun travail catalogue sur le fil UI hors construction
+    // d'une tranche bornée.
+
+    private static final class CatalogRowState {
+        final CatalogRows.Row row;
+        final int index;
+        TextView title;
+        HorizontalScrollView scroller;
+        LinearLayout strip;
+        View leftSpacer;
+        View spacer;
+        int start;
+        int end;
+        int scrollX;
+        int heightPx;
+        boolean built;
+        CatalogRowState(CatalogRows.Row row, int index) {
+            this.row = row;
+            this.index = index;
         }
     }
 
-    /** Défilement vertical proche du bas des rangées construites :
-     *  construire la tranche suivante (mode léger). */
+    private final List<CatalogRowState> catalogRowStates =
+            new ArrayList<>();
+    private int catalogFocusedRow = -1;
+
+    private int cardPitchPx() {
+        return dp(catalogMetrics().cardWidthDp) + dp(6);
+    }
+
+    private void updateRowTitle(CatalogRowState st) {
+        if (st.title == null) return;
+        int total = st.row.items.size();
+        st.title.setText(total > posterPolicy.cardsPerChunk
+                ? st.row.title + "  (" + st.end + " / " + total + ")"
+                : st.row.title);
+    }
+
+    private void updateCatalogCounter() {
+        if (resultCountView == null || !isCatalogTab()) return;
+        resultCountView.setText(lastFilteredTotal + " "
+                + ("films".equals(tab) ? "film(s)" : "série(s)")
+                + " — tout accessible au défilement ("
+                + builtCatalogCards
+                + " affiches construites, fenêtre recyclée)");
+    }
+
+    private void buildCatalogRow(CatalogRowState st, int childIndex) {
+        CatalogLayout metrics = catalogMetrics();
+        TextView rowTitle = makeLabel(st.row.title,
+                metrics.compact ? 16 : 18, TEXT);
+        rowTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        rowTitle.setLetterSpacing(0.02f);
+        rowTitle.setPadding(dp(8), metrics.compact ? dp(8) : dp(14),
+                dp(8), dp(4));
+        st.title = rowTitle;
+        HorizontalScrollView scroller = new HorizontalScrollView(this);
+        scroller.setFocusable(false);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            st.scrollX = x;
+            schedulePosterScan();
+            maybeAppendRowCards(st);
+            maybePrependRowCards(st);
+        });
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setPadding(dp(2), dp(2), dp(2), dp(2));
+        st.scroller = scroller;
+        st.strip = strip;
+        st.leftSpacer = new View(this);
+        st.leftSpacer.setLayoutParams(new LinearLayout.LayoutParams(
+                st.start * cardPitchPx(),
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        strip.addView(st.leftSpacer);
+        if (st.end <= st.start) {
+            st.end = Math.min(st.row.items.size(),
+                    st.start + posterPolicy.cardsPerChunk);
+        }
+        for (int i = st.start; i < st.end; i++) {
+            strip.addView(makePosterCard(
+                    st.row.items.get(i), st, i));
+            builtCatalogCards++;
+        }
+        scroller.addView(strip);
+        if (childIndex >= 0) {
+            catalogRowsLayout.addView(rowTitle, childIndex);
+            catalogRowsLayout.addView(scroller, childIndex + 1);
+        } else {
+            catalogRowsLayout.addView(rowTitle);
+            catalogRowsLayout.addView(scroller);
+        }
+        st.built = true;
+        updateRowTitle(st);
+        if (st.scrollX > 0) {
+            final int sx = st.scrollX;
+            scroller.post(() -> scroller.scrollTo(sx, 0));
+        }
+    }
+
+    private void releaseCardView(View card) {
+        for (int i = posterSlots.size() - 1; i >= 0; i--) {
+            PosterSlot slot = posterSlots.get(i);
+            if (slot.card == card) {
+                if (slot.requested && !slot.loaded) {
+                    cancelPosterRequest(slot);
+                }
+                slot.poster.setImageBitmap(null);
+                posterSlots.remove(i);
+            }
+        }
+        catalogCardByKey.values().removeIf(v -> v == card);
+        builtCatalogCards = Math.max(0, builtCatalogCards - 1);
+    }
+
+    /** Recycle une rangée éloignée : espaceur de même hauteur,
+     *  vues/affiches libérées, fenêtre horizontale mémorisée. */
+    private void unbuildCatalogRow(CatalogRowState st) {
+        if (!st.built) return;
+        int h = (st.title == null ? 0 : st.title.getHeight())
+                + (st.scroller == null ? 0 : st.scroller.getHeight());
+        if (h <= 0) h = st.heightPx > 0 ? st.heightPx : dp(260);
+        st.heightPx = h;
+        if (st.scroller != null) st.scrollX = st.scroller.getScrollX();
+        int childIndex = st.title == null ? -1
+                : catalogRowsLayout.indexOfChild(st.title);
+        if (st.strip != null) {
+            for (int i = st.strip.getChildCount() - 1; i >= 0; i--) {
+                View child = st.strip.getChildAt(i);
+                if (child != st.leftSpacer) releaseCardView(child);
+            }
+        }
+        if (st.title != null) catalogRowsLayout.removeView(st.title);
+        if (st.scroller != null) {
+            catalogRowsLayout.removeView(st.scroller);
+        }
+        st.title = null;
+        st.scroller = null;
+        st.strip = null;
+        st.leftSpacer = null;
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h));
+        st.spacer = spacer;
+        catalogRowsLayout.addView(spacer,
+                Math.max(0, Math.min(childIndex,
+                        catalogRowsLayout.getChildCount())));
+        st.built = false;
+    }
+
+    private int builtRowCount() {
+        int n = 0;
+        for (CatalogRowState st : catalogRowStates) {
+            if (st.built) n++;
+        }
+        return n;
+    }
+
+    /** Fenêtre verticale bornée : recycle les rangées les plus
+     *  éloignées de la zone visible / du focus. */
+    private void recycleCatalogRows() {
+        if (catalogScroll == null) return;
+        int guard = 0;
+        while (builtRowCount() > posterPolicy.maxBuiltRows
+                && guard++ < 64) {
+            int scrollY = catalogScroll.getScrollY();
+            int viewport = Math.max(1, catalogScroll.getHeight());
+            CatalogRowState victim = null;
+            int bestDistance = -1;
+            for (CatalogRowState st : catalogRowStates) {
+                if (!st.built || st.index == catalogFocusedRow) {
+                    continue;
+                }
+                View anchor = st.title != null ? st.title : st.scroller;
+                if (anchor == null) continue;
+                int top = anchor.getTop();
+                int bottom = top + st.heightPx;
+                int distance = bottom < scrollY
+                        ? scrollY - bottom
+                        : top > scrollY + viewport
+                                ? top - (scrollY + viewport) : -1;
+                if (distance > bestDistance) {
+                    bestDistance = distance;
+                    victim = st;
+                }
+            }
+            if (victim == null || bestDistance < 0) break;
+            unbuildCatalogRow(victim);
+        }
+        updateCatalogCounter();
+    }
+
+    /** Construit les prochaines rangées (défilement/focus),
+     *  sans aucun plafond d'accès. */
+    private void appendCatalogRows(int maxRows) {
+        int added = 0;
+        for (CatalogRowState st : catalogRowStates) {
+            if (added >= maxRows) break;
+            if (st.built || st.spacer != null) continue;
+            buildCatalogRow(st, -1);
+            added++;
+        }
+        recycleCatalogRows();
+        updateCatalogCounter();
+    }
+
+    /** Reconstruit les rangées recyclées proches du haut de la
+     *  zone visible (défilement/focus vers le haut). */
+    private void rebuildRowsAbove() {
+        if (catalogScroll == null) return;
+        int scrollY = catalogScroll.getScrollY();
+        int viewport = Math.max(1, catalogScroll.getHeight());
+        for (CatalogRowState st : catalogRowStates) {
+            if (st.built || st.spacer == null) continue;
+            int top = st.spacer.getTop();
+            if (top + st.heightPx >= scrollY - viewport
+                    && top <= scrollY + viewport) {
+                int childIndex =
+                        catalogRowsLayout.indexOfChild(st.spacer);
+                catalogRowsLayout.removeView(st.spacer);
+                st.spacer = null;
+                buildCatalogRow(st, childIndex);
+            }
+        }
+        recycleCatalogRows();
+    }
+
     private void maybeAppendCatalogRows() {
-        if (catalogScroll == null
-                || builtCatalogRows >= pendingCatalogRows.size()) return;
+        if (catalogScroll == null) return;
+        rebuildRowsAbove();
         int viewport = catalogScroll.getHeight();
         if (viewport <= 0) return;
         int bottom = catalogScroll.getScrollY() + viewport;
+        // Approche du bas construit : tranche suivante, avant
+        // que le défilement/focus ne bute sur le vide.
         if (bottom >= catalogRowsLayout.getHeight() - viewport) {
             appendCatalogRows(posterPolicy.rowsPerAppend);
             schedulePosterScan();
         }
     }
 
-    /** Focus D-pad sur une des dernières rangées construites :
-     *  construire la suite avant que le focus ne cherche plus bas. */
     private void maybeAppendForFocusRow(int rowIndex) {
-        if (rowIndex >= builtCatalogRows - 2
-                && builtCatalogRows < pendingCatalogRows.size()) {
-            appendCatalogRows(posterPolicy.rowsPerAppend);
-            schedulePosterScan();
+        catalogFocusedRow = rowIndex;
+        // Construire les 2 rangées suivantes avant que le focus
+        // D-pad ne descende dans le vide.
+        int added = 0;
+        for (CatalogRowState st : catalogRowStates) {
+            if (st.index <= rowIndex || st.index > rowIndex + 2) {
+                continue;
+            }
+            if (!st.built && st.spacer == null) {
+                buildCatalogRow(st, -1);
+                added++;
+            } else if (!st.built && st.spacer != null) {
+                int childIndex =
+                        catalogRowsLayout.indexOfChild(st.spacer);
+                catalogRowsLayout.removeView(st.spacer);
+                st.spacer = null;
+                buildCatalogRow(st, childIndex);
+                added++;
+            }
+        }
+        if (added > 0) schedulePosterScan();
+        recycleCatalogRows();
+    }
+
+    /** Tranche horizontale suivante (scroll tactile ou focus
+     *  approchant la dernière carte construite), recyclage des
+     *  cartes très à gauche (espaceur, position inchangée). */
+    private void maybeAppendRowCards(CatalogRowState st) {
+        if (!st.built || st.strip == null) return;
+        int total = st.row.items.size();
+        if (st.end >= total) return;
+        int viewport = st.scroller.getWidth();
+        if (viewport <= 0) return;
+        int right = st.scroller.getScrollX() + viewport;
+        if (right < st.strip.getWidth() - 2 * cardPitchPx()) return;
+        appendRowChunk(st);
+    }
+
+    private void appendRowChunk(CatalogRowState st) {
+        int total = st.row.items.size();
+        int from = st.end;
+        int to = Math.min(total, from + posterPolicy.cardsPerChunk);
+        for (int i = from; i < to; i++) {
+            st.strip.addView(makePosterCard(st.row.items.get(i), st, i));
+            builtCatalogCards++;
+        }
+        st.end = to;
+        trimRowLeft(st);
+        updateRowTitle(st);
+        updateCatalogCounter();
+        schedulePosterScan();
+    }
+
+    private void trimRowLeft(CatalogRowState st) {
+        int pitch = cardPitchPx();
+        int viewport = st.scroller == null ? 0 : st.scroller.getWidth();
+        while (st.end - st.start > posterPolicy.maxBuiltCardsPerRow
+                && st.strip.getChildCount() > 1) {
+            int firstCardLeft = st.start * pitch;
+            int scrollX = st.scroller.getScrollX();
+            // Ne recycler que très à gauche de la zone visible
+            // et du focus.
+            if (firstCardLeft + pitch
+                    > scrollX - Math.max(viewport, pitch * 4)) break;
+            View card = st.strip.getChildAt(1);
+            st.strip.removeViewAt(1);
+            releaseCardView(card);
+            st.start++;
+            st.leftSpacer.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            st.start * pitch,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    /** Retour vers la gauche : reconstruire la tranche
+     *  précédente, recycler l'extrême droite éloignée. */
+    private void maybePrependRowCards(CatalogRowState st) {
+        if (!st.built || st.strip == null || st.start <= 0) return;
+        int pitch = cardPitchPx();
+        int viewport = st.scroller.getWidth();
+        if (viewport <= 0) return;
+        if (st.scroller.getScrollX()
+                > st.start * pitch + viewport) return;
+        prependRowChunk(st);
+    }
+
+    private void prependRowChunk(CatalogRowState st) {
+        int pitch = cardPitchPx();
+        int to = st.start;
+        int from = Math.max(0, to - posterPolicy.cardsPerChunk);
+        for (int i = to - 1; i >= from; i--) {
+            st.strip.addView(
+                    makePosterCard(st.row.items.get(i), st, i), 1);
+            builtCatalogCards++;
+        }
+        st.start = from;
+        st.leftSpacer.setLayoutParams(new LinearLayout.LayoutParams(
+                st.start * pitch,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        // Recycler l'extrême droite si fenêtre dépassée et loin
+        // de la zone visible.
+        while (st.end - st.start > posterPolicy.maxBuiltCardsPerRow
+                && st.strip.getChildCount() > 1) {
+            int lastLeft = (st.end - 1) * pitch;
+            int right = st.scroller.getScrollX()
+                    + st.scroller.getWidth();
+            if (lastLeft < right + pitch * 4) break;
+            int lastIndex = st.strip.getChildCount() - 1;
+            View card = st.strip.getChildAt(lastIndex);
+            st.strip.removeViewAt(lastIndex);
+            releaseCardView(card);
+            st.end--;
+        }
+        updateRowTitle(st);
+        updateCatalogCounter();
+        schedulePosterScan();
+    }
+
+    /** Focus D-pad approchant un bord construit : tranche
+     *  suivante/précédente avant de buter. */
+    private void maybeExtendRowForFocus(CatalogRowState st,
+                                       int itemIndex) {
+        if (itemIndex >= st.end - 3 && st.end < st.row.items.size()) {
+            appendRowChunk(st);
+        }
+        if (itemIndex <= st.start + 2 && st.start > 0) {
+            prependRowChunk(st);
         }
     }
 
@@ -10456,13 +11084,15 @@ public class MainActivity extends Activity {
     }
 
     private View makePosterCard(Channel channel,
-                                HorizontalScrollView scroller,
-                                int rowIndex) {
+                                CatalogRowState rowState,
+                                int itemIndex) {
+        HorizontalScrollView scroller = rowState.scroller;
+        int rowIndex = rowState.index;
         CatalogLayout metrics = catalogMetrics();
         int cardWidth = dp(metrics.cardWidthDp);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(5), dp(5), dp(5), dp(5));
+        card.setPadding(dp(6), dp(6), dp(6), dp(8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(3), dp(3), dp(3), dp(3));
@@ -10470,16 +11100,26 @@ public class MainActivity extends Activity {
         card.setFocusable(true);
         card.setClickable(true);
         card.setContentDescription(channel.name);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x00000000);
-        bg.setCornerRadius(dp(8));
-        card.setBackground(bg);
+        // États créés une fois par carte et réutilisés à chaque
+        // focus (avant : un GradientDrawable neuf par focus).
+        // Repos : carte dégradée liseré fin, aucune ombre.
+        // Focus : fond éclairci chaud + contour orange 3 dp +
+        // ombre légère (une seule carte à la fois).
+        // Boîtier faible : fonds unis (aucun shader dégradé par
+        // carte, fluidité prioritaire) ; dégradé léger sinon.
+        final GradientDrawable cardBg = posterPolicy.light
+                ? solidCard(0xFF182130, LINE, 1)
+                : panelBackground(0xFF1E2A3D, 0xFF121A28, LINE, 1, 12);
+        final GradientDrawable cardBgFocus = posterPolicy.light
+                ? solidCard(0xFF2A3A52, ACCENT, 3)
+                : panelBackground(0xFF35486A, 0xFF22314A, ACCENT, 3, 12);
+        card.setBackground(cardBg);
         ImageView poster = new ImageView(this);
         poster.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(metrics.posterHeightDp)));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        poster.setBackgroundColor(PANEL);
+        poster.setBackground(posterPlaceholder());
         poster.setFocusable(false);
         poster.setClickable(false);
         // Placeholder léger (fond uni) : l'affiche ne se charge
@@ -10503,7 +11143,7 @@ public class MainActivity extends Activity {
             star.setTextSize(24);
             star.setTextColor(fav ? ACCENT : TEXT);
             star.setGravity(Gravity.CENTER);
-            star.setBackgroundColor(0xAA101418);
+            star.setBackground(solidCard(0xCC0B0F16, LINE, 1));
             star.setMinWidth(dp(48));
             star.setMinHeight(dp(48));
             star.setFocusable(false);
@@ -10521,7 +11161,9 @@ public class MainActivity extends Activity {
         }
         card.addView(posterWrap);
         TextView name = makeLabel(channel.name,
-                metrics.compact ? 12 : 13, TEXT);
+                metrics.compact ? 13 : 14, TEXT);
+        name.setTypeface(FONT_MEDIUM);
+        name.setPadding(0, dp(6), 0, 0);
         // Boîtier : une ligne (titre complet dans le hero réduit),
         // rangée plus basse, titre de catégorie visible.
         name.setMaxLines(metrics.compact ? 1 : 2);
@@ -10529,18 +11171,15 @@ public class MainActivity extends Activity {
         name.setFocusable(false);
         name.setClickable(false);
         card.addView(name);
-        TextView meta = makeLabel(posterMeta(channel), 11, MUTED);
+        TextView meta = makeLabel(posterMeta(channel), 12, MUTED);
         meta.setMaxLines(1);
         meta.setEllipsize(TextUtils.TruncateAt.END);
         meta.setFocusable(false);
         meta.setClickable(false);
         card.addView(meta);
         card.setOnFocusChangeListener((v, hasFocus) -> {
-            GradientDrawable focused = new GradientDrawable();
-            focused.setColor(hasFocus ? PANEL : 0x00000000);
-            focused.setStroke(hasFocus ? dp(3) : 0, ACCENT);
-            focused.setCornerRadius(dp(8));
-            card.setBackground(focused);
+            card.setBackground(hasFocus ? cardBgFocus : cardBg);
+            card.setElevation(hasFocus ? dp(8) : 0);
             if (hasFocus) {
                 catalogFocusedKey = channel.key();
                 if (!slot.requested && !slot.loaded
@@ -10549,6 +11188,7 @@ public class MainActivity extends Activity {
                     requestPoster(slot);
                 }
                 maybeAppendForFocusRow(rowIndex);
+                maybeExtendRowForFocus(rowState, itemIndex);
                 updateHero(channel);
                 // Boîtier/TV : garder le titre de la rangée
                 // (catégorie) visible quand le focus D-pad descend
@@ -10580,7 +11220,20 @@ public class MainActivity extends Activity {
             toggleFavoriteUi(channel, null);
             return true;
         });
+        if (!catalogCardByKey.containsKey(channel.key())) {
+            catalogCardByKey.put(channel.key(), card);
+        }
         return card;
+    }
+
+    /** Fond de carte uni arrondi (boîtier faible, zéro shader). */
+    private GradientDrawable solidCard(int fill, int stroke,
+                                       int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(12));
+        d.setStroke(dp(strokeDp), stroke);
+        return d;
     }
 
     private String posterMeta(Channel c) {
@@ -10656,7 +11309,7 @@ public class MainActivity extends Activity {
                 "OK/clic : fiche (acteurs, lecture, saisons)")
                 .append("  •  Étoile/bouton/touche Favoris : favori");
         heroMeta.setText(sb.toString());
-        heroPoster.setBackgroundColor(PANEL);
+        heroPoster.setBackground(posterPlaceholder());
         heroPosterUrl = channel.logo == null ? "" : channel.logo;
         if (channel.logo != null && channel.logo.startsWith("http")) {
             if (posterPolicy.heroReuseOnly) {
@@ -10731,7 +11384,7 @@ public class MainActivity extends Activity {
                 row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
                 logo = new ImageView(MainActivity.this);
                 logo.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(40)));
                 logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -10742,13 +11395,14 @@ public class MainActivity extends Activity {
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 texts.setPadding(dp(10), 0, dp(6), 0);
                 name = new TextView(MainActivity.this);
-                name.setTextSize(16);
+                name.setTextSize(17);
+                name.setTypeface(FONT_MEDIUM);
                 name.setTextColor(TEXT);
                 name.setMaxLines(1);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 texts.addView(name);
                 sub = new TextView(MainActivity.this);
-                sub.setTextSize(12);
+                sub.setTextSize(13);
                 sub.setTextColor(MUTED);
                 sub.setMaxLines(2);
                 sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -10857,7 +11511,7 @@ public class MainActivity extends Activity {
             });
 
             logo.setImageBitmap(null);
-            logo.setBackgroundColor(PANEL);
+            logo.setBackground(posterPlaceholder());
             if (c.logo != null && c.logo.startsWith("http")) {
                 loadLogo(c.logo, logo);
             }

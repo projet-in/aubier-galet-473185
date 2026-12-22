@@ -1,11 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.DonbonbonTV" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#101418</item>
+        <item name="android:windowBackground">@drawable/bg_app</item>
         <item name="android:colorAccent">#FF8A3D</item>
-        <item name="android:statusBarColor">#101418</item>
-        <item name="android:navigationBarColor">#101418</item>
-        <item name="android:textColorPrimary">#F5F7FA</item>
-        <item name="android:textColorSecondary">#B8C2CC</item>
+        <item name="android:statusBarColor">#0B0F16</item>
+        <item name="android:navigationBarColor">#0B0F16</item>
+        <item name="android:textColorPrimary">#F7F9FC</item>
+        <item name="android:textColorSecondary">#C2CDDA</item>
+        <item name="android:alertDialogTheme">@style/Theme.DonbonbonTV.Dialog</item>
+    </style>
+    <!-- Tous les AlertDialog (listes, fiche, sources, reprise) :
+         panneau dégradé arrondi, titre clair, boutons orange
+         lisibles TV/mobile. Le focus D-pad des boutons de liste
+         reste stylé en code (contour blanc). -->
+    <style name="Theme.DonbonbonTV.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:colorAccent">#FF8A3D</item>
+        <item name="android:textColorPrimary">#F7F9FC</item>
+        <item name="android:textColorSecondary">#C2CDDA</item>
+        <item name="android:divider">#2E3D52</item>
+        <item name="android:buttonBarButtonStyle">@style/Theme.DonbonbonTV.DialogButton</item>
+    </style>
+    <style name="Theme.DonbonbonTV.DialogButton" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:textColor">#FF8A3D</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
     </style>
 </resources>

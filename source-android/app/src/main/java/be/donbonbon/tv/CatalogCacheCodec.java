@@ -14,13 +14,14 @@ import java.util.Map;
  * disque. CatalogCache le chiffre en AES-GCM (clé Android
  * Keystore, comme les sources) dans un fichier interne borné.
  * Depuis 1.6.8 / 1.7.5, le cache n'est utilisé que s'il est
- * complet et cohérent (voir isUsableComplete) : les trois
- * sections terminées sans échec, ligne de fin avec les comptes
- * exacts (troncature détectée), champs bornés. Il sert alors de
- * repli si l'actualisation échoue ou est annulée, derrière
- * l'écran de chargement bloquant — jamais affiché partiellement
- * ni interactif pendant le chargement. Sinon, écran de
- * chargement et catalogue réseau, point.
+ * cohérent (voir isUsableComplete) : ligne de fin avec les
+ * comptes exacts (troncature détectée), champs bornés.
+ * 1.6.27 : un cache partiel intègre (ex. Films en échec lors
+ * du dernier chargement, Direct/Séries présents) est aussi
+ * restauré et affiché immédiatement, l'actualisation
+ * arrière-plan complète — jamais d'écran vide si un cache
+ * intègre existe. Sinon, écran de chargement et catalogue
+ * réseau, point.
  *
  * Format lignes TSV échappées, plafonds d'entrées au décodage
  * (un cache corrompu ou démesuré est rejeté, jamais fatal).
@@ -53,20 +54,18 @@ public final class CatalogCacheCodec {
     }
 
     /**
-     * Cache utilisable comme catalogue complet de repli ?
-     * Exige : bonne source, intégrité vérifiée, Films et Séries
-     * complets, au moins une section non vide, plafonds respectés.
-     * Un cache partiel, tronqué ou d'ancien format (sans ligne de
-     * fin) est refusé : l'écran de chargement prend le relais.
+     * Cache utilisable comme catalogue de repli/restauration ?
+     * Exige : bonne source, intégrité vérifiée, au moins une
+     * section non vide, plafonds respectés. Films/Séries
+     * incomplets acceptés depuis 1.6.27 (restaurés tels quels,
+     * complétés par l'actualisation) ; tronqué ou ancien format
+     * (sans ligne de fin) toujours refusé.
      */
     public static boolean isUsableComplete(Snapshot snapshot,
                                            String expectedSourceId) {
         if (snapshot == null || !snapshot.integrityVerified) return false;
         if (expectedSourceId == null
                 || !expectedSourceId.equals(snapshot.sourceId)) {
-            return false;
-        }
-        if (!snapshot.vodComplete || !snapshot.seriesComplete) {
             return false;
         }
         if (snapshot.live == null || snapshot.vod == null

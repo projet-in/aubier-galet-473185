@@ -39,10 +39,23 @@ public final class PosterPolicy {
     /** Caches mémoire (bitmap) et disque (fichiers) bornés. */
     public final int memoryCacheBytes;
     public final int diskCacheBytes;
-    /** Cartes construites : plafond total et premier affichage. */
+    /** Fenêtre de cartes construites simultanément (recyclage
+     *  1.6.27 : plus aucun plafond dur d'accès, tout le catalogue
+     *  est atteignable au défilement ; seules les vues sont
+     *  fenêtrées/recyclées). maxCards = taille de fenêtre. */
     public final int maxCards;
     public final int initialRows;
     public final int rowsPerAppend;
+    /** Cartes construites par tranche horizontale (défilement
+     *  tactile ou focus D-pad approchant le bord). */
+    public final int cardsPerChunk;
+    /** Cartes construites max par rangée avant recyclage des
+     *  cartes éloignées (espaceur à gauche, reconstruction au
+     *  retour). */
+    public final int maxBuiltCardsPerRow;
+    /** Rangées construites max simultanément (recyclage
+     *  vertical par espaceurs de même hauteur). */
+    public final int maxBuiltRows;
     /** Plafonds par rangée (voir CatalogRows). */
     public final int maxSpecial;
     public final int maxCategory;
@@ -73,12 +86,17 @@ public final class PosterPolicy {
             queueCapacity = 16;
             memoryCacheBytes = 2 * 1024 * 1024;
             diskCacheBytes = 8 * 1024 * 1024;
-            maxCards = 120;
+            maxCards = 168;
             initialRows = 2;
             rowsPerAppend = 2;
+            cardsPerChunk = 12;
+            maxBuiltCardsPerRow = 36;
+            maxBuiltRows = 7;
             maxSpecial = 14;
-            maxCategory = 18;
-            maxSingle = 30;
+            // Aucun plafond d'accès (1.6.27) : rangées = tout le
+            // catalogue filtré, vues fenêtrées/recyclées.
+            maxCategory = Integer.MAX_VALUE;
+            maxSingle = Integer.MAX_VALUE;
             horizontalMarginCards = 1;
             verticalMarginDp = 80;
             rgb565 = true;
@@ -96,7 +114,10 @@ public final class PosterPolicy {
             queueCapacity = 32;
             memoryCacheBytes = 6 * 1024 * 1024;
             diskCacheBytes = 16 * 1024 * 1024;
-            maxCards = 180;
+            maxCards = 288;
+            cardsPerChunk = 20;
+            maxBuiltCardsPerRow = 60;
+            maxBuiltRows = 10;
             // Rendu incrémental aussi hors mode léger
             // (1.6.25) : 4 rangées d'abord, suite au
             // défilement/focus — la recherche ne construit

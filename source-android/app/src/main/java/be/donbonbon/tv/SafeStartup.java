@@ -18,14 +18,20 @@ package be.donbonbon.tv;
  * chargeable (lib/<abi>/), ce qui alourdit encore tout
  * démarrage de lecteur concurrent.
  *
- * Règle : au moindre doute (smartphone, boîtier/TV leanback
- * ou mode TV ou sans tactile, écran TV compact, mode léger
- * affiches = RAM faible), démarrage sûr = écran bloquant,
- * aucune reprise cache lue ni affichée avant la connexion,
- * catalogue strictement séquentiel (1 requête à la fois),
- * aucun aperçu, aucun lecteur, aucune bibliothèque native
- * avant la fin du catalogue. Seule une tablette tactile
- * non légère garde la reprise rapide et le parallélisme.
+ * Règle 1.6.18 : au moindre doute (smartphone, boîtier/TV
+ * leanback ou mode TV ou sans tactile, écran TV compact, mode
+ * léger affiches = RAM faible), démarrage sûr = écran bloquant,
+ * aucune reprise cache affichée, catalogue strictement
+ * séquentiel (1 requête à la fois), aucun aperçu/lecteur/natif
+ * avant la fin du catalogue.
+ *
+ * Révision 1.6.27 (bug Formuler : retour app = reconnexion +
+ * catalogue bloquants malgré le cache, Retour pendant = tout
+ * vide) : le cache est de nouveau lu et affiché d'abord, mais
+ * séquentiel borné (un fil, avant le réseau), actualisation
+ * différée puis séquentielle, aperçu en pause pendant
+ * l'actualisation — le pic 1.6.18 (cache + parallèle + lecteur)
+ * n'est pas réintroduit. Voir CatalogRestorePolicy.
  * Si la détection elle-même échoue, l'appelant doit traiter
  * l'appareil comme sûr (doute = sûr).
  */
@@ -51,16 +57,19 @@ public final class SafeStartup {
                 : Math.max(1, parallelRequests);
     }
 
-    /** Reprise cache affichée avant connexion : jamais en sûr. */
+    /** Reprise cache affichée avant connexion : oui partout
+     *  depuis 1.6.27, mais lecture séquentielle bornée et
+     *  actualisation séquentielle différée en mode sûr. */
     public static boolean cacheShownBeforeConnection(
             boolean safeStartup) {
-        return !safeStartup;
+        return true;
     }
 
-    /** Écran bloquant dès le départ en mode sûr (ou si un
-     *  catalogue est déjà en mémoire : actualisation). */
+    /** Écran bloquant au tout départ : seulement le temps de
+     *  lire le cache quand aucun catalogue n'est en mémoire ;
+     *  catalogue en mémoire = actualisation arrière-plan. */
     public static boolean blockingFromStart(boolean safeStartup,
                                             boolean hadCatalog) {
-        return safeStartup || hadCatalog;
+        return !hadCatalog;
     }
 }

@@ -83,6 +83,17 @@ public final class CatalogLoadGate {
         return background;
     }
 
+    /** Cache local restauré et affiché : le chargement bloquant
+     *  (lecture du cache) devient actualisation arrière-plan
+     *  non destructive, catalogue utilisable (1.6.27). */
+    public boolean downgradeToBackground(int gen) {
+        if (gen != generation || !blocking) return false;
+        blocking = false;
+        background = true;
+        hasUsableCatalog = true;
+        return true;
+    }
+
     /** Un catalogue de repli complet devient disponible pendant
      *  le chargement (cache local vérifié) : Retour y reviendra
      *  au lieu de quitter. */
@@ -141,6 +152,13 @@ public final class CatalogLoadGate {
 
     /** Décision pour une touche pendant (ou hors) chargement. */
     public KeyAction onKey(int keyCode) {
+        // Actualisation arrière-plan (catalogue ancien affiché) :
+        // Retour l'annule et conserve l'ancien catalogue, les
+        // autres touches restent normales (1.6.27).
+        if (background && hasUsableCatalog
+                && (keyCode == KEY_BACK || keyCode == KEY_ESCAPE)) {
+            return KeyAction.CANCEL_TO_CATALOG;
+        }
         if (!blocking) return KeyAction.PASS;
         if (keyCode == KEY_VOLUME_UP || keyCode == KEY_VOLUME_DOWN
                 || keyCode == KEY_VOLUME_MUTE) {

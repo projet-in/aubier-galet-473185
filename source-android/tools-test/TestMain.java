@@ -30,6 +30,7 @@ import be.donbonbon.tv.VideoLayout;
 import be.donbonbon.tv.PlayerBarPolicy;
 import be.donbonbon.tv.ResumeChoice;
 import be.donbonbon.tv.SafeStartup;
+import be.donbonbon.tv.CatalogRestorePolicy;
 import be.donbonbon.tv.XtreamUrls;
 
 import java.io.ByteArrayInputStream;
@@ -102,6 +103,9 @@ public class TestMain {
         testTitleInfo1624();
         testPerf1625();
         testFiche1626();
+        testRestore1627();
+        testVisuel1627();
+        testCatalogueFenetre1627();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -1646,15 +1650,16 @@ public class TestMain {
                         && single.get(0).title.equals("Résultats")
                         && single.get(0).items.size() == 4);
 
-        // Sans dates ni favoris : catégories seulement, bornées.
+        // Sans dates ni favoris : catégories seulement, accès
+        // intégral (1.6.27, vues fenêtrées côté UI).
         List<Channel> many = new java.util.ArrayList<>();
         for (int i = 0; i < 200; i++) {
             many.add(film("Film" + i, "Action", 0));
         }
         List<CatalogRows.Row> capped = CatalogRows.build(many,
                 null, null, null);
-        check("Rangées: catégorie bornée à 30 affiches (boîtier 2 Go)",
-                capped.size() == 1 && capped.get(0).items.size() == 30);
+        check("Rangées 1.6.27: catégorie intégrale, aucun plafond",
+                capped.size() == 1 && capped.get(0).items.size() == 200);
         check("Rangées: liste vide = aucune rangée",
                 CatalogRows.build(java.util.Collections.emptyList(),
                         null, null, null).isEmpty());
@@ -1719,7 +1724,8 @@ public class TestMain {
         check("Aperçu: réglage utilisateur prioritaire",
                 PreviewPolicy.enabled(true, 360)
                         && !PreviewPolicy.enabled(false, 960));
-        // Gros catalogue simulé : rangées bornées, total maîtrisé.
+        // Gros catalogue simulé 1.6.27 : accès intégral par
+        // catégorie (5000 + spéciale bornée), vues fenêtrées UI.
         java.util.List<Channel> big = new java.util.ArrayList<>();
         for (int i = 0; i < 5000; i++) {
             big.add(film("F" + i, "Cat" + (i % 40), i));
@@ -1727,9 +1733,9 @@ public class TestMain {
         int total = 0;
         for (CatalogRows.Row r : CatalogRows.build(big, null, null, null)) {
             total += r.items.size();
-            check("Gros catalogue: rangée <= 30", r.items.size() <= 30);
         }
-        check("Gros catalogue: total rangées borné", total <= 40 * 30 + 20);
+        check("Gros catalogue 1.6.27: accès intégral + spéciale bornée",
+                total == 5000 + 20);
     }
 
 
@@ -1917,13 +1923,16 @@ public class TestMain {
         check("Affiches léger: caches 2 Mio mémoire / 8 Mio disque",
                 light.memoryCacheBytes == 2 * 1024 * 1024
                         && light.diskCacheBytes == 8 * 1024 * 1024);
-        check("Affiches léger: hero réutilise la carte, cartes plafonnées",
-                light.heroReuseOnly && light.maxCards == 120
+        check("Affiches léger 1.6.27: fenêtre recyclée bornée",
+                light.heroReuseOnly && light.maxCards == 168
                         && light.initialRows == 2
-                        && light.initialRows * light.maxCategory <= 36);
+                        && light.cardsPerChunk == 12
+                        && light.maxBuiltRows * light.maxBuiltCardsPerRow
+                                <= 252
+                        && light.maxCategory == Integer.MAX_VALUE);
         check("Affiches normal: inchangé smartphone/tablette",
                 !normal.light && normal.posterWidth == 260
-                        && normal.threads == 2 && normal.maxCards == 180
+                        && normal.threads == 2 && normal.maxCards == 288
                         && !normal.rgb565 && !normal.heroReuseOnly);
 
         // Échantillonnage : ne plus décoder au double de la cible.
@@ -1965,13 +1974,13 @@ public class TestMain {
         List<CatalogRows.Row> lightRows = CatalogRows.build(many,
                 null, null, null, light.maxSpecial, light.maxCategory,
                 light.maxSingle);
-        check("Affiches léger: rangée spéciale <= 14, catégorie <= 18",
+        check("Affiches léger 1.6.27: spéciale <= 14, catégorie intégrale",
                 lightRows.get(0).items.size() == 14
-                        && lightRows.get(1).items.size() == 18);
-        check("Affiches léger: recherche bornée à 30",
+                        && lightRows.get(1).items.size() == 200);
+        check("Affiches léger 1.6.27: recherche intégrale",
                 CatalogRows.build(many, null, null, "Résultats",
                         light.maxSpecial, light.maxCategory,
-                        light.maxSingle).get(0).items.size() == 30);
+                        light.maxSingle).get(0).items.size() == 200);
 
         // Structure MainActivity : plus aucun téléchargement
         // d'affiche à la construction des cartes.
@@ -2580,10 +2589,11 @@ public class TestMain {
         check("Reprise rapide: cache trop vieux -> bloquant",
                 bg.escalateToBlocking(escGen) && bg.isBlocking()
                         && !bg.isBackground() && bg.finish(escGen));
-        check("Reprise rapide UI: cache frais affiché, barre discrète",
+        check("Reprise 1.6.27 UI: cache affiché, refresh arrière-plan",
                 main.contains("CatalogCacheCodec.isFresh(")
-                        && main.contains("loadGate.beginBackground(false)")
-                        && main.contains("loadGate.escalateToBlocking(generation)")
+                        && main.contains("CatalogRestorePolicy.decide(")
+                        && main.contains(
+                                "loadGate.downgradeToBackground(generation)")
                         && main.contains("forceSectionRefresh = true")
                         && main.contains("cacheFreshHours()"));
         check("Démarrage 1.6.12: cache/index/chrome protégés, journal",
@@ -2723,13 +2733,14 @@ public class TestMain {
                 !tampered.equals(encoded)
                         && CatalogCacheCodec.decode(
                                 tampered, "source-1") == null);
-        // Partiel (Films non complet) : jamais utilisable.
+        // Partiel intègre (Films non complet) : restauré depuis
+        // 1.6.27, complété par l'actualisation arrière-plan.
         snapshot.vodComplete = false;
         CatalogCacheCodec.Snapshot partial = CatalogCacheCodec.decode(
                 CatalogCacheCodec.encode(snapshot), "source-1");
-        check("Cache catalogue: partiel refusé",
+        check("Cache catalogue 1.6.27: partiel intègre utilisable",
                 partial != null
-                        && !CatalogCacheCodec.isUsableComplete(
+                        && CatalogCacheCodec.isUsableComplete(
                                 partial, "source-1"));
         snapshot.vodComplete = true;
 
@@ -3603,11 +3614,10 @@ public class TestMain {
                 java.nio.file.Path.of(
                         "app/src/main/java/be/donbonbon/tv/"
                                 + "XtreamClient.java"));
-        check("Démarrage 1.6.13 smartphone séquentiel sans reprise",
+        check("Démarrage 1.6.27 cache séquentiel + refresh séquentiel",
                 main.contains("safeStartup = isSafeStartup()")
-                        && main.contains("!hadCatalog "
-                                + "&& !safeStartup")
-                        && main.contains("catalogParallelism(")
+                        && main.contains("CatalogRestorePolicy.decide(")
+                        && main.contains("refreshParallelism(")
                         && xtream.contains("parallelism=1"));
         check("Démarrage 1.6.13 défenses connexion/UI/journal",
                 main.contains("progression-connexion")
@@ -3719,11 +3729,12 @@ public class TestMain {
         check("Boîtier 1.6.18: tablette tactile non légère seule rapide",
                 !SafeStartup.safeStartup(false, false, false,
                         false, false, false));
-        check("Boîtier 1.6.18: séquentiel + bloquant + cache non affiché",
+        check("Boîtier 1.6.27: séquentiel, cache affiché d'abord",
                 SafeStartup.catalogParallelism(true, 3) == 1
                         && SafeStartup.catalogParallelism(false, 3) == 3
                         && SafeStartup.blockingFromStart(true, false)
-                        && !SafeStartup
+                        && !SafeStartup.blockingFromStart(true, true)
+                        && SafeStartup
                                 .cacheShownBeforeConnection(true)
                         && SafeStartup
                                 .cacheShownBeforeConnection(false));
@@ -3794,7 +3805,7 @@ public class TestMain {
                         && player.contains("demarrage lecture impossible"));
         check("Boîtier 1.6.18: journal mode sanitisé sans URL",
                 main.contains("demarrage-connexion mode=")
-                        && main.contains("sur-sequentiel-sans-cache-affiche"));
+                        && main.contains("sur-cache-sequentiel-refresh-differe"));
         check("Boîtier 1.6.18: MAJ différée pendant arrière-plan",
                 main.contains("loadGate.isBackground()"));
     }
@@ -4192,7 +4203,7 @@ public class TestMain {
         check("Menu latéral 1.6.23: items dans l'ordre", ordered);
         check("Menu latéral 1.6.23: focus visible initial",
                 main.contains("styleSideMenuButton(b, hasFocus)")
-                        && main.contains("bg.setColor(focused ? ACCENT : PANEL)")
+                        && main.contains("panelBackground(0xFFFF9A4D, ACCENT, TEXT, 3, 12)")
                         && main.contains("b.setFocusableInTouchMode(true)")
                         && main.contains("sideMenu.bringToFront()")
                         && main.contains("sideMenu.post(() -> {")
@@ -4588,6 +4599,184 @@ public class TestMain {
         check("Fiche 1.6.26: plus de substring année brut",
                 !main.contains(
                         "info.releaseDate.substring(0, 4)"));
+    }
+
+
+    /** Restauration cache 1.6.27 (bug Formuler) : redémarrage
+     *  avec cache = affiché immédiatement + refresh arrière-plan
+     *  séquentiel différé ; Retour pendant refresh annule et
+     *  conserve l'ancien ; réponse vide conserve l'ancien ;
+     *  jamais vide si cache. Simulation logique + structure. */
+    private static void testRestore1627() throws IOException {
+        check("Restore 1.6.27: Formuler + cache = affiché, refresh différé",
+                CatalogRestorePolicy.decide(false, true, true, true)
+                        == CatalogRestorePolicy.Mode
+                                .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL
+                        && CatalogRestorePolicy.showOldCatalog(
+                                CatalogRestorePolicy.Mode
+                                        .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL)
+                        && CatalogRestorePolicy.refreshDelayMs(
+                                CatalogRestorePolicy.Mode
+                                        .SHOW_CACHE_REFRESH_DEFERRED_SEQUENTIAL,
+                                true) == 700L);
+        check("Restore 1.6.27: tablette + cache = arrière-plan direct",
+                CatalogRestorePolicy.decide(false, true, true, false)
+                        == CatalogRestorePolicy.Mode
+                                .SHOW_CACHE_REFRESH_BACKGROUND);
+        check("Restore 1.6.27: mémoire = refresh non destructif",
+                CatalogRestorePolicy.decide(true, false, true, true)
+                        == CatalogRestorePolicy.Mode
+                                .KEEP_MEMORY_REFRESH_BACKGROUND);
+        check("Restore 1.6.27: reprise désactivée = bloquant + repli cache",
+                CatalogRestorePolicy.decide(false, true, false, true)
+                        == CatalogRestorePolicy.Mode
+                                .BLOCKING_CACHE_FALLBACK_ONLY
+                        && !CatalogRestorePolicy.showOldCatalog(
+                                CatalogRestorePolicy.Mode
+                                        .BLOCKING_CACHE_FALLBACK_ONLY));
+        check("Restore 1.6.27: sans cache = premier chargement bloquant",
+                CatalogRestorePolicy.decide(false, false, true, true)
+                        == CatalogRestorePolicy.Mode
+                                .BLOCKING_NO_CACHE);
+        check("Restore 1.6.27: séquentiel si ancien catalogue en mémoire",
+                CatalogRestorePolicy.refreshParallelism(false, true, 3)
+                        == 1
+                        && CatalogRestorePolicy.refreshParallelism(
+                                true, false, 3) == 1
+                        && CatalogRestorePolicy.refreshParallelism(
+                                false, false, 3) == 3);
+        check("Restore 1.6.27: section vide ne remplace pas l'ancienne",
+                CatalogRestorePolicy.keepOldSection(0, 120)
+                        && !CatalogRestorePolicy.keepOldSection(0, 0)
+                        && !CatalogRestorePolicy.keepOldSection(5, 120));
+        CatalogLoadGate gate = new CatalogLoadGate();
+        int gen = gate.begin(false);
+        check("Restore 1.6.27 simu: lecture cache bloquante brève",
+                gate.isBlocking()
+                        && gate.onKey(CatalogLoadGate.KEY_BACK)
+                                == CatalogLoadGate.KeyAction
+                                        .CANCEL_AND_EXIT);
+        check("Restore 1.6.27 simu: cache affiché, refresh arrière-plan",
+                gate.downgradeToBackground(gen)
+                        && gate.isBackground() && !gate.isBlocking()
+                        && gate.interactionAllowed()
+                        && !gate.previewAllowed()
+                        && gate.hasUsableCatalog());
+        check("Restore 1.6.27 simu: Retour pendant refresh annule, garde catalogue",
+                gate.onKey(CatalogLoadGate.KEY_BACK)
+                                == CatalogLoadGate.KeyAction
+                                        .CANCEL_TO_CATALOG
+                        && gate.onKey(23)
+                                == CatalogLoadGate.KeyAction.PASS
+                        && gate.cancel() && !gate.isCurrent(gen)
+                        && !gate.finish(gen));
+        CatalogLoadGate gate2 = new CatalogLoadGate();
+        int gen2 = gate2.beginBackground(true);
+        check("Restore 1.6.27 simu: refresh fini, aperçu réautorisé",
+                gate2.finish(gen2) && gate2.previewAllowed());
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Restore 1.6.27 UI: cache lu même boîtier sûr, avant réseau",
+                main.contains("if (!hadCatalog) {")
+                        && !main.contains("!hadCatalog && !safeStartup")
+                        && main.contains("applyCachedCatalogData(cached")
+                        && main.contains("hideBlockingOverlay();"));
+        check("Restore 1.6.27 UI: Retour arrière-plan annule sans vider",
+                main.contains("loadGate.isBackground() "
+                                + "&& loadGate.hasUsableCatalog()")
+                        && main.contains("Actualisation annulée")
+                        && main.contains("keptComplete"));
+        check("Restore 1.6.27 UI: réponse vide/échec conserve l'ancien",
+                main.contains("keepOldSection(loadedLive.size()")
+                        && main.contains("ancien catalogue conservé")
+                        && main.contains(
+                                "local/ancien conservé et "));
+        check("Restore 1.6.27 UI: pas de chargement concurrent pendant refresh",
+                main.contains("loadGate.isBlocking() "
+                        + "|| loadGate.isBackground()) return;"));
+    }
+
+    /** Refonte visuelle 1.6.27 : thème cinéma sombre statique,
+     *  focus orange visible, aucun flou/animation coûteuse,
+     *  états de carte réutilisés (pas d'allocation par focus). */
+    private static void testVisuel1627() throws IOException {
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        String themes = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/res/values/themes.xml"));
+        check("Visuel 1.6.27: dégradés statiques + cartes arrondies",
+                main.contains("appBackground()")
+                        && main.contains("panelBackground(")
+                        && main.contains("posterPlaceholder()")
+                        && main.contains("listSelector()")
+                        && themes.contains("bg_dialog"));
+        check("Visuel 1.6.27: focus orange + contour blanc, carte réutilisée",
+                main.contains("cardBgFocus")
+                        && main.contains(
+                                "card.setBackground(hasFocus "
+                                        + "? cardBgFocus : cardBg)")
+                        && main.contains("buttonBackground(boolean")
+                        && player.contains("state_focused"));
+        check("Visuel 1.6.27: aucun flou ni animation par item",
+                !main.contains("BlurMaskFilter")
+                        && !main.contains("RenderEffect")
+                        && !main.contains("ObjectAnimator")
+                        && !player.contains("RenderEffect"));
+    }
+
+
+    /** Fenêtre recyclée 1.6.27 : gros catalogue 60k, accès
+     *  intégral catégories/recherche, fenêtre vues bornée,
+     *  compteur X/total, aucun plafond 500/120, fonds unis
+     *  boîtier faible. */
+    private static void testCatalogueFenetre1627() throws IOException {
+        List<Channel> big = new java.util.ArrayList<>();
+        for (int i = 0; i < 60_000; i++) {
+            big.add(film("Film " + i, "Cat" + (i % 40), 0));
+        }
+        long t0 = System.nanoTime();
+        List<CatalogRows.Row> rows = CatalogRows.build(big, null,
+                null, null, PosterPolicy.light().maxSpecial,
+                PosterPolicy.light().maxCategory,
+                PosterPolicy.light().maxSingle);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        int accessible = 0;
+        for (CatalogRows.Row r : rows) accessible += r.items.size();
+        check("Fenêtre 1.6.27: 60k films tous accessibles par catégorie",
+                accessible == 60_000 && rows.size() == 40);
+        check("Fenêtre 1.6.27: recherche 60k rangée intégrale",
+                CatalogRows.build(big, null, null, "Résultats",
+                        14, Integer.MAX_VALUE, Integer.MAX_VALUE)
+                        .get(0).items.size() == 60_000);
+        PosterPolicy light = PosterPolicy.light();
+        check("Fenêtre 1.6.27: vues construites bornées boîtier",
+                light.maxBuiltRows * light.maxBuiltCardsPerRow <= 252
+                        && light.cardsPerChunk <= 12
+                        && light.initialRows * light.cardsPerChunk <= 24);
+        System.out.println("PERF rangées 60k accès intégral: "
+                + ms + " ms");
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Fenêtre 1.6.27 UI: incrémental 2 axes + recyclage",
+                main.contains("maybeAppendRowCards(st)")
+                        && main.contains("maybePrependRowCards(st)")
+                        && main.contains("recycleCatalogRows()")
+                        && main.contains("unbuildCatalogRow(victim)")
+                        && main.contains("maybeExtendRowForFocus(")
+                        && !main.contains("Affichage limité"));
+        check("Fenêtre 1.6.27 UI: compteur X/total + tout accessible",
+                main.contains("updateRowTitle(st)")
+                        && main.contains("tout accessible au défilement")
+                        && main.contains("!req.catalog"));
+        check("Fenêtre 1.6.27 UI: fonds unis boîtier faible",
+                main.contains("solidCard(0xFF182130, LINE, 1)"));
     }
 
     /**
