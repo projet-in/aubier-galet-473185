@@ -25,6 +25,7 @@ import be.donbonbon.tv.SeriesSeasons;
 import be.donbonbon.tv.UpdateChecker;
 import be.donbonbon.tv.VideoLayout;
 import be.donbonbon.tv.PlayerBarPolicy;
+import be.donbonbon.tv.ResumeChoice;
 import be.donbonbon.tv.SafeStartup;
 import be.donbonbon.tv.XtreamUrls;
 
@@ -88,6 +89,7 @@ public class TestMain {
         testPlayerBar1621();
         testSafeStartupBoitier1618();
         testLibraryFavorisRecents1620();
+        testResumeChoice1622();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -3944,5 +3946,130 @@ public class TestMain {
                 main.contains("resumeLabel(c)")
                         && main.contains("seriesResumeLabel(c)")
                         && main.contains("resumeLabel(ep)"));
+    }
+
+    // --------------------------------- Dialogue de reprise 1.6.22
+
+    private static Channel resumeEpisode(String name, String url,
+                                         String sourceId, int season,
+                                         int episode, String streamId) {
+        Channel ep = libChannel(name, url, sourceId);
+        ep.series = true;
+        ep.seriesId = "42";
+        ep.streamId = streamId;
+        ep.seasonNumber = season;
+        ep.episodeNumber = episode;
+        return ep;
+    }
+
+    private static void testResumeChoice1622() throws IOException {
+        long hour = 3_600_000L;
+        // Seuils : pas de dialogue au début ni quasi terminé.
+        check("Dialogue reprise: pas proposé au tout début",
+                !ResumeChoice.shouldOffer(0, hour)
+                        && !ResumeChoice.shouldOffer(14_999, hour)
+                        && ResumeChoice.shouldOffer(15_000, hour));
+        check("Dialogue reprise: pas proposé quasi terminé",
+                !ResumeChoice.shouldOffer(hour - 30_000, hour)
+                        && !ResumeChoice.shouldOffer(hour * 96 / 100, hour)
+                        && !ResumeChoice.shouldOffer(hour, hour));
+        check("Dialogue reprise: proposé en cours, durée inconnue ok",
+                ResumeChoice.shouldOffer(754_000, hour)
+                        && ResumeChoice.offerPositionMs(754_000, 0)
+                                == 754_000);
+        // Libellés mm:ss (h:mm:ss au-delà d'une heure).
+        check("Dialogue reprise: libellés mm:ss",
+                "12:34".equals(ResumeChoice.formatClock(754_000))
+                        && "05:07".equals(
+                                ResumeChoice.formatClock(307_000))
+                        && "1:02:03".equals(
+                                ResumeChoice.formatClock(3_723_000))
+                        && "▶ Reprendre S2E3 à 12:34".equals(
+                                ResumeChoice.seriesResumeLabel(
+                                        2, 3, 754_000))
+                        && "▶ Reprendre à 12:34".equals(
+                                ResumeChoice.seriesResumeLabel(
+                                        -1, -1, 754_000))
+                        && "▶ Reprendre à 12:34".equals(
+                                ResumeChoice.filmResumeLabel(754_000))
+                        && "S1E1".equals(ResumeChoice.episodeCode(1, 1))
+                        && ResumeChoice.episodeCode(-1, 3).isEmpty());
+
+        // Début de série : S1E1 même si la liste est désordonnée
+        // et contient des spéciaux ; sinon première saison dispo.
+        Channel s1e2 = resumeEpisode("Série S1E2",
+                "https://exemple.invalid/series/12.mp4", "src-a",
+                1, 2, "12");
+        Channel s1e1 = resumeEpisode("Série S1E1",
+                "https://exemple.invalid/series/11.mp4", "src-a",
+                1, 1, "11");
+        Channel s2e3 = resumeEpisode("Série S2E3",
+                "https://exemple.invalid/series/23.mp4", "src-a",
+                2, 3, "23");
+        Channel special = resumeEpisode("Série S0E1",
+                "https://exemple.invalid/series/01.mp4", "src-a",
+                0, 1, "01");
+        check("Dialogue reprise: début de série = S1E1",
+                ResumeChoice.firstEpisode(java.util.Arrays.asList(
+                        s2e3, special, s1e2, s1e1)) == s1e1);
+        check("Dialogue reprise: sans S1, première saison régulière",
+                ResumeChoice.firstEpisode(java.util.Arrays.asList(
+                        s2e3, special)) == s2e3
+                        && ResumeChoice.firstEpisode(
+                                java.util.Collections.emptyList()) == null
+                        && ResumeChoice.firstEpisode(null) == null);
+
+        // Retrouver l'épisode en cours : clé, puis id, puis S/E ;
+        // jamais celui d'une autre source, jamais si ambigu.
+        java.util.List<Channel> episodes =
+                java.util.Arrays.asList(s1e1, s1e2, s2e3);
+        check("Dialogue reprise: épisode retrouvé par clé",
+                ResumeChoice.findEpisode(episodes, s2e3.key(),
+                        "src-a", "", "", "", -1, -1) == s2e3);
+        check("Dialogue reprise: épisode retrouvé par streamId",
+                ResumeChoice.findEpisode(episodes, "", "src-a",
+                        "23", "42", "", -1, -1) == s2e3);
+        check("Dialogue reprise: épisode retrouvé par S/E",
+                ResumeChoice.findEpisode(episodes, "", "src-a",
+                        "", "", "", 2, 3) == s2e3);
+        check("Dialogue reprise: autre source jamais désignée",
+                ResumeChoice.findEpisode(episodes, "", "src-b",
+                        "23", "42", "", 2, 3) == null);
+        Channel s2e3bis = resumeEpisode("Série S2E3 (autre qualité)",
+                "https://exemple.invalid/series/99.mp4", "src-a",
+                2, 3, "99");
+        check("Dialogue reprise: S/E ambigu = introuvable (repli liste)",
+                ResumeChoice.findEpisode(
+                        java.util.Arrays.asList(s2e3, s2e3bis), "",
+                        "src-a", "", "", "", 2, 3) == null
+                        && ResumeChoice.findEpisode(episodes, "",
+                                "src-a", "", "", "", 9, 9) == null);
+
+        // Structure UI : trois choix, focus Reprendre, annulation
+        // sans lecture, début = reprise effacée, par source.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Dialogue reprise UI: série Reprendre/Début/Annuler",
+                main.contains("seriesResumeOffer(seriesChannel)")
+                        && main.contains(
+                                "\"↺ Depuis le début de la série\"")
+                        && main.contains("playSeriesFromChoice(")
+                        && main.contains("ResumeChoice.firstEpisode("));
+        check("Dialogue reprise UI: film et épisode individuel",
+                main.contains("ResumeChoice.filmResumeLabel(offer)")
+                        && main.contains(
+                                "\"↺ Début de l'épisode\"")
+                        && main.contains("playEpisodeChoice(")
+                        && main.contains("store.clearProgress(chosen)")
+                        && main.contains("store.clearProgress(ep)"));
+        check("Dialogue reprise UI: focus Reprendre, Annuler neutre",
+                main.contains("resume.requestFocus()")
+                        && main.contains(
+                                "makeResumeChoiceButton(\"Annuler\"")
+                        && main.contains("setCancelable(true)"));
+        check("Dialogue reprise UI: progression par source active",
+                main.contains("recentsForSource(activeSourceId())")
+                        && main.contains("store.resumePositionMs(channel)"));
     }
 }

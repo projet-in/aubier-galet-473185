@@ -17,8 +17,8 @@ android {
         applicationId 'be.donbonbon.tv'
         minSdk 24
         targetSdk 35
-        versionCode 29
-        versionName '1.6.21'
+        versionCode 30
+        versionName '1.6.22'
     }
 
     signingConfigs {

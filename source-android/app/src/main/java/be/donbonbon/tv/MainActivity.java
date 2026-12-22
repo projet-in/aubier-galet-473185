@@ -1796,14 +1796,8 @@ public class MainActivity extends Activity {
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(channel.name)
                 .setView(box)
-                .setPositiveButton(seriesItem
-                        ? "Saisons et épisodes"
-                        : resumeLabel(channel).isEmpty()
-                                ? "▶ Lire"
-                                : "▶ Reprendre à "
-                                        + Library.formatPosition(
-                                                store.resumePositionMs(
-                                                        channel)),
+                .setPositiveButton(phoneDetailPlayLabel(
+                        channel, seriesItem),
                         (d, w) -> {
                             int pos = displayed.indexOf(channel);
                             if (pos >= 0) playAt(pos);
@@ -2532,6 +2526,111 @@ public class MainActivity extends Activity {
                     + "Reprise à " + Library.formatPosition(pos);
         }
         return label.isEmpty() ? "" : "◷ Dernier : " + label;
+    }
+
+    // ---- Dialogue de reprise (1.6.22 / 1.7.19) : au reclic sur
+    //      un film, un épisode ou une série commencés, choix
+    //      Reprendre / Depuis le début / Annuler au lieu de la
+    //      reprise automatique silencieuse. Jamais proposé au
+    //      tout début ni quasi terminé (seuils Library : la
+    //      position y vaut 0). Focus télécommande et tactile
+    //      sur « Reprendre » d'emblée, boutons pleine largeur.
+
+    /** Position de reprise à proposer pour ce film/épisode. */
+    private long resumeOfferPosition(Channel channel) {
+        if (channel == null || store == null) return 0;
+        return store.resumePositionMs(channel);
+    }
+
+    /** Entrée du dernier épisode d'une série si sa reprise doit
+     *  être proposée (progression par source, via les récents
+     *  de la source active), sinon null. */
+    private Store.Entry seriesResumeOffer(Channel container) {
+        Store.Entry e = latestSeriesRecent(container);
+        if (e == null) return null;
+        return ResumeChoice.shouldOffer(e.positionMs, e.durationMs)
+                ? e : null;
+    }
+
+    private String phoneDetailPlayLabel(Channel channel,
+                                        boolean seriesItem) {
+        if (seriesItem) {
+            return seriesResumeOffer(channel) != null
+                    ? "▶ Reprendre…" : "Saisons et épisodes";
+        }
+        return resumeOfferPosition(channel) > 0
+                ? "▶ Reprendre…" : "▶ Lire";
+    }
+
+    private void showResumeChoiceDialog(String title,
+                                        String resumeLabel,
+                                        String beginningLabel,
+                                        Runnable onResume,
+                                        Runnable onBeginning) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(20), dp(12), dp(20), dp(12));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setCancelable(true)
+                .create();
+        Button resume = makeResumeChoiceButton(resumeLabel, true);
+        Button beginning = makeResumeChoiceButton(
+                beginningLabel, false);
+        Button cancel = makeResumeChoiceButton("Annuler", false);
+        resume.setOnClickListener(v -> {
+            dialog.dismiss();
+            // Le choix peut arriver < 900 ms après le clic
+            // d'ouverture : ne pas le bloquer (alreadyOpening).
+            lastOpenKey = "";
+            if (onResume != null) onResume.run();
+        });
+        beginning.setOnClickListener(v -> {
+            dialog.dismiss();
+            lastOpenKey = "";
+            if (onBeginning != null) onBeginning.run();
+        });
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        box.addView(resume);
+        box.addView(beginning);
+        box.addView(cancel);
+        dialog.show();
+        // Télécommande : OK immédiat = Reprendre ; tactile :
+        // les trois boutons restent touchables.
+        resume.requestFocus();
+        resume.post(resume::requestFocus);
+    }
+
+    private Button makeResumeChoiceButton(String label,
+                                          boolean primary) {
+        Button b = makeButton(label);
+        b.setTextSize(17);
+        b.setMinHeight(dp(56));
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(16), dp(12), dp(16), dp(12));
+        b.setContentDescription(label);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        b.setLayoutParams(lp);
+        styleResumeChoiceButton(b, primary, false);
+        b.setOnFocusChangeListener((v, hasFocus) ->
+                styleResumeChoiceButton(b, primary, hasFocus));
+        return b;
+    }
+
+    private void styleResumeChoiceButton(Button b, boolean primary,
+                                         boolean focused) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(primary ? ACCENT : PANEL);
+        bg.setStroke(dp(focused ? 3 : 1),
+                focused ? TEXT : (primary ? ACCENT : 0xFF242E3A));
+        b.setBackground(bg);
+        b.setTextColor(primary ? 0xFF101418 : TEXT);
     }
 
     /** Clés à garder dans le filtre Favoris de la section Séries :
@@ -4324,13 +4423,29 @@ public class MainActivity extends Activity {
                 return;
             }
             Channel playable = files.get(0);
-            PlaylistHolder.parentChannel = null;
-            PlaylistHolder.channels = new ArrayList<>(
-                    java.util.Collections.singletonList(playable));
-            PlaylistHolder.index = 0;
-            store.addRecent(playable);
-            startActivity(new Intent(this, PlayerActivity.class));
+            long offer = resumeOfferPosition(playable);
+            if (offer > 0) {
+                showResumeChoiceDialog(film.name,
+                        ResumeChoice.filmResumeLabel(offer),
+                        "↺ Depuis le début",
+                        () -> launchArchiveFilm(playable),
+                        () -> {
+                            store.clearProgress(playable);
+                            launchArchiveFilm(playable);
+                        });
+                return;
+            }
+            launchArchiveFilm(playable);
         });
+    }
+
+    private void launchArchiveFilm(Channel playable) {
+        PlaylistHolder.parentChannel = null;
+        PlaylistHolder.channels = new ArrayList<>(
+                java.util.Collections.singletonList(playable));
+        PlaylistHolder.index = 0;
+        store.addRecent(playable);
+        startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /**
@@ -4341,23 +4456,26 @@ public class MainActivity extends Activity {
      * restent des placeholders résolus au clic : aucune rafale de
      * requêtes métadonnées dans la liste.
      */
-    private void openGroupedArchiveSeries(Channel container,
-                                          List<Channel> episodes) {
+    private void openGroupedArchiveSeries(
+            Channel container, List<Channel> episodes,
+            java.util.function.Consumer<List<Channel>> onEpisodes) {
         List<Channel> packs = new ArrayList<>();
         for (Channel ep : episodes) if (ep.archivePack) packs.add(ep);
         if (packs.isEmpty()) {
-            showEpisodePicker(container, episodes);
+            onEpisodes.accept(episodes);
             return;
         }
         Toast.makeText(this, "Ouverture de " + container.name + "…",
                 Toast.LENGTH_SHORT).show();
         resolveArchivePacks(container, new ArrayList<>(episodes),
-                packs.subList(0, Math.min(5, packs.size())), 0);
+                packs.subList(0, Math.min(5, packs.size())), 0,
+                onEpisodes);
     }
 
-    private void resolveArchivePacks(Channel container,
-                                     List<Channel> episodes,
-                                     List<Channel> packs, int index) {
+    private void resolveArchivePacks(
+            Channel container, List<Channel> episodes,
+            List<Channel> packs, int index,
+            java.util.function.Consumer<List<Channel>> onEpisodes) {
         if (index >= packs.size()) {
             // Compteurs à jour après expansion des packs.
             container.groupedEpisodeCount = episodes.size();
@@ -4369,7 +4487,7 @@ public class MainActivity extends Activity {
             container.groupedSeasonCount = seasons.size();
             m3uEpisodes.put(container.key(), episodes);
             rebuildChannelIndex();
-            showEpisodePicker(container, episodes);
+            onEpisodes.accept(episodes);
             return;
         }
         Channel pack = packs.get(index);
@@ -4387,20 +4505,113 @@ public class MainActivity extends Activity {
                     if (present.add(identity)) episodes.add(file);
                 }
             }
-            resolveArchivePacks(container, episodes, packs, index + 1);
-        }, () -> resolveArchivePacks(container, episodes, packs, index + 1));
+            resolveArchivePacks(container, episodes, packs,
+                    index + 1, onEpisodes);
+        }, () -> resolveArchivePacks(container, episodes, packs,
+                index + 1, onEpisodes));
+    }
+
+    /**
+     * Clic sur une série : si le dernier épisode regardé (source
+     * active) est en cours, dialogue « Reprendre S..E.. à mm:ss »
+     * / « Depuis le début de la série » (S1E1, début) /
+     * « Annuler ». Sinon (jamais commencée, tout début ou quasi
+     * terminée) écran des saisons/épisodes comme avant.
+     */
+    private void showSeriesDialog(Channel seriesChannel) {
+        stopPreview();
+        Store.Entry offerEntry = seriesResumeOffer(seriesChannel);
+        if (offerEntry == null) {
+            openSeriesEpisodes(seriesChannel);
+            return;
+        }
+        long offer = ResumeChoice.offerPositionMs(
+                offerEntry.positionMs, offerEntry.durationMs);
+        showResumeChoiceDialog(seriesChannel.name,
+                ResumeChoice.seriesResumeLabel(
+                        offerEntry.season, offerEntry.episode, offer),
+                "↺ Depuis le début de la série",
+                () -> playSeriesFromChoice(
+                        seriesChannel, offerEntry, false),
+                () -> playSeriesFromChoice(
+                        seriesChannel, offerEntry, true));
+    }
+
+    private void openSeriesEpisodes(Channel seriesChannel) {
+        loadSeriesEpisodes(seriesChannel,
+                episodes -> showEpisodePicker(seriesChannel, episodes));
+    }
+
+    /** Choix du dialogue série : charge les épisodes puis lit
+     *  l'épisode en cours (reprise) ou le premier (S1E1, début,
+     *  sa propre reprise effacée). Introuvable : repli sur
+     *  l'écran des épisodes plutôt qu'une lecture fausse. */
+    private void playSeriesFromChoice(Channel seriesChannel,
+                                      Store.Entry offerEntry,
+                                      boolean fromBeginning) {
+        loadSeriesEpisodes(seriesChannel, episodes -> {
+            Channel target = fromBeginning
+                    ? ResumeChoice.firstEpisode(episodes)
+                    : ResumeChoice.findEpisode(episodes,
+                            offerEntry.key, offerEntry.sourceId,
+                            offerEntry.streamId, offerEntry.seriesId,
+                            offerEntry.archiveId, offerEntry.season,
+                            offerEntry.episode);
+            if (target == null && !fromBeginning) {
+                // Épisode absent de la liste chargée mais
+                // reconstructible depuis son id fournisseur.
+                target = resolveEntry(offerEntry);
+            }
+            if (target == null) {
+                showEpisodePicker(seriesChannel, episodes);
+                return;
+            }
+            playEpisodeInSeason(seriesChannel, episodes, target,
+                    fromBeginning);
+        });
+    }
+
+    private void playEpisodeInSeason(Channel seriesChannel,
+                                     List<Channel> episodes,
+                                     Channel target,
+                                     boolean fromBeginning) {
+        for (SeriesSeasons.Season season
+                : SeriesSeasons.group(episodes)) {
+            for (int i = 0; i < season.episodes.size(); i++) {
+                Channel ep = season.episodes.get(i);
+                if (ep == target || ep.key().equals(target.key())) {
+                    playEpisodeChoice(seriesChannel, season,
+                            season.episodes, i, null, true,
+                            fromBeginning);
+                    return;
+                }
+            }
+        }
+        // Cible hors liste (reconstruction) : lecture seule.
+        if (fromBeginning) store.clearProgress(target);
+        Toast.makeText(this, "Ouverture de "
+                + SeriesSeasons.episodeLabel(target, seriesChannel.name)
+                + "…", Toast.LENGTH_SHORT).show();
+        PlaylistHolder.parentChannel = seriesChannel;
+        PlaylistHolder.channels = new ArrayList<>(
+                java.util.Collections.singletonList(target));
+        PlaylistHolder.index = 0;
+        store.addRecent(target, seriesChannel);
+        startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /** Épisodes d'une série : regroupés localement, Xtream à la demande. */
-    private void showSeriesDialog(Channel seriesChannel) {
-        stopPreview();
+    private void loadSeriesEpisodes(
+            Channel seriesChannel,
+            java.util.function.Consumer<List<Channel>> onEpisodes) {
         if (seriesChannel.groupedSeries) {
             List<Channel> grouped = m3uEpisodes.get(seriesChannel.key());
             if (grouped == null) grouped = new ArrayList<>();
             if (seriesChannel.groupedArchive) {
-                openGroupedArchiveSeries(seriesChannel, grouped);
+                openGroupedArchiveSeries(seriesChannel, grouped,
+                        onEpisodes);
             } else {
-                showEpisodePicker(seriesChannel, grouped);
+                onEpisodes.accept(grouped);
             }
             return;
         }
@@ -4419,19 +4630,19 @@ public class MainActivity extends Activity {
                                     + "autre série du catalogue.");
                     return;
                 }
-                showEpisodePicker(seriesChannel, episodes);
+                onEpisodes.accept(episodes);
             });
             return;
         }
         List<Channel> local = m3uEpisodes.get(seriesChannel.key());
         if (local == null) local = m3uEpisodes.get(seriesChannel.name);
         if (local != null && !local.isEmpty()) {
-            showEpisodePicker(seriesChannel, local);
+            onEpisodes.accept(local);
             return;
         }
         if (active == null || !"xtream".equals(active.type)
                 || seriesChannel.seriesId.isEmpty()) {
-            showEpisodePicker(seriesChannel, new ArrayList<>());
+            onEpisodes.accept(new ArrayList<>());
             return;
         }
         final Source source = active;
@@ -4445,7 +4656,7 @@ public class MainActivity extends Activity {
                     for (Channel ep : episodes) {
                         channelByKey.put(ep.key(), ep);
                     }
-                    showEpisodePicker(seriesChannel, episodes);
+                    onEpisodes.accept(episodes);
                 });
             } catch (Throwable e) {
                 runOnUiThread(() -> {
@@ -4895,6 +5106,22 @@ public class MainActivity extends Activity {
                              SeriesSeasons.Season season,
                              List<Channel> seasonEpisodes, int pos,
                              ListView episodeList) {
+        playEpisodeChoice(seriesChannel, season, seasonEpisodes,
+                pos, episodeList, false, false);
+    }
+
+    /**
+     * choiceDone : le dialogue de reprise (série ou épisode) a
+     * déjà tranché, ne pas le reproposer. restart : repartir du
+     * début de cet épisode (reprise effacée, y compris après
+     * résolution du fichier Internet Archive).
+     */
+    private void playEpisodeChoice(Channel seriesChannel,
+                                   SeriesSeasons.Season season,
+                                   List<Channel> seasonEpisodes,
+                                   int pos, ListView episodeList,
+                                   boolean choiceDone,
+                                   boolean restart) {
         if (pos < 0 || pos >= seasonEpisodes.size()) return;
         Channel ep = seasonEpisodes.get(pos);
         if (alreadyOpening("episode:" + ep.key())) return;
@@ -4932,14 +5159,31 @@ public class MainActivity extends Activity {
                     showEpisodePicker(seriesChannel, files);
                     return;
                 }
-                lastSeriesKey = seriesChannel.key();
-                lastSeasonNumber = season.number;
-                PlaylistHolder.parentChannel = seriesChannel;
-                PlaylistHolder.channels = new ArrayList<>(
-                        java.util.Collections.singletonList(chosen));
-                PlaylistHolder.index = 0;
-                store.addRecent(chosen, seriesChannel);
-                startActivity(new Intent(this, PlayerActivity.class));
+                // La progression est portée par le fichier
+                // résolu, pas par le placeholder : dialogue ici.
+                long offer = choiceDone ? 0
+                        : resumeOfferPosition(chosen);
+                final Channel resolved = chosen;
+                if (offer > 0) {
+                    showResumeChoiceDialog(
+                            SeriesSeasons.episodeLabel(
+                                    resolved, seriesChannel.name),
+                            ResumeChoice.seriesResumeLabel(
+                                    SeriesSeasons.seasonOf(resolved),
+                                    SeriesSeasons.episodeOf(resolved),
+                                    offer),
+                            episodeBeginningLabel(seriesChannel),
+                            () -> launchResolvedEpisode(
+                                    seriesChannel, season, resolved),
+                            () -> {
+                                store.clearProgress(resolved);
+                                launchResolvedEpisode(
+                                        seriesChannel, season, resolved);
+                            });
+                    return;
+                }
+                if (restart) store.clearProgress(chosen);
+                launchResolvedEpisode(seriesChannel, season, chosen);
             });
             return;
         }
@@ -4949,11 +5193,36 @@ public class MainActivity extends Activity {
                             + "utilisable dans ta source.");
             return;
         }
+        long offer = choiceDone ? 0 : resumeOfferPosition(ep);
+        if (offer > 0) {
+            Store.Entry entry = store.recentEntry(ep);
+            int epSeason = SeriesSeasons.seasonOf(ep);
+            int epNumber = SeriesSeasons.episodeOf(ep);
+            if (entry != null && epNumber <= 0) {
+                epSeason = entry.season;
+                epNumber = entry.episode;
+            }
+            showResumeChoiceDialog(
+                    SeriesSeasons.episodeLabel(ep, seriesChannel.name),
+                    ResumeChoice.seriesResumeLabel(
+                            epSeason, epNumber, offer),
+                    episodeBeginningLabel(seriesChannel),
+                    () -> playEpisodeChoice(seriesChannel, season,
+                            seasonEpisodes, pos, episodeList,
+                            true, false),
+                    () -> playEpisodeChoice(seriesChannel, season,
+                            seasonEpisodes, pos, episodeList,
+                            true, true));
+            return;
+        }
+        if (restart) store.clearProgress(ep);
         lastSeriesKey = seriesChannel.key();
         lastSeasonNumber = season.number;
-        lastEpisodeScrollPos = episodeList.getFirstVisiblePosition();
-        View first = episodeList.getChildAt(0);
-        lastEpisodeScrollTop = first == null ? 0 : first.getTop();
+        if (episodeList != null) {
+            lastEpisodeScrollPos = episodeList.getFirstVisiblePosition();
+            View first = episodeList.getChildAt(0);
+            lastEpisodeScrollTop = first == null ? 0 : first.getTop();
+        }
         Toast.makeText(this, "Ouverture de "
                 + SeriesSeasons.episodeLabel(ep, seriesChannel.name) + "…",
                 Toast.LENGTH_SHORT).show();
@@ -4961,6 +5230,24 @@ public class MainActivity extends Activity {
         PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
         PlaylistHolder.index = pos;
         store.addRecent(ep, seriesChannel);
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    private String episodeBeginningLabel(Channel seriesChannel) {
+        return Library.isSeriesContainer(seriesChannel)
+                ? "↺ Début de l'épisode" : "↺ Depuis le début";
+    }
+
+    private void launchResolvedEpisode(Channel seriesChannel,
+                                       SeriesSeasons.Season season,
+                                       Channel chosen) {
+        lastSeriesKey = seriesChannel.key();
+        lastSeasonNumber = season.number;
+        PlaylistHolder.parentChannel = seriesChannel;
+        PlaylistHolder.channels = new ArrayList<>(
+                java.util.Collections.singletonList(chosen));
+        PlaylistHolder.index = 0;
+        store.addRecent(chosen, seriesChannel);
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -7011,8 +7298,8 @@ public class MainActivity extends Activity {
                 && chosen.key().equals(previewStartedKey);
         if (!handoff) stopPreview();
         if ("series".equals(tab) || (chosen.series && chosen.url.isEmpty())) {
-            Toast.makeText(this, "Ouverture de " + chosen.name + "…",
-                    Toast.LENGTH_SHORT).show();
+            // Série commencée : dialogue de reprise d'abord
+            // (Annuler = rien ne s'ouvre).
             showSeriesDialog(chosen);
             return;
         }
@@ -7033,11 +7320,50 @@ public class MainActivity extends Activity {
                             + "élément, ou resynchronise la source.");
             return;
         }
+        long offer = handoff ? 0 : resumeOfferPosition(chosen);
+        if (offer > 0) {
+            boolean episode = Library.KIND_EPISODE.equals(
+                    Library.kindOf(chosen));
+            String resume = ResumeChoice.filmResumeLabel(offer);
+            if (episode) {
+                Store.Entry entry = store.recentEntry(chosen);
+                int epSeason = SeriesSeasons.seasonOf(chosen);
+                int epNumber = SeriesSeasons.episodeOf(chosen);
+                if (entry != null && epNumber <= 0) {
+                    epSeason = entry.season;
+                    epNumber = entry.episode;
+                }
+                resume = ResumeChoice.seriesResumeLabel(
+                        epSeason, epNumber, offer);
+            }
+            showResumeChoiceDialog(chosen.name, resume,
+                    episode ? "↺ Début de l'épisode"
+                            : "↺ Depuis le début",
+                    () -> launchAt(pos, chosen, false),
+                    () -> {
+                        store.clearProgress(chosen);
+                        launchAt(pos, chosen, false);
+                    });
+            return;
+        }
+        launchAt(pos, chosen, handoff);
+    }
+
+    private void launchAt(int pos, Channel chosen, boolean handoff) {
         Toast.makeText(this, "Ouverture de " + chosen.name + "…",
                 Toast.LENGTH_SHORT).show();
         PlaylistHolder.parentChannel = null;
-        PlaylistHolder.channels = new ArrayList<>(displayed);
-        PlaylistHolder.index = pos;
+        if (pos >= 0 && pos < displayed.size()
+                && displayed.get(pos).key().equals(chosen.key())) {
+            PlaylistHolder.channels = new ArrayList<>(displayed);
+            PlaylistHolder.index = pos;
+        } else {
+            // Liste rafraîchie pendant le dialogue : lire
+            // l'élément choisi, pas son ancien index.
+            PlaylistHolder.channels = new ArrayList<>(
+                    java.util.Collections.singletonList(chosen));
+            PlaylistHolder.index = 0;
+        }
         store.addRecent(chosen);
         if (handoff) {
             cancelPendingPreview();
