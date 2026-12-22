@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -49,6 +50,18 @@ public class PlayerActivity extends Activity {
     private Tracks lastTracks;
     // Favoris / récents / reprise (1.6.20 / 1.7.17).
     private Store store;
+    // Barre supérieure auto-masquée (1.6.21 / 1.7.18) : visible
+    // au lancement, s'estompe après ~6 s de lecture, réapparaît
+    // au toucher / clic / touche télécommande / focus.
+    private FrameLayout rootLayout;
+    private LinearLayout topBar;
+    private Button backButton;
+    private boolean topBarVisible = true;
+    private boolean dialogOpen = false;
+    private final Handler topBarHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable hideTopBarRunnable =
+            this::hideTopBarIfIdle;
     private Button favoriteButton;
     private Button restartButton;
     private long pendingSeekMs = 0;
@@ -88,7 +101,14 @@ public class PlayerActivity extends Activity {
         if (index >= channels.size()) index = channels.size() - 1;
 
         FrameLayout root = new FrameLayout(this);
+        rootLayout = root;
         root.setBackgroundColor(0xFF000000);
+        // Cible de focus quand la barre est masquée (télécommande /
+        // lecteur d'écran) : toute touche réaffiche la barre.
+        root.setFocusable(true);
+        root.setContentDescription("Lecteur Donbonbon TV. "
+                + "Touche l'écran ou appuie sur une touche de la "
+                + "télécommande pour afficher les contrôles.");
 
         playerView = new PlayerView(this);
         playerView.setLayoutParams(new FrameLayout.LayoutParams(
@@ -116,8 +136,9 @@ public class PlayerActivity extends Activity {
         playerView.setControllerHideOnTouch(true);
         root.addView(playerView);
 
-        // Barre supérieure : retour, titre, zapping
+        // Barre supérieure : retour, titre, zapping (auto-masquée)
         LinearLayout top = new LinearLayout(this);
+        topBar = top;
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -128,6 +149,7 @@ public class PlayerActivity extends Activity {
         top.setLayoutParams(topLp);
 
         Button back = overlayButton("‹ Retour");
+        backButton = back;
         back.setOnClickListener(v -> finish());
         top.addView(back);
 
@@ -165,7 +187,6 @@ public class PlayerActivity extends Activity {
         next.setContentDescription("Chaîne suivante");
         next.setOnClickListener(v -> zap(1));
         top.addView(next);
-        root.addView(top);
 
         // Indicateur de chargement : un clic donne toujours un
         // retour visible (spinner + titre) jusqu'à lecture ou erreur.
@@ -213,8 +234,12 @@ public class PlayerActivity extends Activity {
         errorButtons.addView(backToList);
         errorLayout.addView(errorButtons);
         root.addView(errorLayout);
+        // Barre au-dessus des écrans chargement/erreur : Retour
+        // reste utilisable pendant un chargement ou une erreur.
+        root.addView(top);
 
         setContentView(root);
+        showTopBar(true);
         hideSystemUi();
         updateFavoriteButton();
         progressHandler.postDelayed(progressSaver, 5000);
@@ -242,6 +267,9 @@ public class PlayerActivity extends Activity {
         b.setBackgroundColor(0xFF1A222C);
         b.setAllCaps(false);
         b.setFocusable(true);
+        b.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) showTopBar(false);
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -309,14 +337,25 @@ public class PlayerActivity extends Activity {
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) {
                     loadingLayout.setVisibility(View.GONE);
+                    // Lecture démarrée : estompage dans ~6 s.
+                    showTopBar(false);
                 } else if (state == Player.STATE_BUFFERING) {
                     loadingLayout.setVisibility(View.VISIBLE);
+                    // Chargement pertinent : barre maintenue.
+                    showTopBar(false);
                 } else if (state == Player.STATE_ENDED) {
+                    showTopBar(false);
                     // Terminé : pas de reprise au prochain lancement.
                     Channel c = channels.get(index);
                     if (store != null) store.clearProgress(c);
                     updateRestartButton();
                 }
+            }
+
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                // Pause : barre visible ; reprise : re-masquage ~6 s.
+                showTopBar(false);
             }
 
             @Override
@@ -392,12 +431,17 @@ public class PlayerActivity extends Activity {
     }
 
     private void showError(String message) {
+        // Erreur pertinente : barre maintenue visible.
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        showTopBar(false);
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
         loadingLayout.setVisibility(View.GONE);
         errorText.setText(message);
         errorLayout.setVisibility(View.VISIBLE);
     }
 
     private void playCurrent(boolean keepAlt) {
+        showTopBar(false);
         if (!keepAlt) triedAlt = false;
         Channel c = channels.get(index);
         titleView.setText(c.name);
@@ -559,9 +603,11 @@ public class PlayerActivity extends Activity {
         if (infos.isEmpty()) {
             items.add("Aucune piste audio détectée pour l'instant");
         }
-        new AlertDialog.Builder(this)
+        dialogOpen = true;
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Audio")
-                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                .setItems(items.toArray(new String[0]), (dlg, which) -> {
                     if (which < selections.length) {
                         PlayerAudio.Selection chosen = selections[which];
                         if (chosen != PlayerAudio.selection(this)) {
@@ -577,7 +623,12 @@ public class PlayerActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Fermer", null)
-                .show();
+                .create();
+        dialog.setOnDismissListener(d -> {
+            dialogOpen = false;
+            showTopBar(false);
+        });
+        dialog.show();
     }
 
     private void recreatePlayerKeepingPosition() {
@@ -616,6 +667,90 @@ public class PlayerActivity extends Activity {
         PlaylistHolder.index = index;
         playCurrent(false);
         Toast.makeText(this, channels.get(index).name, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------------- Barre supérieure auto-masquée (1.6.21)
+
+    private void showTopBar(boolean focusBack) {
+        if (topBar == null) return;
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        topBar.animate().cancel();
+        topBarVisible = true;
+        topBar.setVisibility(View.VISIBLE);
+        topBar.setAlpha(1f);
+        topBar.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (focusBack && backButton != null) {
+            backButton.requestFocus();
+        }
+        scheduleTopBarHide();
+    }
+
+    private void scheduleTopBarHide() {
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        topBarHandler.postDelayed(hideTopBarRunnable,
+                PlayerBarPolicy.HIDE_DELAY_MS);
+    }
+
+    private void hideTopBarIfIdle() {
+        if (topBar == null || !topBarVisible) return;
+        boolean loading = loadingLayout != null
+                && loadingLayout.getVisibility() == View.VISIBLE;
+        boolean error = errorLayout != null
+                && errorLayout.getVisibility() == View.VISIBLE;
+        boolean playing = player != null && player.isPlaying();
+        if (!PlayerBarPolicy.shouldHide(
+                playing, loading, error, dialogOpen)) {
+            // Chargement en cours : re-vérifier bientôt ; pause /
+            // erreur / dialogue : rester visible jusqu'au prochain
+            // événement (reprise, lecture prête, fermeture).
+            if (loading && !error && !dialogOpen) {
+                topBarHandler.postDelayed(hideTopBarRunnable, 2000);
+            }
+            return;
+        }
+        // Le focus ne doit jamais rester dans une vue masquée :
+        // il passe à la racine, toute touche réaffiche la barre
+        // et refocalise « Retour ».
+        if (topBar.findFocus() != null && rootLayout != null) {
+            rootLayout.requestFocus();
+        }
+        topBar.animate().alpha(0f)
+                .setDuration(PlayerBarPolicy.FADE_MS)
+                .withEndAction(() -> {
+                    if (!topBarVisible) return;
+                    topBarVisible = false;
+                    topBar.setVisibility(View.GONE);
+                    topBar.setAlpha(1f);
+                    topBar.setImportantForAccessibility(
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                })
+                .start();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            showTopBar(false);
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            boolean wasHidden = !topBarVisible;
+            showTopBar(wasHidden);
+            // Barre masquée : la première touche de navigation ne
+            // fait que réafficher (pas de zapping/validation
+            // surprise) ; touches média/chaîne/favori agissent.
+            if (wasHidden && PlayerBarPolicy.isRevealOnlyKey(
+                    event.getKeyCode())) {
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -665,6 +800,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
         super.onPause();
         saveCurrentProgress();
         try {
@@ -676,6 +812,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onDestroy() {
         saveCurrentProgress();
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
         progressHandler.removeCallbacks(progressSaver);
         super.onDestroy();
         try {

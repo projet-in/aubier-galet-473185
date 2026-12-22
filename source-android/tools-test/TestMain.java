@@ -24,6 +24,7 @@ import be.donbonbon.tv.SourceImport;
 import be.donbonbon.tv.SeriesSeasons;
 import be.donbonbon.tv.UpdateChecker;
 import be.donbonbon.tv.VideoLayout;
+import be.donbonbon.tv.PlayerBarPolicy;
 import be.donbonbon.tv.SafeStartup;
 import be.donbonbon.tv.XtreamUrls;
 
@@ -84,6 +85,7 @@ public class TestMain {
         testMixedJsonTypes();
         testAuthSimulation1613();
         testVideoLayout();
+        testPlayerBar1621();
         testSafeStartupBoitier1618();
         testLibraryFavorisRecents1620();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
@@ -3642,6 +3644,42 @@ public class TestMain {
                                 "VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS")
                         && player.contains(
                                 "setControllerHideOnTouch(true)"));
+    }
+
+    // Barre lecteur 1.6.21 : estompage ~6 s en lecture seule,
+    // jamais pendant chargement/erreur/dialogue/pause ; première
+    // touche de navigation = réaffichage seul.
+    private static void testPlayerBar1621() throws Exception {
+        check("Barre lecteur: délai 6 s, fondu court",
+                PlayerBarPolicy.HIDE_DELAY_MS == 6000
+                        && PlayerBarPolicy.FADE_MS > 0
+                        && PlayerBarPolicy.FADE_MS <= 600);
+        check("Barre lecteur: masquage en lecture sans obstacle",
+                PlayerBarPolicy.shouldHide(true, false, false, false));
+        check("Barre lecteur: jamais masquée pause/chargement/erreur/dialogue",
+                !PlayerBarPolicy.shouldHide(false, false, false, false)
+                        && !PlayerBarPolicy.shouldHide(true, true, false, false)
+                        && !PlayerBarPolicy.shouldHide(true, false, true, false)
+                        && !PlayerBarPolicy.shouldHide(true, false, false, true));
+        check("Barre lecteur: navigation = réaffichage seul",
+                PlayerBarPolicy.isRevealOnlyKey(21)
+                        && PlayerBarPolicy.isRevealOnlyKey(22)
+                        && PlayerBarPolicy.isRevealOnlyKey(23)
+                        && PlayerBarPolicy.isRevealOnlyKey(66));
+        check("Barre lecteur: média/chaîne/favori agissent",
+                !PlayerBarPolicy.isRevealOnlyKey(166)
+                        && !PlayerBarPolicy.isRevealOnlyKey(167)
+                        && !PlayerBarPolicy.isRevealOnlyKey(85)
+                        && !PlayerBarPolicy.isRevealOnlyKey(174));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        check("Barre lecteur: toucher + touche + focus réaffichent",
+                player.contains("dispatchTouchEvent")
+                        && player.contains("dispatchKeyEvent")
+                        && player.contains("setOnFocusChangeListener")
+                        && player.contains("hideTopBarIfIdle")
+                        && player.contains("IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS"));
     }
 
     // Boîtier faible 1.6.18 : connexion simulée Formuler-like
