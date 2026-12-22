@@ -680,7 +680,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.29</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.30</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -1216,7 +1216,7 @@ function connectErrorKind(e,url,pageProtocol){
   if(e&&e.code==="cancelled")return "cancelled";
   if(e&&/^auth-/.test(e.code||""))return e.code;
   if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||
-         e.code==="timeout-total"))return "timeout";
+         e.code==="timeout-total"||e.code==="timeout-global"))return "timeout";
   if(e&&e.code==="http"&&(e.status===401||e.status===403))
     return "refused-http";
   if(e&&e.code==="http")return "http";
@@ -2564,7 +2564,7 @@ function decodeCatalogCache(entry,src,buildUrl){
 function shouldRetryLoad(e,attempt,maxAttempts,opts){
   opts=opts||{};
   if(!e||attempt>=maxAttempts)return false;
-  if(e.code==="cancelled"||e.code==="timeout-total")return false;
+  if(e.code==="cancelled"||e.code==="timeout-total"||e.code==="timeout-global")return false;
   if(e.code==="timeout-first")return !opts.noRetryTimeoutFirst;
   if(e.code==="timeout-stall")return true;
   if(e.code==="http")return e.status===408||e.status===429||e.status>=500;
@@ -3172,6 +3172,7 @@ var renderGen=0,indexGen=0,catsCache={};
 var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
+var loadGen=-1, loadSourceId=null, loadDeadlineAt=0, loadDeadlineTimer=null;
 var connectInfo=null;
 /* Délais courts + réessai intelligent (1.6.12) : firstByte = attente
    des en-têtes (génération du catalogue côté panneau : on laisse
@@ -3180,7 +3181,13 @@ var connectInfo=null;
    plafond par tentative (75 s, jamais réessayé). Connexion : profil
    plafonné plus court, sans réessai si le serveur reste muet.
    retries = tentatives supplémentaires (donc 2 essais au total). */
-var LOAD_CFG={firstByteMs:15000,stallMs:10000,totalMs:75000,retries:1,retryDelayMs:700};
+/* 1.6.30 : délai GLOBAL connexion+catalogue (90 s) en plus des
+   délais par requête. Sans lui, phases séquentielles (candidates
+   Stalker, pages, réessais, attente de file) pouvaient enchaîner
+   bien au-delà et donner l'impression d'une boucle de connexion.
+   À l'échéance : arrêt net, aucun réessai automatique, catalogue
+   en cache/affiché conservé et utilisable, erreur claire. */
+var LOAD_CFG={firstByteMs:15000,stallMs:10000,totalMs:75000,retries:1,retryDelayMs:700,globalMs:90000};
 /* 1.6.29 perf : parallélisme catalogue borné (5 requêtes max,
    priorités catégories/Direct d'abord), requêtes JSON identiques
    dédoublonnées pendant un même chargement, mesures par étape. */
@@ -3229,12 +3236,13 @@ function shortLoadError(e){
   if(e.code==="timeout-first")return "aucune réponse du serveur"+att;
   if(e.code==="timeout-stall")return "réponse interrompue, plus aucun octet reçu"+att;
   if(e.code==="timeout-total")return "téléchargement trop long"+att;
+  if(e.code==="timeout-global")return "délai global de connexion/catalogue dépassé"+att;
   if(e.code==="http")return "le serveur répond HTTP "+e.status+att;
   if(e.code==="cancelled")return "annulé";
   return "connexion impossible"+att;
 }
 function loadErrorMsg(e,url,what){
-  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"))
+  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||e.code==="timeout-global"))
     return "Délai dépassé pour "+what+" : "+shortLoadError(e)+".\n"+
       "Le serveur est peut-être surchargé, éteint, ou ta connexion déjà utilisée par un autre appareil. Réessaie avec Actualiser.";
   if(e&&e.code==="http"&&(e.status===401||e.status===403))
@@ -3252,13 +3260,38 @@ function loadErrorMsg(e,url,what){
    - 1 réessai automatique (délai réseau, coupure, HTTP 408/429/5xx),
      jamais après annulation ni sur refus 4xx (identifiants…) ;
    - journal sanitisé à chaque étape. */
+function loadRemainingMs(){
+  if(!loadDeadlineAt||(!loading&&!bgLoading))return null;
+  return loadDeadlineAt-Date.now();
+}
 function fetchText(url,headers,onProgress,opts){
   opts=opts||{};
   var section=opts.section||"Catalogue";
   var maxAttempts=1+(opts.retries!=null?opts.retries:LOAD_CFG.retries);
   function attempt(n){
     if(opts.gatePriority==null)return attemptInner(n);
-    return catalogGate.acquire(opts.gatePriority).then(function(release){
+    /* 1.6.30 : l'attente en file compte dans le délai global ; une
+       place obtenue après l'échéance est rendue aussitôt, la requête
+       ne part jamais en retard (pas de boucle différée). */
+    var abandoned=false;
+    var acquired=catalogGate.acquire(opts.gatePriority).then(function(release){
+      if(abandoned){release();return null;}
+      return release;
+    });
+    var remain=loadRemainingMs();
+    var gateWait=remain==null?acquired:Promise.race([acquired,
+      new Promise(function(_,rej){
+        setTimeout(function(){
+          abandoned=true;
+          var ge=new Error("timeout-global");ge.code="timeout-global";
+          rej(ge);
+        },Math.max(0,remain));
+      })]);
+    return gateWait.then(function(release){
+      if(!release){
+        var ge2=new Error("timeout-global");ge2.code="timeout-global";
+        throw ge2;
+      }
       if(opts.cancelled&&opts.cancelled()){
         release();
         var ce=new Error("cancelled");ce.code="cancelled";throw ce;
@@ -3286,7 +3319,8 @@ function fetchText(url,headers,onProgress,opts){
     function eff(cap,cfg){return cap?Math.min(cap,cfg):cfg;}
     var watch=setInterval(function(){
       var now=Date.now(),code=null;
-      if(now-start>=eff(opts.totalCapMs,opts.totalMs||LOAD_CFG.totalMs))code="timeout-total";
+      if(loadDeadlineAt&&(loading||bgLoading)&&now>=loadDeadlineAt)code="timeout-global";
+      else if(now-start>=eff(opts.totalCapMs,opts.totalMs||LOAD_CFG.totalMs))code="timeout-total";
       else if(!gotHeaders&&now-start>=eff(opts.firstByteCapMs,opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
       else if(gotHeaders&&now-lastByte>=eff(opts.stallCapMs,opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
       if(!code)return;
@@ -3360,6 +3394,11 @@ function fetchText(url,headers,onProgress,opts){
         if(opts.onRetry)opts.onRetry(n+1,maxAttempts,e,delay);
         return new Promise(function(res){setTimeout(res,delay);})
           .then(function(){
+            var remainMs=loadRemainingMs();
+            if(remainMs!=null&&remainMs<=0){
+              var ge=new Error("timeout-global");ge.code="timeout-global";
+              ge.attempts=n;throw ge;
+            }
             if(opts.cancelled&&opts.cancelled()){
               var ce=new Error("cancelled");ce.code="cancelled";ce.attempts=n;throw ce;
             }
@@ -3463,7 +3502,8 @@ function setLoadPhase(t){loadPhaseBase=t;renderLoadPhase();}
 function renderLoadPhase(){
   var el=$("loadPhase");if(!el)return;
   el.textContent=loadPhaseBase+(loadStartedAt?
-    " • "+Math.round((Date.now()-loadStartedAt)/1000)+" s":"");
+    " • "+Math.round((Date.now()-loadStartedAt)/1000)+" s / max "+
+    Math.round(LOAD_CFG.globalMs/1000)+" s":"");
 }
 function renderLoadSteps(force){
   if(!loadSteps)return;
@@ -3613,7 +3653,8 @@ function renderBgBar(){
       :"Catalogue en cache"+(catalogSavedAt?
         " ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
        " affiché — reconnexion et actualisation en arrière-plan")+
-    (detail?" : "+detail:"")+" • "+elapsed+" s";
+    (detail?" : "+detail:"")+" • "+elapsed+" s / max "+
+    Math.round(LOAD_CFG.globalMs/1000)+" s";
   var pct=bgOverallPercent(),fill=$("bgFill");
   if(pct===null){fill.className="indet";fill.style.width="";}
   else{fill.className="";fill.style.width=pct+"%";}
@@ -3651,6 +3692,15 @@ function beginCatalogLoad(src,mode){
   bgLoading=(loadMode==="background");
   loadCommittedGen=-1;
   loadStartedAt=Date.now();loadLogEntries=[];connectInfo=null;
+  /* 1.6.30 : échéance globale unique pour ce chargement. */
+  loadGen=generation;loadSourceId=src?src.id:null;
+  loadDeadlineAt=loadStartedAt+LOAD_CFG.globalMs;
+  if(loadDeadlineTimer)clearTimeout(loadDeadlineTimer);
+  (function(genAtBegin){
+    loadDeadlineTimer=setTimeout(function(){
+      loadDeadlineTimer=null;loadGlobalTimeout(genAtBegin);
+    },LOAD_CFG.globalMs);
+  })(generation);
   perfMarks={cacheMs:perfMarks.cacheMs||null,connectMs:null,
     catalogMs:null,totalMs:null};
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
@@ -3691,6 +3741,8 @@ function beginCatalogLoad(src,mode){
   updateReloadBtn();
 }
 function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
+  if(loadDeadlineTimer){clearTimeout(loadDeadlineTimer);loadDeadlineTimer=null;}
+  loadDeadlineAt=0;
   var wasBg=bgLoading;
   progressiveShown=false;committedKinds={};
   loading=false;bgLoading=false;loadMode=null;loadSteps=null;connectInfo=null;
@@ -3739,6 +3791,42 @@ function cancelCatalogLoad(){
   }else{
     clearCatalog();render();
     setStatus("Chargement annulé. Choisis une source ou relance avec Actualiser.",true);
+  }
+}
+/* 1.6.30 : échéance globale atteinte. Arrêt net et définitif de
+   CE chargement (génération invalidée : toute réponse tardive est
+   ignorée), aucun réessai automatique. Catalogue en cache ou déjà
+   affiché : conservé et utilisable. Sinon écran levé, erreur claire,
+   sources accessibles. */
+function loadGlobalTimeout(gen){
+  if(gen!==generation||(!loading&&!bgLoading))return;
+  var secs=Math.round(LOAD_CFG.globalMs/1000);
+  var wasBg=bgLoading;
+  var hadItems=displayedSourceId===activeId&&catalogHasItems();
+  loadLog("Catalogue","délai global de "+secs+" s dépassé, arrêt sans réessai automatique");
+  var journal=loadLogEntries.length?
+    "\n— Journal (sans identifiants) —\n"+loadLogEntries.slice(-8).join("\n"):"";
+  generation++;
+  abortLoadControllers();
+  if(!wasBg){previewGate.cancel();stopPreviewStream();}
+  bgFailedSourceId=activeId;
+  var head="Délai global dépassé ("+secs+" s) : la connexion ou le "+
+    "catalogue n'a pas terminé à temps, chargement arrêté. "+
+    "Aucun nouvel essai automatique.\n";
+  if(hadItems){
+    endCatalogLoad("Délai global dépassé ("+secs+" s) — actualisation "+
+      "arrêtée, catalogue en cache toujours affiché et utilisable.",true,0);
+    if($("player").classList.contains("open"))pendingCatalogRender=true;
+    else{buildCats();render();}
+    setStatus(head+"Le catalogue en cache/affiché reste utilisable. "+
+      "Réessaie avec Actualiser quand le serveur répondra mieux."+journal,true);
+  }else{
+    endCatalogLoad();
+    if(displayedSourceId!==activeId){clearCatalog();displayedSourceId=null;}
+    render();
+    setStatus(head+"Serveur trop lent, injoignable ou connexion déjà "+
+      "utilisée par un autre appareil. Réessaie avec Actualiser, ou "+
+      "vérifie la source (bouton Sources, puis Modifier)."+journal,true);
   }
 }
 function rebuildSeries(){
@@ -4869,6 +4957,13 @@ function startSourceLoad(src,gen,mode){
    après un échec arrière-plan. */
 function loadActive(opts){
   opts=opts||{};
+  /* 1.6.30 anti-boucle : chargement déjà en cours pour cette source
+     = jamais relancé en double (double appel, retour, Actualiser
+     répété) et surtout jamais avorté par l'appel en double. Seul un
+     rechargement forcé explicite (source modifiée/importée) repart. */
+  var srcBusy=activeSource();
+  if((loading||bgLoading)&&srcBusy&&loadSourceId===srcBusy.id&&
+     !(opts&&opts.forceBlocking))return;
   abortLoadControllers();
   generation++;var gen=generation;
   var src=activeSource();
@@ -8715,9 +8810,17 @@ playItem=function(it,list,idx,presetUrl,presetTime){
 if("serviceWorker" in navigator&&location.protocol==="https:"){
   var hadController=!!navigator.serviceWorker.controller,swReloaded=false;
   navigator.serviceWorker.addEventListener("controllerchange",function(){
-    if(hadController&&!swReloaded){swReloaded=true;location.reload();}
+    /* 1.6.30 anti-boucle : au plus un rechargement automatique par
+       minute, même si le service worker change plusieurs fois. */
+    if(!hadController||swReloaded)return;
+    try{
+      var last=+sessionStorage.getItem("dbSwReloadAt")||0;
+      if(Date.now()-last<60000)return;
+      sessionStorage.setItem("dbSwReloadAt",String(Date.now()));
+    }catch(e){}
+    swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=29",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=30",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
