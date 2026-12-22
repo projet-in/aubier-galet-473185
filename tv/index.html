@@ -434,7 +434,7 @@ main{padding:10px 28px 48px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.16</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.18</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -1752,6 +1752,9 @@ function beginCatalogLoad(src,mode){
     hideBgBar();
     $("loadOverlay").hidden=false;
     document.body.classList.add("catalogLoading");
+    /* 1.6.18 : focus sur Annuler, seule sortie de l'écran bloquant
+       à la télécommande (OK valide, Retour annule aussi). */
+    try{$("btnLoadCancel").focus();}catch(e){}
   }
   renderConnectSubSteps();
   renderLoadSteps(true);
@@ -3358,6 +3361,13 @@ function afterSourceSaved(s,wasEditing){
   document.addEventListener(type,function(ev){
     if(!loading)return;
     if(ev.target&&ev.target.closest&&ev.target.closest("#btnLoadCancel"))return;
+    /* 1.6.18 : Retour/Échap annule aussi à la télécommande/clavier.
+       Sans cela, le garde bloquait toutes les touches et le bouton
+       Annuler (sans focus) était inatteignable sur TV. */
+    if(type==="keydown"&&(ev.key==="Escape"||ev.key==="BrowserBack"||
+        ev.keyCode===10009||ev.keyCode===461)){
+      ev.preventDefault();ev.stopPropagation();cancelCatalogLoad();return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();
@@ -3692,7 +3702,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=16",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=18",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
