@@ -78,6 +78,8 @@ public class TestMain {
         testSourceCredentials();
         testAudioTrackChoice();
         testSourceImport();
+        testMixedJsonTypes();
+        testAuthSimulation1613();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -768,6 +770,39 @@ public class TestMain {
 
 
     // ----------------- Internet Archive gratuit 1.5.0 (factice)
+
+    /** Types JSON inattendus (nombre/booléen/objet/tableau là où
+     *  une chaîne est attendue, et inversement) : jamais de
+     *  ClassCastException, valeurs souples ou rejet propre. */
+    private static void testMixedJsonTypes() throws IOException {
+        String mixed = "{\"response\":{\"docs\":["
+                + "{\"identifier\":123,\"title\":{\"x\":1},"
+                + "\"year\":\"1999\",\"downloads\":\"42\","
+                + "\"avg_rating\":true,\"mediatype\":[\"movies\"]},"
+                + "\"pas-un-objet\",42,null,"
+                + "{\"identifier\":\"ok-film\",\"title\":\"OK\","
+                + "\"year\":2001,\"downloads\":7}]}}";
+        InternetArchive.SearchResult r =
+                InternetArchive.parseSearch(mixed, false, "", 1);
+        check("JSON mixte IA sans crash", r != null);
+        String meta = "{\"files\":[\"x\",{\"name\":123,"
+                + "\"format\":true,\"length\":{\"a\":1},"
+                + "\"size\":[\"9\"]},"
+                + "{\"name\":\"film.mp4\",\"format\":\"MPEG4\","
+                + "\"length\":\"12:34\"}]}";
+        Channel holder = new Channel();
+        holder.archiveId = "ok-film";
+        check("JSON mixte fichiers IA sans crash",
+                InternetArchive.playableFiles(meta, holder) != null);
+        boolean rejected = false;
+        try {
+            SourceImport.parse("{\"name\":123,\"url\":true,"
+                    + "\"utiliser_identifiants\":\"oui\"}");
+        } catch (IllegalArgumentException e) {
+            rejected = true;
+        }
+        check("JSON mixte import source rejet propre", rejected);
+    }
 
     private static void testInternetArchive() throws IOException {
         // URL de recherche : collection, titre, année, tri, pagination.
@@ -3231,4 +3266,138 @@ public class TestMain {
         }
     }
 
+    // ---------------- Crash connexion smartphone (1.6.13)
+    // Simulation auth lente/refusée/muette + cache présent/
+    // corrompu, et structure défensive du démarrage smartphone
+    // (retour 1.6.10 : bloquant, sans reprise cache affichée,
+    // catalogue séquentiel ; aucun rendu ne ferme l'app).
+    private static void testAuthSimulation1613() throws Exception {
+        long now = 1_800_000_000_000L;
+        java.util.List<String> order = new java.util.ArrayList<>();
+        // Auth lente (600 ms) : catalogue seulement après.
+        long t0 = System.currentTimeMillis();
+        String slow = SourceConnection.connectThenLoad(() -> {
+            order.add("auth-debut");
+            Thread.sleep(600);
+            order.add("auth-fin");
+            return SourceConnection.validateXtream(true, "1",
+                    "Active", "", now, true);
+        }, info -> order.add("connecte"), () -> {
+            order.add("catalogue");
+            return "ok";
+        });
+        check("Auth 1.6.13 lente: catalogue après connexion",
+                "ok".equals(slow)
+                        && System.currentTimeMillis() - t0 >= 600
+                        && order.equals(java.util.Arrays.asList(
+                                "auth-debut", "auth-fin", "connecte",
+                                "catalogue")));
+        // Auth refusée : aucun catalogue.
+        order.clear();
+        try {
+            SourceConnection.connectThenLoad(() -> {
+                order.add("auth");
+                return SourceConnection.validateXtream(true, "0",
+                        "", "", now, true);
+            }, info -> order.add("connecte"), () -> {
+                order.add("catalogue");
+                return "ok";
+            });
+            check("Auth 1.6.13 refusée: échec levé", false);
+        } catch (SourceConnection.Failure e) {
+            check("Auth 1.6.13 refusée: aucun catalogue",
+                    e.category == SourceConnection.Category.REFUSED
+                            && order.equals(
+                                    java.util.Collections
+                                            .singletonList("auth")));
+        }
+        // Auth muette : 3 essais bornés, aucun catalogue.
+        order.clear();
+        int[] authAttempts = {0};
+        try {
+            SourceConnection.connectThenLoad(() ->
+                    CatalogFetch.withRetry("Connexion",
+                            "connexion à la source",
+                            CatalogFetch.MAX_ATTEMPTS, null, null,
+                            null, CatalogFetch.SYSTEM_CLOCK,
+                            ms -> {}, (attempt, max) -> {
+                                authAttempts[0]++;
+                                order.add("auth");
+                                throw new java.net
+                                        .SocketTimeoutException(
+                                                "muet");
+                            }),
+                    info -> order.add("connecte"), () -> {
+                        order.add("catalogue");
+                        return "ok";
+                    });
+            check("Auth 1.6.13 muette: échec levé", false);
+        } catch (CatalogFetch.FailureException e) {
+            SourceConnection.Failure failure =
+                    SourceConnection.fromThrowable(
+                            "le serveur Xtream",
+                            e.getCause() == null ? e : e.getCause(),
+                            e.durationMs, e.attempts);
+            check("Auth 1.6.13 muette: bornée, aucun catalogue",
+                    authAttempts[0] == 3 && e.attempts == 3
+                            && failure.category
+                                    == SourceConnection.Category
+                                            .UNREACHABLE
+                            && !order.contains("catalogue")
+                            && !order.contains("connecte"));
+        }
+        // Cache présent complet vs corrompu/tronqué.
+        CatalogCacheCodec.Snapshot snapshot =
+                new CatalogCacheCodec.Snapshot();
+        snapshot.sourceId = "source-1613";
+        snapshot.savedAtMs = now;
+        snapshot.vodComplete = true;
+        snapshot.seriesComplete = true;
+        Channel live = new Channel("Chaîne Cache",
+                "https://exemple.invalid/live/1.ts", "",
+                "Général", "c1");
+        live.sourceId = "source-1613";
+        snapshot.live.add(live);
+        String encoded = CatalogCacheCodec.encode(snapshot);
+        CatalogCacheCodec.Snapshot present =
+                CatalogCacheCodec.decode(encoded, "source-1613");
+        check("Cache 1.6.13 présent complet utilisable",
+                present != null
+                        && CatalogCacheCodec.isUsableComplete(
+                                present, "source-1613"));
+        String corrupt = encoded.substring(0, encoded.length() / 3)
+                + "XXXX\tcorrompu\n";
+        CatalogCacheCodec.Snapshot broken =
+                CatalogCacheCodec.decode(corrupt, "source-1613");
+        check("Cache 1.6.13 corrompu rejeté sans crash",
+                broken == null
+                        || !CatalogCacheCodec.isUsableComplete(
+                                broken, "source-1613"));
+        // Structure : démarrage smartphone sûr + défenses UI.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "MainActivity.java"));
+        String manifest = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/AndroidManifest.xml"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "XtreamClient.java"));
+        check("Démarrage 1.6.13 smartphone séquentiel sans reprise",
+                main.contains("phoneSafeStartup = isPhoneLayout()")
+                        && main.contains("!hadCatalog "
+                                + "&& !phoneSafeStartup")
+                        && main.contains("phoneSafeStartup ? 1")
+                        && xtream.contains("parallelism=1"));
+        check("Démarrage 1.6.13 défenses connexion/UI/journal",
+                main.contains("progression-connexion")
+                        && main.contains("chargement-source")
+                        && main.contains("application-catalogue")
+                        && main.contains("buildMinimalUi()")
+                        && main.contains("postDelayed(() -> {")
+                        && manifest.contains(
+                                "android:largeHeap=\"true\""));
+    }
 }

@@ -252,8 +252,12 @@ public class MainActivity extends Activity {
     private final Runnable catalogTicker = new Runnable() {
         @Override
         public void run() {
-            syncLiveProgress();
-            renderLoadProgress();
+            try {
+                syncLiveProgress();
+                renderLoadProgress();
+            } catch (Throwable e) {
+                journalStartup("progression-connexion", e);
+            }
             if (loadGate.isBlocking()
                     || (catalogProgress.isActive()
                             && !catalogProgress.isComplete())) {
@@ -416,7 +420,22 @@ public class MainActivity extends Activity {
         } catch (Throwable e) {
             // 1.6.13 : jamais de fermeture immédiate smartphone.
             journalStartup("build-ui", e);
-            buildMinimalUi();
+            try {
+                buildMinimalUi();
+            } catch (Throwable minimalError) {
+                journalStartup("build-ui-minimal", minimalError);
+                TextView fallback = new TextView(this);
+                fallback.setText("Donbonbon TV\n"
+                        + "Démarrage simplifié impossible. "
+                        + "Ferme puis rouvre l'application, "
+                        + "ou réinstalle la dernière version.");
+                fallback.setTextColor(TEXT);
+                fallback.setBackgroundColor(BG);
+                fallback.setPadding(dp(24), dp(24), dp(24), dp(24));
+                mainLayout = null;
+                emptyLayout = null;
+                setContentView(fallback);
+            }
         }
         showCrashJournalIfAny();
         try {
@@ -424,8 +443,13 @@ public class MainActivity extends Activity {
         } catch (Throwable e) {
             journalStartup("demarrage-sources", e);
             try {
-                emptyLayout.setVisibility(View.VISIBLE);
-                mainLayout.setVisibility(View.GONE);
+                if (emptyLayout != null) {
+                    emptyLayout.setVisibility(View.VISIBLE);
+                }
+                if (mainLayout != null
+                        && mainLayout != emptyLayout) {
+                    mainLayout.setVisibility(View.GONE);
+                }
             } catch (Throwable ignored) {}
         }
         // Vérification de mise à jour différée (1.6.13) : jamais
@@ -547,8 +571,10 @@ public class MainActivity extends Activity {
                     int frames = 0;
                     for (StackTraceElement frame
                             : error.getStackTrace()) {
-                        if (!frame.getClassName().startsWith(
-                                "be.donbonbon.tv")) continue;
+                        // Toutes les frames (classe/méthode/ligne
+                        // seulement, jamais le message) : un crash
+                        // framework (ex. LayoutParams) n'a aucune
+                        // frame de l'app, il doit rester lisible.
                         msg.append("\n  ").append(
                                 frame.getClassName()).append('.')
                                 .append(frame.getMethodName())
@@ -754,6 +780,7 @@ public class MainActivity extends Activity {
         privacyBtn.setOnClickListener(v -> showPrivacyDialog());
         headerButtons.addView(privacyBtn);
         for (int i = 0; i < headerButtons.getChildCount(); i++) {
+            if (!(headerButtons.getChildAt(i) instanceof Button)) continue;
             Button b = (Button) headerButtons.getChildAt(i);
             b.setSingleLine(true);
             b.setEllipsize(TextUtils.TruncateAt.END);
@@ -845,7 +872,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         filtersRow = new LinearLayout(this);
         filtersRow.setOrientation(LinearLayout.VERTICAL);
-        filtersRow.setLayoutParams(new LinearLayout.LayoutParams(
+        // Enfant d'un HorizontalScrollView (FrameLayout) :
+        // FrameLayout.LayoutParams obligatoire, sinon
+        // ClassCastException framework à la mesure (crash 1.6.13).
+        filtersRow.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         filtersScroll.addView(filtersRow);
@@ -1435,7 +1465,7 @@ public class MainActivity extends Activity {
         if (filtersRow != null) {
             filtersRow.setOrientation(oneLine
                     ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-            filtersRow.setLayoutParams(new LinearLayout.LayoutParams(
+            filtersRow.setLayoutParams(new FrameLayout.LayoutParams(
                     oneLine ? ViewGroup.LayoutParams.WRAP_CONTENT
                             : ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1880,6 +1910,14 @@ public class MainActivity extends Activity {
 
     /** Affiche/met à jour l'écran bloquant depuis la progression. */
     private void renderBlockingOverlay(String note) {
+        try {
+            renderBlockingOverlayInternal(note);
+        } catch (Throwable e) {
+            journalStartup("renderBlockingOverlay", e);
+        }
+    }
+
+    private void renderBlockingOverlayInternal(String note) {
         if (loadingOverlay == null) return;
         if (!loadGate.isBlocking()) {
             loadingOverlay.setVisibility(View.GONE);
@@ -1997,6 +2035,14 @@ public class MainActivity extends Activity {
      * l'aperçu deviennent utilisables, avec un seul rendu.
      */
     private void finishCatalogBlocking(int generation) {
+        try {
+            finishCatalogBlockingInternal(generation);
+        } catch (Throwable e) {
+            journalStartup("finishCatalogBlocking", e);
+        }
+    }
+
+    private void finishCatalogBlockingInternal(int generation) {
         boolean wasBlocking = loadGate.isBlocking();
         if (!loadGate.finish(generation)) return;
         forceSectionRefresh = false;
@@ -2128,7 +2174,9 @@ public class MainActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, items) {
             @Override
             public View getView(int pos, View convertView, ViewGroup parent) {
-                TextView t = (TextView) super.getView(pos, convertView, parent);
+                View v = super.getView(pos, convertView, parent);
+                if (!(v instanceof TextView)) return v;
+                TextView t = (TextView) v;
                 t.setTextColor(TEXT);
                 t.setPadding(dp(12), dp(10), dp(12), dp(10));
                 return t;
@@ -2137,8 +2185,10 @@ public class MainActivity extends Activity {
             @Override
             public View getDropDownView(int pos, View convertView,
                                         ViewGroup parent) {
-                TextView t = (TextView) super.getDropDownView(
+                View v = super.getDropDownView(
                         pos, convertView, parent);
+                if (!(v instanceof TextView)) return v;
+                TextView t = (TextView) v;
                 t.setTextColor(TEXT);
                 t.setBackgroundColor(PANEL);
                 t.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -2152,6 +2202,14 @@ public class MainActivity extends Activity {
 
     /** Contrôles Films/Séries : tri, année, libellé de recherche. */
     private void updateCatalogControls() {
+        try {
+            updateCatalogControlsInternal();
+        } catch (Throwable e) {
+            journalStartup("updateCatalogControls", e);
+        }
+    }
+
+    private void updateCatalogControlsInternal() {
         if (catalogFiltersLayout == null
                 || loadGate.isBlocking()) return;
         boolean catalog = isCatalogTab();
@@ -2396,7 +2454,9 @@ public class MainActivity extends Activity {
     private void setLoading(boolean loading, String status) {
         runOnUiThread(() -> {
             genericLoading = loading;
-            if (status != null) statusView.setText(status);
+            if (status != null && statusView != null) {
+                statusView.setText(status);
+            }
             renderLoadProgress();
         });
     }
@@ -2406,6 +2466,14 @@ public class MainActivity extends Activity {
      *  générique (EPG, Internet Archive, ouverture…). Le
      *  pourcentage = sections terminées / 3, sans faux progrès. */
     private void renderLoadProgress() {
+        try {
+            renderLoadProgressInternal();
+        } catch (Throwable e) {
+            journalStartup("renderLoadProgress", e);
+        }
+    }
+
+    private void renderLoadProgressInternal() {
         if (loadGate.isBlocking()) renderBlockingOverlay("");
         if (loadProgressLayout == null) return;
         boolean catalogActive = catalogProgress.isActive()
@@ -2742,6 +2810,19 @@ public class MainActivity extends Activity {
     private String loadingSourceId = null;
 
     private void loadActiveSource() {
+        try {
+            loadActiveSourceInternal();
+        } catch (Throwable e) {
+            journalStartup("demarrage-connexion", e);
+            loadingSourceId = null;
+            connectionPhase = false;
+            try {
+                hideBlockingOverlay();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void loadActiveSourceInternal() {
         stopPreview();
         if (active == null) return;
         if (loadGate.isBlocking()) return; // déjà en cours, écran bloquant
@@ -3039,6 +3120,7 @@ public class MainActivity extends Activity {
                         buildChannelIndex(loadedLive, loadedVod,
                                 loadedSeries, loadedEpisodes);
                 runOnUiThread(() -> {
+                  try {
                     if (!loadGate.isCurrent(generation)) return;
                     if (active == null || !source.id.equals(active.id)) {
                         return;
@@ -3115,6 +3197,14 @@ public class MainActivity extends Activity {
                     finishCatalogBlocking(generation);
                     maybeWriteCatalogCache(source);
                     if (!xtream) ensureCatalogLoaded();
+                  } catch (Throwable e) {
+                    journalStartup("application-catalogue", e);
+                    if (source.id.equals(loadingSourceId)) {
+                        loadingSourceId = null;
+                    }
+                    genericLoading = false;
+                    finishCatalogBlocking(generation);
+                  }
                 });
             } catch (CatalogFetch.CancelledException e) {
                 // Retour pendant le chargement : génération déjà
@@ -3126,6 +3216,7 @@ public class MainActivity extends Activity {
                 // distinct immédiat avec Réessayer / Mes sources.
                 failConnectionPhase(e);
                 runOnUiThread(() -> {
+                  try {
                     if (!loadGate.isCurrent(generation)) return;
                     if (source.id.equals(loadingSourceId)) {
                         loadingSourceId = null;
@@ -3144,9 +3235,16 @@ public class MainActivity extends Activity {
                     finishCatalogBlocking(generation);
                     showConnectionFailureDialog(e, keepShown,
                             this::loadActiveSource);
+                  } catch (Throwable uiError) {
+                    journalStartup("echec-connexion-ui", uiError);
+                    loadingSourceId = null;
+                    finishCatalogBlocking(generation);
+                  }
                 });
             } catch (OutOfMemoryError e) {
+                journalStartup("chargement-memoire", e);
                 runOnUiThread(() -> {
+                  try {
                     if (!loadGate.isCurrent(generation)) return;
                     if (source.id.equals(loadingSourceId)) {
                         loadingSourceId = null;
@@ -3164,9 +3262,18 @@ public class MainActivity extends Activity {
                                     + "de l'appareil. Essaie une playlist plus "
                                     + "légère ou désactive le guide des "
                                     + "programmes (EPG) de cette source.");
+                  } catch (Throwable uiError) {
+                    journalStartup("echec-memoire-ui", uiError);
+                    loadingSourceId = null;
+                    finishCatalogBlocking(generation);
+                  }
                 });
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Exception ou Error (mémoire, liaison, pile) :
+                // message clair, jamais de fermeture à la connexion.
+                journalStartup("chargement-source", e);
                 runOnUiThread(() -> {
+                  try {
                     if (!loadGate.isCurrent(generation)) return;
                     if (source.id.equals(loadingSourceId)) {
                         loadingSourceId = null;
@@ -3185,8 +3292,18 @@ public class MainActivity extends Activity {
                     finishCatalogBlocking(generation);
                     if (!keepShown) {
                         showErrorDialog("Impossible de charger la source",
-                                friendlyError(e));
+                                e instanceof Exception
+                                        ? friendlyError((Exception) e)
+                                        : "Erreur interne pendant le "
+                                                + "chargement. Réessaie, "
+                                                + "ou vérifie les mises "
+                                                + "à jour.");
                     }
+                  } catch (Throwable uiError) {
+                    journalStartup("echec-chargement-ui", uiError);
+                    loadingSourceId = null;
+                    finishCatalogBlocking(generation);
+                  }
                 });
             }
         });
@@ -3953,7 +4070,20 @@ public class MainActivity extends Activity {
                 TextView name;
                 TextView sub;
                 TextView star;
-                if (convertView instanceof LinearLayout) {
+                if (convertView instanceof LinearLayout
+                        && ((LinearLayout) convertView).getChildCount() == 2
+                        && ((LinearLayout) convertView).getChildAt(0)
+                                instanceof LinearLayout
+                        && ((LinearLayout) ((LinearLayout) convertView)
+                                .getChildAt(0)).getChildCount() == 2
+                        && ((LinearLayout) ((LinearLayout) convertView)
+                                .getChildAt(0)).getChildAt(0)
+                                instanceof TextView
+                        && ((LinearLayout) ((LinearLayout) convertView)
+                                .getChildAt(0)).getChildAt(1)
+                                instanceof TextView
+                        && ((LinearLayout) convertView).getChildAt(1)
+                                instanceof TextView) {
                     row = (LinearLayout) convertView;
                     LinearLayout texts = (LinearLayout) row.getChildAt(0);
                     name = (TextView) texts.getChildAt(0);
@@ -5292,6 +5422,7 @@ public class MainActivity extends Activity {
                 .setTitle(editing ? "Modifier la source" : "Ajouter une source")
                 .setView(scroll)
                 .setPositiveButton(editing ? "Enregistrer" : "Ajouter", (dialog, which) -> {
+                  try {
                     // Validation d'abord, sans toucher à la source
                     // existante : un échec ne corrompt rien.
                     String name = nameField.getText().toString().trim();
@@ -5376,6 +5507,12 @@ public class MainActivity extends Activity {
                     category = "";
                     updateTabStyles();
                     loadActiveSource();
+                  } catch (Throwable e) {
+                    journalStartup("ajout-source", e);
+                    Toast.makeText(this,
+                            "Ajout de la source impossible, réessaie.",
+                            Toast.LENGTH_LONG).show();
+                  }
                 })
                 .setNegativeButton("Annuler", null)
                 .show();
@@ -5654,6 +5791,14 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCategories() {
+        try {
+            refreshCategoriesInternal();
+        } catch (Throwable e) {
+            journalStartup("refreshCategories", e);
+        }
+    }
+
+    private void refreshCategoriesInternal() {
         if (loadGate.isBlocking()) return;
         Set<String> groups = new LinkedHashSet<>();
         if ("films".equals(tab) && !vodCategories.isEmpty()) {
@@ -5674,7 +5819,9 @@ public class MainActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, items) {
             @Override
             public View getView(int pos, View convertView, ViewGroup parent) {
-                TextView t = (TextView) super.getView(pos, convertView, parent);
+                View v = super.getView(pos, convertView, parent);
+                if (!(v instanceof TextView)) return v;
+                TextView t = (TextView) v;
                 t.setTextColor(TEXT);
                 t.setPadding(dp(12), dp(10), dp(12), dp(10));
                 return t;
@@ -5682,7 +5829,9 @@ public class MainActivity extends Activity {
 
             @Override
             public View getDropDownView(int pos, View convertView, ViewGroup parent) {
-                TextView t = (TextView) super.getDropDownView(pos, convertView, parent);
+                View v = super.getDropDownView(pos, convertView, parent);
+                if (!(v instanceof TextView)) return v;
+                TextView t = (TextView) v;
                 t.setTextColor(TEXT);
                 t.setBackgroundColor(PANEL);
                 t.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -6259,7 +6408,7 @@ public class MainActivity extends Activity {
                 || loadGate.isBlocking()) return;
         boolean hadFocus = false;
         View focused = getCurrentFocus();
-        for (View v = focused; v != null; v = (View) v.getParent()) {
+        for (View v = focused; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
             if (v == catalogRowsLayout) { hadFocus = true; break; }
             if (!(v.getParent() instanceof View)) break;
         }
@@ -6715,7 +6864,22 @@ public class MainActivity extends Activity {
             TextView name;
             TextView sub;
             TextView star;
-            if (convertView instanceof LinearLayout) {
+            if (convertView instanceof LinearLayout
+                    && ((LinearLayout) convertView).getChildCount() == 3
+                    && ((LinearLayout) convertView).getChildAt(0)
+                            instanceof ImageView
+                    && ((LinearLayout) convertView).getChildAt(1)
+                            instanceof LinearLayout
+                    && ((LinearLayout) ((LinearLayout) convertView)
+                            .getChildAt(1)).getChildCount() == 2
+                    && ((LinearLayout) ((LinearLayout) convertView)
+                            .getChildAt(1)).getChildAt(0)
+                            instanceof TextView
+                    && ((LinearLayout) ((LinearLayout) convertView)
+                            .getChildAt(1)).getChildAt(1)
+                            instanceof TextView
+                    && ((LinearLayout) convertView).getChildAt(2)
+                            instanceof TextView) {
                 row = (LinearLayout) convertView;
                 logo = (ImageView) row.getChildAt(0);
                 LinearLayout texts = (LinearLayout) row.getChildAt(1);

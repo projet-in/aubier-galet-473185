@@ -103,7 +103,11 @@ public final class Net {
     public static Response open(String url, String authorization,
                                 int connectTimeoutMs, int readTimeoutMs)
             throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        java.net.URLConnection rawConn = new URL(url).openConnection();
+        if (!(rawConn instanceof HttpURLConnection)) {
+            throw new java.io.IOException("Adresse non HTTP(S).");
+        }
+        HttpURLConnection conn = (HttpURLConnection) rawConn;
         if (authorization != null && !authorization.isEmpty()) {
             conn.setRequestProperty("Authorization", authorization);
         }

@@ -34,7 +34,12 @@ public final class CryptoStore {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) {
-            return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+            java.security.KeyStore.Entry entry =
+                    ks.getEntry(KEY_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+            ks.deleteEntry(KEY_ALIAS);
         }
         KeyGenerator gen = KeyGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
@@ -56,13 +61,18 @@ public final class CryptoStore {
             String stored = Base64.encodeToString(iv, Base64.NO_WRAP) + ":"
                     + Base64.encodeToString(enc, Base64.NO_WRAP);
             prefs.edit().putString(key, stored).apply();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // Ne jamais journaliser le contenu ; échec silencieux côté stockage.
         }
     }
 
     public String getEncrypted(String key, String fallback) {
-        String stored = prefs.getString(key, null);
+        String stored;
+        try {
+            stored = prefs.getString(key, null);
+        } catch (Throwable e) {
+            return fallback;
+        }
         if (stored == null) return fallback;
         try {
             String[] parts = stored.split(":", 2);

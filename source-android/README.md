@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.12 (versionCode 20)
+- Version : 1.6.14 (versionCode 22)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,35 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.14
+
+Correction du crash smartphone à l'entrée d'une source
+(ClassCastException) : la rangée de filtres, enfant d'un
+HorizontalScrollView, reçoit des FrameLayout.LayoutParams ;
+casts gardés (vues, préférences, Keystore, réseau), filet
+Throwable sur l'ajout de source, journal de crash avec frames
+complètes sanitisées.
+
+## Nouveauté 1.6.13
+
+- Correctif crash smartphone à la connexion (régression
+  1.6.11/1.6.12, 1.6.10 fonctionnait) : sur smartphone, retour
+  au démarrage 1.6.10 — écran bloquant, connexion vérifiée
+  d'abord, aucune reprise du cache affichée avant la
+  reconnexion (le cache complet + un second catalogue en
+  arrière-plan créaient un pic mémoire suspect), catalogue
+  Xtream séquentiel strict (1 requête à la fois au lieu du
+  parallélisme 1.6.12). Boîtier/TV : reprise rapide et
+  parallélisme borné conservés. `largeHeap` activé.
+- Défenses anti-fermeture : construction UI protégée (écran
+  minimal de secours Mes sources / mises à jour), minuteur de
+  progression, rendus d'écran de connexion, fin de chargement
+  et callbacks succès/échec protégés (journal sanitisé, jamais
+  de fermeture), erreurs non-Exception (mémoire, liaison)
+  affichées proprement, vérification de mise à jour différée
+  après le démarrage. Boutons MAJ/sources de l'écran connexion
+  conservés.
 
 ## Nouveauté 1.6.12
 

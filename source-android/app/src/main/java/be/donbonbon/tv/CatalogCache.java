@@ -64,8 +64,13 @@ public final class CatalogCache {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) {
-            return ((KeyStore.SecretKeyEntry) ks.getEntry(
-                    KEY_ALIAS, null)).getSecretKey();
+            java.security.KeyStore.Entry entry =
+                    ks.getEntry(KEY_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry)
+                        .getSecretKey();
+            }
+            ks.deleteEntry(KEY_ALIAS);
         }
         KeyGenerator gen = KeyGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");

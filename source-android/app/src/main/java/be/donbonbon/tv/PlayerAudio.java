@@ -97,7 +97,12 @@ public final class PlayerAudio {
     public static Selection selection(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(
                 PREFS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_MODE, "");
+        String raw;
+        try {
+            raw = prefs.getString(KEY_MODE, "");
+        } catch (Throwable e) {
+            raw = "";
+        }
         if (Selection.DECODE_STEREO.name().equals(raw)) {
             return Selection.DECODE_STEREO;
         }
@@ -117,8 +122,10 @@ public final class PlayerAudio {
 
     /** Boîtier Android / Android TV ? (smartphone jamais dégradé) */
     public static boolean isTvBox(Context context) {
-        UiModeManager uiMode = (UiModeManager) context.getSystemService(
+        Object svc = context.getSystemService(
                 Context.UI_MODE_SERVICE);
+        UiModeManager uiMode = svc instanceof UiModeManager
+                ? (UiModeManager) svc : null;
         boolean tv = uiMode != null && uiMode.getCurrentModeType()
                 == Configuration.UI_MODE_TYPE_TELEVISION;
         PackageManager pm = context.getPackageManager();
