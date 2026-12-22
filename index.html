@@ -74,6 +74,11 @@ li.item .grow{flex:1;min-width:0}
 .srcRow{display:flex;gap:8px;align-items:center;background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px}
 .srcRow .grow{flex:1;min-width:0}
 .srcRow .on{color:var(--ok);font-size:12px}
+.importBox{background:var(--card);border:1px solid #3a2e23;border-radius:12px;padding:12px;margin:12px 0}
+.importBox h2{margin-top:0}
+.importBox p,.importHint{color:var(--mut);line-height:1.45}
+.importBtn{width:100%;padding:13px;margin-top:8px}
+#importStatus{color:var(--acc2);min-height:1.2em;margin:8px 0 0}
 .seasons{display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px;-webkit-overflow-scrolling:touch}
 .seasons button{flex:0 0 auto;border-radius:999px;background:var(--card)}
 .seasons button.on{background:var(--acc);color:#fff;font-weight:600}
@@ -323,7 +328,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.18</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.19</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -436,9 +441,19 @@ main{max-width:none;padding:12px 28px 64px}
   <h2>Mes sources</h2>
   <p style="color:var(--mut)">La source gratuite est séparée de tes sources personnelles : tu ne vois que le catalogue de la source active. Tes identifiants restent sur cet appareil et ne sont envoyés qu’au serveur que tu choisis.</p>
   <div id="srcList"></div>
+  <div class="importBox">
+    <h2>Importer une source depuis un fichier</h2>
+    <p>Fichier <b>donbonbon-source.txt</b> (lignes <code>nom=</code>, <code>url=</code>, <code>utiliser_identifiants=oui|non</code>, <code>identifiant=</code>, <code>mot_de_passe=</code>) ou fichier <b>.json</b>. Le fichier est lu uniquement sur cet appareil ; s’il contient des identifiants, garde-le privé.</p>
+    <button id="btnImportSource" class="primary importBtn">Importer depuis un fichier (.txt ou .json)</button>
+    <input id="fileImportSource" type="file" accept=".txt,.json,text/plain,application/json" hidden>
+    <p id="importStatus" role="status" aria-live="polite"></p>
+  </div>
   <button id="btnFree" class="primary" style="width:100%;padding:13px;margin:8px 0">＋ Source gratuite Donbonbon</button>
   <p style="color:var(--mut);font-size:13px">Chaînes et contenus gratuits publics (iptv-org, Free-TV, domaine public, Internet Archive). Certaines chaînes peuvent être géo-bloquées ou indisponibles. Aucun contenu payant.</p>
   <h2 style="margin-top:20px" id="m3uFormTitle">Ajouter une playlist M3U</h2>
+  <button id="btnImportM3u" class="ghost importBtn">Importer une source M3U depuis un fichier (.txt ou .json)</button>
+  <input id="fileImportM3u" type="file" accept=".txt,.json,text/plain,application/json" hidden>
+  <p class="importHint">Le même fichier donbonbon-source.txt ou .json est accepté ici ; sans type dans le fichier, la source sera ajoutée en M3U.</p>
   <label>Nom</label><input id="m3uName" placeholder="Ma playlist">
   <label>URL de la playlist</label><input id="m3uUrl" placeholder="https://…" inputmode="url">
   <label>…ou contenu M3U collé</label><textarea id="m3uText" placeholder="#EXTM3U…"></textarea>
@@ -450,6 +465,9 @@ main{max-width:none;padding:12px 28px 64px}
   <button id="btnAddM3u" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source M3U</button>
   <button id="btnCancelEditM3u" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
   <h2 style="margin-top:22px" id="xtFormTitle">Ajouter Xtream / URL directe</h2>
+  <button id="btnImportXt" class="ghost importBtn">Importer une source Xtream depuis un fichier (.txt ou .json)</button>
+  <input id="fileImportXt" type="file" accept=".txt,.json,text/plain,application/json" hidden>
+  <p class="importHint">Le même fichier donbonbon-source.txt ou .json est accepté ici ; sans type dans le fichier, la source sera ajoutée en Xtream.</p>
   <label>Nom</label><input id="xtName" placeholder="Mon fournisseur">
   <label>URL</label><input id="xtServer" placeholder="https://serveur.exemple:8080" inputmode="url">
   <label class="credToggle"><input type="checkbox" id="xtUseCred" checked> Utiliser des identifiants</label>
@@ -482,6 +500,8 @@ main{max-width:none;padding:12px 28px 64px}
     <li>L’icône <b>Donbonbon TV</b> apparaît comme une app, en plein écran.</li>
   </ol>
   <p>Chaque appareil garde ses propres sources, favoris et récents, uniquement en local. Aucune publicité, aucun suivi, aucun compte.</p>
+  <h2>Importer une source</h2>
+  <p>Dans <b>Mes sources</b>, le bouton d’import (aussi présent dans les formulaires M3U et Xtream) lit un fichier <b>donbonbon-source.txt</b> ou <b>.json</b> choisi sur l’appareil, ajoute ou met à jour la source, puis lance la connexion vérifiée avant le catalogue. Aucun fichier n’est envoyé à Donbonbon ; un fichier rempli avec identifiants reste privé.</p>
   <h2>Direct et rangées</h2>
   <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
   <h2>Reprise rapide</h2>
@@ -866,6 +886,226 @@ function buildXtStreamUrl(server,user,pass,kind,id,ext){
     (ext?"."+ext:(kind==="live"?".m3u8":""));
 }
 
+/* Import d'une source préprogrammée (1.6.19) : fichier
+   donbonbon-source.txt au modèle exact
+   nom=/url=/utiliser_identifiants=oui|non/identifiant=/mot_de_passe=
+   ou JSON (objet, tableau, ou {"sources":[...]} ; champs name/nom,
+   url/server/m3uUrl, type, useCredentials/utiliser_identifiants,
+   username/identifiant, password/mot_de_passe). Logique pure :
+   aucune valeur du fichier n'est recopiée dans les erreurs. */
+var IMPORT_SOURCE_MAX_CHARS=1000000,IMPORT_SOURCE_MAX_COUNT=50;
+function importSourceError(message){
+  var e=new Error(message);e.name="ImportSourceError";throw e;
+}
+function importFieldString(obj,keys,label,position){
+  for(var i=0;i<keys.length;i++){
+    if(Object.prototype.hasOwnProperty.call(obj,keys[i])&&obj[keys[i]]!=null){
+      if(typeof obj[keys[i]]!=="string")
+        importSourceError("Source n°"+position+" : le champ « "+label+
+          " » doit être du texte dans le fichier.");
+      return obj[keys[i]];
+    }
+  }
+  return "";
+}
+function importFieldBool(obj,keys,position){
+  for(var i=0;i<keys.length;i++){
+    if(!Object.prototype.hasOwnProperty.call(obj,keys[i])||obj[keys[i]]==null)
+      continue;
+    var v=obj[keys[i]];
+    if(typeof v==="boolean")return v;
+    if(typeof v==="string"){
+      var s=v.trim().toLowerCase();
+      if(s==="oui"||s==="true"||s==="1")return true;
+      if(s==="non"||s==="false"||s==="0")return false;
+    }
+    importSourceError("Source n°"+position+
+      " : « utiliser_identifiants » doit valoir oui ou non.");
+  }
+  return null;
+}
+function inferImportedType(url,preferredType){
+  if(preferredType==="m3u"||preferredType==="xtream")return preferredType;
+  if(/\/player_api\.php(\?|#|$)/i.test(url))return "xtream";
+  if(isPlaylistUrl(url))return "m3u";
+  return "xtream";
+}
+function convertImportedSource(raw,position,preferredType){
+  var name=(raw.name||"").trim();
+  var url=(raw.url||"").trim();
+  var user=(raw.user||"").trim(),pass=raw.pass||"";
+  var useCredentials=raw.useCredentials;
+  if(name.length>200)
+    importSourceError("Source n°"+position+" : nom trop long dans le fichier.");
+  if(!url)
+    importSourceError("Source n°"+position+
+      " : adresse (url) manquante dans le fichier.");
+  if(url.length>4096||/[\s\u0000-\u001f\u007f]/.test(url))
+    importSourceError("Source n°"+position+
+      " : adresse (url) invalide dans le fichier.");
+  if(user.length>1024||pass.length>1024)
+    importSourceError("Source n°"+position+
+      " : identifiant ou mot de passe trop long dans le fichier.");
+  var type=(raw.type||"").trim().toLowerCase();
+  if(type&&type!=="m3u"&&type!=="xtream")
+    importSourceError("Source n°"+position+
+      " : type inconnu dans le fichier (attendu m3u ou xtream).");
+  /* Hôte:port sans schéma (serveur.exemple:8080) != schéma d'URL. */
+  if(!/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(url))
+    url="https://"+url;
+  if(!/^https?:\/\//i.test(url))
+    importSourceError("Source n°"+position+
+      " : l’adresse (url) doit commencer par http:// ou https://.");
+  var parsed;
+  try{parsed=new URL(url);}catch(e){
+    importSourceError("Source n°"+position+
+      " : adresse (url) invalide dans le fichier.");
+  }
+  if(!parsed.hostname)
+    importSourceError("Source n°"+position+
+      " : adresse (url) invalide dans le fichier.");
+  type=type||inferImportedType(url,preferredType);
+  /* Identifiants intégrés à l'URL (http://user:pass@serveur) :
+     extraits vers les champs, jamais laissés dans l'URL stockée
+     (fetch refuse ces URL). */
+  if(parsed.username||parsed.password){
+    if(useCredentials!==false&&!user&&!pass){
+      try{
+        user=decodeURIComponent(parsed.username);
+        pass=decodeURIComponent(parsed.password);
+      }catch(e){
+        importSourceError("Source n°"+position+
+          " : identifiants illisibles dans l’adresse du fichier.");
+      }
+      if(useCredentials==null)useCredentials=true;
+    }
+    parsed.username="";parsed.password="";url=parsed.toString();
+  }
+  var isPlayerApi=/\/player_api\.php$/i.test(parsed.pathname);
+  var isGetPhp=/\/get\.php$/i.test(parsed.pathname);
+  if(type==="xtream"&&(isPlayerApi||isGetPhp)){
+    /* URL d'API ou de playlist Xtream complète : on retrouve
+       l'adresse du serveur et, si besoin, les identifiants en
+       paramètres, pour que la connexion Xtream parte sur la base. */
+    if(useCredentials!==false&&!user&&!pass){
+      user=parsed.searchParams.get("username")||"";
+      pass=parsed.searchParams.get("password")||"";
+      if((user||pass)&&useCredentials==null)useCredentials=true;
+    }
+    parsed.pathname=parsed.pathname.replace(/\/(?:player_api|get)\.php$/i,"");
+    parsed.search="";parsed.hash="";
+    url=parsed.toString().replace(/\/+$/,"");
+  }else if(type==="xtream"){
+    url=url.replace(/\/+$/,"");
+  }
+  if(useCredentials==null)useCredentials=!!(user||pass);
+  if(useCredentials&&(!user||!pass))
+    importSourceError("Source n°"+position+
+      " : identifiants demandés (utiliser_identifiants=oui) mais "+
+      "identifiant ou mot_de_passe manquant dans le fichier.");
+  if(!useCredentials){user="";pass="";}
+  if(type==="m3u"&&useCredentials&&isGetPhp&&
+     !parsed.searchParams.has("username")){
+    /* Playlist get.php protégée : paramètres attendus par ce type
+       de serveur (l'en-tête Basic seul ne suffit pas toujours). */
+    url+=(url.indexOf("?")>=0?"&":"?")+"username="+
+      encodeURIComponent(user)+"&password="+encodeURIComponent(pass);
+  }
+  if(!name)name=type==="m3u"?"Playlist M3U":
+    (useCredentials?"Xtream Codes":"URL directe");
+  return{name:name,type:type,url:url,useCredentials:useCredentials,
+    user:user,pass:pass};
+}
+function parseImportedSourceTxt(text,preferredType){
+  var fields={},seen={},allowed={nom:1,url:1,utiliser_identifiants:1,
+    identifiant:1,mot_de_passe:1};
+  text.split(/\r\n|\r|\n/).forEach(function(rawLine,index){
+    var line=rawLine.trim();
+    if(!line||line.charAt(0)==="#")return;
+    var m=line.match(/^([A-Za-z_]+)\s*=(.*)$/);
+    if(!m)
+      importSourceError("Ligne "+(index+1)+" illisible : format attendu "+
+        "nom=, url=, utiliser_identifiants=oui|non, identifiant=, "+
+        "mot_de_passe= (une ligne par champ).");
+    var key=m[1].toLowerCase();
+    if(!allowed[key])
+      importSourceError("Ligne "+(index+1)+" : champ inconnu. Champs "+
+        "attendus : nom, url, utiliser_identifiants, identifiant, "+
+        "mot_de_passe.");
+    if(seen[key])
+      importSourceError("Ligne "+(index+1)+" : champ « "+key+
+        " » répété dans le fichier.");
+    seen[key]=1;fields[key]=m[2].trim();
+  });
+  if(!seen.url)
+    importSourceError("Adresse manquante : ajoute une ligne url=… "+
+      "dans le fichier.");
+  var useCredentials=null;
+  if(seen.utiliser_identifiants){
+    var v=(fields.utiliser_identifiants||"").toLowerCase();
+    if(v==="oui")useCredentials=true;
+    else if(v==="non")useCredentials=false;
+    else importSourceError("« utiliser_identifiants » doit valoir "+
+      "exactement oui ou non.");
+  }
+  return[convertImportedSource({
+    name:fields.nom||"",url:fields.url||"",type:"",
+    useCredentials:useCredentials,
+    user:fields.identifiant||"",pass:fields.mot_de_passe||""
+  },1,preferredType)];
+}
+function parseImportedSources(text,preferredType){
+  if(typeof text!=="string"||!text.replace(/^\uFEFF/,"").trim())
+    importSourceError("Fichier vide : choisis un fichier "+
+      "donbonbon-source.txt ou .json rempli.");
+  text=text.replace(/^\uFEFF/,"");
+  if(text.length>IMPORT_SOURCE_MAX_CHARS)
+    importSourceError("Fichier trop volumineux (maximum 1 Mo).");
+  var trimmed=text.trim();
+  if(trimmed.charAt(0)!=="{"&&trimmed.charAt(0)!=="[")
+    return parseImportedSourceTxt(text,preferredType);
+  var root;
+  try{root=JSON.parse(trimmed);}catch(e){
+    importSourceError("Fichier JSON illisible : vérifie les accolades, "+
+      "les guillemets et les virgules, ou utilise le modèle "+
+      "donbonbon-source.txt.");
+  }
+  var entries;
+  if(Array.isArray(root))entries=root;
+  else if(root&&typeof root==="object"&&
+      Object.prototype.hasOwnProperty.call(root,"sources")){
+    if(!Array.isArray(root.sources))
+      importSourceError("Fichier JSON illisible : « sources » doit "+
+        "être une liste de sources.");
+    entries=root.sources;
+  }else if(root&&typeof root==="object")entries=[root];
+  else importSourceError("Fichier JSON illisible : une source ou "+
+    "une liste de sources est attendue.");
+  if(!entries.length)
+    importSourceError("Aucune source dans le fichier.");
+  if(entries.length>IMPORT_SOURCE_MAX_COUNT)
+    importSourceError("Trop de sources dans le fichier (maximum "+
+      IMPORT_SOURCE_MAX_COUNT+").");
+  return entries.map(function(entry,index){
+    var position=index+1;
+    if(!entry||typeof entry!=="object"||Array.isArray(entry))
+      importSourceError("Source n°"+position+
+        " illisible dans le fichier JSON.");
+    return convertImportedSource({
+      name:importFieldString(entry,["name","nom"],"nom",position),
+      url:importFieldString(entry,["url","server","m3uUrl"],"url",position),
+      type:importFieldString(entry,["type"],"type",position),
+      useCredentials:importFieldBool(entry,
+        ["useCredentials","utiliser_identifiants","utiliserIdentifiants"],
+        position),
+      user:importFieldString(entry,
+        ["username","identifiant","user"],"identifiant",position),
+      pass:importFieldString(entry,
+        ["password","mot_de_passe","pass"],"mot_de_passe",position)
+    },position,preferredType);
+  });
+}
+
 /* --- Reprise rapide : cache catalogue local complet (1.6.11) ---
    Catalogue complet de moins de 24 h affiché immédiatement à la
    réouverture, reconnexion + actualisation en arrière-plan (barre
@@ -1047,6 +1287,8 @@ if(typeof module!=="undefined"&&module.exports){
     iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
     PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate,
     sourceUsesCredentials:sourceUsesCredentials,validateSourceForm:validateSourceForm,
+    parseImportedSources:parseImportedSources,
+    IMPORT_SOURCE_MAX_CHARS:IMPORT_SOURCE_MAX_CHARS,
     isPlaylistUrl:isPlaylistUrl,buildXtApiUrl:buildXtApiUrl,
     buildXtStreamUrl:buildXtStreamUrl,basicAuthHeader:basicAuthHeader,
     createM3UParser:createM3UParser,createSeriesGrouper:createSeriesGrouper,
@@ -3203,6 +3445,102 @@ function afterSourceSaved(s,wasEditing){
   loadActive(wasEditing?{forceBlocking:true}:{});
 }
 
+/* Import fichier (1.6.19) : lecture locale uniquement, ajout ou
+   mise à jour en place (même id si type + adresse + identifiant
+   déjà présents, favoris/récents conservés), puis connexion selon
+   la séquence existante (loadActive bloquant : connexion vérifiée
+   d'abord, catalogue ensuite). Aucune valeur du fichier n'est
+   affichée dans les messages d'erreur. */
+function importedSourceKey(type,url,user){
+  return type+"|"+(url||"").trim().toLowerCase()+"|"+
+    (user||"").trim().toLowerCase();
+}
+function applyImportedSources(imported){
+  var byKey={},added=0,updated=0,first=null;
+  sources.forEach(function(s){
+    if(s.type!=="m3u"&&s.type!=="xtream")return;
+    byKey[importedSourceKey(s.type,s.type==="xtream"?s.server:s.url,
+      sourceUsesCredentials(s)?s.user:"")]=s;
+  });
+  imported.forEach(function(imp){
+    var key=importedSourceKey(imp.type,imp.url,imp.user);
+    var s=byKey[key];
+    if(s)updated++;
+    else{s={id:uid(),type:imp.type};sources.push(s);byKey[key]=s;added++;}
+    s.type=imp.type;s.name=imp.name;
+    s.useCredentials=imp.useCredentials;
+    s.user=imp.useCredentials?imp.user:"";
+    s.pass=imp.useCredentials?imp.pass:"";
+    if(imp.type==="xtream"){s.server=imp.url;delete s.url;delete s.text;}
+    else{s.url=imp.url;s.text="";delete s.server;}
+    if(!first)first=s;
+  });
+  return{first:first,added:added,updated:updated};
+}
+function setImportStatus(message){
+  var el=$("importStatus");if(el)el.textContent=message||"";
+}
+function importFailed(message){
+  setImportStatus("Import impossible : "+message);
+  alert("Import impossible : "+message);
+}
+function handleImportedText(text,preferredType){
+  var imported;
+  try{imported=parseImportedSources(text,preferredType);}
+  catch(e){
+    importFailed(e&&e.name==="ImportSourceError"?e.message:
+      "fichier illisible (donbonbon-source.txt ou .json attendu).");
+    return;
+  }
+  var result=applyImportedSources(imported);
+  cancelEdit();
+  activeId=result.first.id;
+  saveSources();
+  setImportStatus(result.added+" source(s) ajoutée(s)"+
+    (result.updated?", "+result.updated+" mise(s) à jour":"")+
+    ". Connexion…");
+  closeModals();
+  loadActive({forceBlocking:true});
+}
+function handleImportFile(file,preferredType){
+  if(!file)return;
+  if(!/\.(txt|json)$/i.test(file.name||"")){
+    importFailed("choisis un fichier .txt (donbonbon-source.txt) "+
+      "ou .json.");
+    return;
+  }
+  if(file.size>IMPORT_SOURCE_MAX_CHARS){
+    importFailed("fichier trop volumineux (maximum 1 Mo).");
+    return;
+  }
+  setImportStatus("Lecture du fichier…");
+  function readError(){
+    importFailed("impossible de lire ce fichier sur cet appareil.");
+  }
+  if(typeof FileReader!=="undefined"){
+    var reader=new FileReader();
+    reader.onload=function(){
+      handleImportedText(String(reader.result||""),preferredType);
+    };
+    reader.onerror=readError;
+    try{reader.readAsText(file,"UTF-8");}catch(e){readError();}
+  }else if(file.text){
+    file.text().then(function(text){
+      handleImportedText(text,preferredType);
+    }).catch(readError);
+  }else readError();
+}
+function bindSourceImport(buttonId,inputId,preferredType){
+  var button=$(buttonId),input=$(inputId);
+  if(!button||!input)return;
+  button.onclick=function(){input.click();};
+  input.addEventListener("change",function(){
+    var file=input.files&&input.files[0];
+    input.value="";
+    handleImportFile(file,preferredType);
+  });
+}
+
 
 /* ---------- Événements ---------- */
 /* Pendant le chargement du catalogue, toutes les interactions sont
@@ -3329,6 +3667,9 @@ $("btnAddXt").onclick=function(){
 $("m3uUseCred").addEventListener("change",function(){syncCredForm("m3u");});
 $("xtUseCred").addEventListener("change",function(){syncCredForm("xt");});
 $("btnCancelEditXt").onclick=cancelEdit;
+bindSourceImport("btnImportSource","fileImportSource",null);
+bindSourceImport("btnImportM3u","fileImportM3u","m3u");
+bindSourceImport("btnImportXt","fileImportXt","xtream");
 document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
 });
@@ -3385,7 +3726,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=18",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=19",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
