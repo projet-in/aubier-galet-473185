@@ -172,7 +172,7 @@ public final class XtreamClient {
      *  pool borné pensé boîtier 2 Go (Formuler) — assez pour
      *  masquer la latence/génération du panneau, sans ouvrir
      *  6 flux JSON géants d'un coup ni saturer le fournisseur. */
-    static final int PARALLEL_REQUESTS = 3;
+    static final int PARALLEL_REQUESTS = 4;
 
     /**
      * Étape 2 : catalogue complet Xtream, à n'appeler qu'après

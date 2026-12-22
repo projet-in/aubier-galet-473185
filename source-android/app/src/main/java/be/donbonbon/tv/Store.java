@@ -194,6 +194,10 @@ public final class Store {
         /** Clé du conteneur série parent (épisode favori/récent :
          *  rattache l'épisode à sa série dans la section Séries). */
         public String parentKey = "";
+        // Stalker (1.6.29) : reconstruction favori/récent.
+        public String stalkerCmd = "";
+        public String stalkerType = "";
+        public String stalkerEpisodes = "";
         // Reprise film/épisode : position et durée connues (ms).
         public long positionMs = 0;
         public long durationMs = 0;
@@ -224,6 +228,9 @@ public final class Store {
                 e.season = o.optInt("season", -1);
                 e.episode = o.optInt("episode", -1);
                 e.parentKey = o.optString("parentKey");
+                e.stalkerCmd = o.optString("stalkerCmd");
+                e.stalkerType = o.optString("stalkerType");
+                e.stalkerEpisodes = o.optString("stalkerEpisodes");
                 e.positionMs = Math.max(0, o.optLong("positionMs"));
                 e.durationMs = Math.max(0, o.optLong("durationMs"));
                 if (!e.key.isEmpty()) {
@@ -258,6 +265,9 @@ public final class Store {
                 o.put("season", e.season);
                 o.put("episode", e.episode);
                 o.put("parentKey", e.parentKey);
+                o.put("stalkerCmd", e.stalkerCmd);
+                o.put("stalkerType", e.stalkerType);
+                o.put("stalkerEpisodes", e.stalkerEpisodes);
                 o.put("positionMs", e.positionMs);
                 o.put("durationMs", e.durationMs);
             } catch (Exception ignored) {}
@@ -280,6 +290,10 @@ public final class Store {
         e.seriesId = c.seriesId == null ? "" : c.seriesId;
         e.archiveId = c.archiveId == null ? "" : c.archiveId;
         e.groupKey = c.groupKey == null ? "" : c.groupKey;
+        e.stalkerCmd = c.stalkerCmd == null ? "" : c.stalkerCmd;
+        e.stalkerType = c.stalkerType == null ? "" : c.stalkerType;
+        e.stalkerEpisodes = c.stalkerEpisodes == null
+                ? "" : c.stalkerEpisodes;
         e.ext = Library.extensionOf(c.url);
         e.season = c.seasonNumber;
         e.episode = c.episodeNumber;

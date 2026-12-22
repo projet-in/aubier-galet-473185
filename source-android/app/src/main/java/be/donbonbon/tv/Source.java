@@ -9,7 +9,7 @@ import java.util.UUID;
 public class Source {
     public String id = UUID.randomUUID().toString();
     public String name = "";
-    public String type = "m3u"; // "m3u", "xtream" ou "gratuit"
+    public String type = "m3u"; // "m3u", "xtream", "stalker" ou "gratuit"
     // M3U
     public String m3uUrl = "";
     public String m3uContent = ""; // contenu collé ou fichier local, si présent
@@ -20,6 +20,9 @@ public class Source {
     // Case « Utiliser des identifiants » du formulaire. Décochée :
     // username/password sont vides et l'URL est utilisée telle quelle.
     public boolean useCredentials = false;
+    // Stalker/Ministra : server = adresse du portail,
+    // mac = adresse MAC activée (sans identifiants).
+    public String mac = "";
     // Commun
     public String epgUrl = "";          // XMLTV optionnel (M3U)
     public boolean xtreamEpg = true;    // EPG du fournisseur Xtream
@@ -39,6 +42,7 @@ public class Source {
             o.put("password", SourceCredentials.effectivePassword(
                     useCredentials, password));
             o.put("useCredentials", useCredentials);
+            o.put("mac", mac);
             o.put("epgUrl", epgUrl);
             o.put("xtreamEpg", xtreamEpg);
         } catch (Exception ignored) {}
@@ -66,6 +70,7 @@ public class Source {
             s.username = "";
             s.password = "";
         }
+        s.mac = o.optString("mac", "");
         s.epgUrl = o.optString("epgUrl", "");
         s.xtreamEpg = o.optBoolean("xtreamEpg", true);
         return s;
@@ -75,12 +80,18 @@ public class Source {
     public String displayLabel() {
         String n = name == null || name.trim().isEmpty() ? "Source" : name.trim();
         if ("xtream".equals(type)) return n + "  (Xtream Codes)";
+        if (StalkerProtocol.TYPE.equals(type)) {
+            return n + "  (Stalker MAC)";
+        }
         if (FreeSource.isFreeType(type)) return n + "  (gratuit)";
         return n + "  (M3U)";
     }
 
     public boolean isCleartext() {
-        if ("xtream".equals(type)) return XtreamUrls.isCleartext(server);
+        if ("xtream".equals(type)
+                || StalkerProtocol.TYPE.equals(type)) {
+            return XtreamUrls.isCleartext(server);
+        }
         if (FreeSource.isFreeType(type)) return false; // playlists publiques https
         return m3uUrl != null && m3uUrl.trim().toLowerCase().startsWith("http://");
     }

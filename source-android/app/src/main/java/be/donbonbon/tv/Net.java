@@ -31,6 +31,15 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Net {
 
+    static {
+        // Keep-alive + pool de connexions (1.6.29) : auth,
+        // catégories et catalogues du même hôte réutilisent
+        // la connexion au lieu de rouvrir TCP/TLS à chaque
+        // requête. Borné à 8 connexions.
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "8");
+    }
+
     private Net() {}
 
     /** Erreur HTTP avec son code, sans URL dans le message. */
@@ -51,6 +60,8 @@ public final class Net {
          *  décompression), ou -1 si non annoncée. */
         public final long contentLength;
         private final AtomicLong bytesRead;
+        /** Flux lu jusqu'au bout : connexion réutilisable. */
+        volatile boolean eof;
 
         private Response(HttpURLConnection conn, InputStream stream,
                          long contentLength, AtomicLong bytesRead) {
@@ -72,7 +83,11 @@ public final class Net {
                 stream.close();
             } catch (Exception ignored) {
             }
-            conn.disconnect();
+            // Keep-alive : réponse entièrement lue = connexion
+            // rendue au pool (requête suivante même hôte sans
+            // nouveau handshake). Flux abandonné = disconnect
+            // pour libérer immédiatement.
+            if (!eof) conn.disconnect();
         }
     }
 
@@ -103,6 +118,17 @@ public final class Net {
     public static Response open(String url, String authorization,
                                 int connectTimeoutMs, int readTimeoutMs)
             throws Exception {
+        return open(url, authorization, connectTimeoutMs,
+                readTimeoutMs, null);
+    }
+
+    /** Comme ci-dessus, en-têtes supplémentaires (portail
+     *  Stalker : cookie MAC, jeton Bearer, en-têtes MAG).
+     *  Un User-Agent fourni remplace celui par défaut. */
+    public static Response open(String url, String authorization,
+                                int connectTimeoutMs, int readTimeoutMs,
+                                java.util.Map<String, String> headers)
+            throws Exception {
         java.net.URLConnection rawConn = new URL(url).openConnection();
         if (!(rawConn instanceof HttpURLConnection)) {
             throw new java.io.IOException("Adresse non HTTP(S).");
@@ -111,15 +137,24 @@ public final class Net {
         if (authorization != null && !authorization.isEmpty()) {
             conn.setRequestProperty("Authorization", authorization);
         }
+        if (headers != null) {
+            for (java.util.Map.Entry<String, String> h
+                    : headers.entrySet()) {
+                conn.setRequestProperty(h.getKey(), h.getValue());
+            }
+        }
         conn.setConnectTimeout(connectTimeoutMs);
         conn.setReadTimeout(readTimeoutMs);
         conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("User-Agent", "DonbonbonTV/1.6.3");
+        if (headers == null || !headers.containsKey("User-Agent")) {
+            conn.setRequestProperty("User-Agent", "DonbonbonTV/1.6.3");
+        }
         // Actualisation au démarrage (1.6.2) : jamais de catalogue en cache HTTP.
         conn.setUseCaches(false);
         conn.setRequestProperty("Cache-Control", "no-cache");
         conn.setRequestProperty("Pragma", "no-cache");
         conn.setRequestProperty("Accept-Encoding", "gzip");
+        conn.setRequestProperty("Connection", "keep-alive");
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             conn.disconnect();
@@ -127,11 +162,13 @@ public final class Net {
         }
         long contentLength = conn.getContentLengthLong();
         AtomicLong bytesRead = new AtomicLong(0);
+        final Response[] holder = new Response[1];
         InputStream counted = new FilterInputStream(conn.getInputStream()) {
             @Override
             public int read() throws IOException {
                 int b = super.read();
                 if (b != -1) bytesRead.incrementAndGet();
+                else if (holder[0] != null) holder[0].eof = true;
                 return b;
             }
 
@@ -140,6 +177,9 @@ public final class Net {
                     throws IOException {
                 int n = super.read(b, off, len);
                 if (n > 0) bytesRead.addAndGet(n);
+                else if (n == -1 && holder[0] != null) {
+                    holder[0].eof = true;
+                }
                 return n;
             }
         };
@@ -164,7 +204,10 @@ public final class Net {
         if (gzip) {
             in = new BufferedInputStream(new GZIPInputStream(in, 32768), 32768);
         }
-        return new Response(conn, in, contentLength, bytesRead);
+        Response response =
+                new Response(conn, in, contentLength, bytesRead);
+        holder[0] = response;
+        return response;
     }
 
     /**
@@ -216,6 +259,34 @@ public final class Net {
                 if (sb.length() + n > maxChars) {
                     throw new IOException("Réponse trop volumineuse (plus de "
                             + maxChars + " caractères).");
+                }
+                sb.append(buf, 0, n);
+            }
+            return sb.toString();
+        }
+    }
+
+    /** Petite réponse texte avec en-têtes (Stalker). */
+    public static String getTextWithHeaders(String url,
+                                 int maxChars,
+                                 int connectTimeoutMs,
+                                 int readTimeoutMs,
+                                 java.util.Map<String, String> headers)
+            throws Exception {
+        try (Response response = open(url, null, connectTimeoutMs,
+                readTimeoutMs, headers);
+             BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(response.stream,
+                             StandardCharsets.UTF_8), 8192)) {
+            StringBuilder sb = new StringBuilder(
+                    Math.min(maxChars, 8192));
+            char[] buf = new char[8192];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                if (sb.length() + n > maxChars) {
+                    throw new IOException("Réponse trop volumineuse "
+                            + "(plus de " + maxChars
+                            + " caractères).");
                 }
                 sb.append(buf, 0, n);
             }

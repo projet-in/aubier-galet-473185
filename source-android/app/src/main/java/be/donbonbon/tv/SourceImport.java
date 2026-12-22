@@ -65,11 +65,15 @@ public final class SourceImport {
         public String password = "";
         public String epgUrl = "";
         public boolean xtreamEpg = true;
+        // Stalker/Ministra : MAC activée (sans identifiants).
+        public String mac = "";
 
         /** Clé de dédoublonnage, sans mot de passe. */
         public String dedupeKey() {
             return type + "|" + url.trim().toLowerCase(Locale.ROOT)
-                    + "|" + username.trim().toLowerCase(Locale.ROOT);
+                    + "|" + (StalkerProtocol.TYPE.equals(type)
+                            ? mac : username)
+                            .trim().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -192,6 +196,8 @@ public final class SourceImport {
                     current.put("password", value); break;
                 case "epgurl": case "urlepg": case "epg":
                     current.put("epgUrl", value); break;
+                case "mac": case "adressemac": case "macaddress":
+                    current.put("mac", value); break;
                 case "xtreamepg": case "epgxtream":
                 case "guidefournisseur":
                     if (!value.isEmpty()) {
@@ -273,7 +279,11 @@ public final class SourceImport {
                             + " : adresse (URL) manquante dans le fichier.");
         }
         String type = string(map, "type").trim().toLowerCase(Locale.ROOT);
-        if (txtMode && type.contains("xtream")) {
+        if (txtMode && (type.contains("stalker")
+                || type.contains("ministra")
+                || type.equals("mac"))) {
+            type = StalkerProtocol.TYPE;
+        } else if (txtMode && type.contains("xtream")) {
             type = "xtream";
         } else if (txtMode && (type.equals("m3u8")
                 || type.equals("playlist"))) {
@@ -289,12 +299,33 @@ public final class SourceImport {
                         || s.url.contains("/get.php")) ? "xtream" : "m3u";
             }
         }
-        if (!type.equals("m3u") && !type.equals("xtream")) {
+        if (!type.equals("m3u") && !type.equals("xtream")
+                && !type.equals(StalkerProtocol.TYPE)) {
             throw new IllegalArgumentException(
                     "Source n°" + position
-                            + " : type inconnu (attendu m3u ou xtream).");
+                            + " : type inconnu (attendu m3u, "
+                            + "xtream ou stalker).");
         }
         s.type = type;
+        if (StalkerProtocol.TYPE.equals(type)) {
+            // Portail MAC : aucun identifiant, MAC requise.
+            s.mac = StalkerProtocol.normalizeMac(
+                    string(map, "mac"));
+            if (s.mac.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Source n°" + position
+                                + " : adresse MAC manquante ou "
+                                + "invalide pour le portail "
+                                + "Stalker (ligne mac=…).");
+            }
+            s.useCredentials = false;
+            s.username = "";
+            s.password = "";
+            s.epgUrl = "";
+            Boolean epgStalker = booleanOrNull(map, "xtreamEpg");
+            s.xtreamEpg = epgStalker == null || epgStalker;
+            return s;
+        }
         String username = string(map, "username");
         String password = string(map, "password");
         Boolean stored = booleanOrNull(map, "useCredentials");

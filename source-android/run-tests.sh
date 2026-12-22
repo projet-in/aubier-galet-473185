@@ -10,6 +10,8 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/Library.java \
   app/src/main/java/be/donbonbon/tv/CatalogFilter.java \
   app/src/main/java/be/donbonbon/tv/CatalogRows.java \
+  app/src/main/java/be/donbonbon/tv/CatalogRowWindow.java \
+  app/src/main/java/be/donbonbon/tv/StalkerProtocol.java \
   app/src/main/java/be/donbonbon/tv/CatalogLayout.java \
   app/src/main/java/be/donbonbon/tv/PreviewPolicy.java \
   app/src/main/java/be/donbonbon/tv/PhoneLayout.java \

@@ -113,6 +113,9 @@ public final class SourceConnection {
         if ("xtream".equals(type)) {
             return "Authentification auprès du serveur";
         }
+        if ("stalker".equals(type)) {
+            return "Connexion au portail (adresse MAC)";
+        }
         if ("gratuit".equals(type)) {
             return "Première playlist publique accessible";
         }

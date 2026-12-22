@@ -407,6 +407,41 @@ public final class Epg {
         return out;
     }
 
+    /** Guide construit depuis des programmes déjà parsés
+     *  (EPG portail Stalker get_epg_info, 1.6.29) : en cours
+     *  + suivant par chaîne, mêmes règles d'affichage. */
+    public static Epg fromProgrammes(
+            Map<String, List<Programme>> programmes,
+            long nowMs) {
+        Epg epg = new Epg();
+        if (programmes == null) return epg;
+        for (Map.Entry<String, List<Programme>> entry
+                : programmes.entrySet()) {
+            if (epg.byChannel.size() >= MAX_CHANNELS_KEPT) break;
+            NowNext nn = new NowNext();
+            for (Programme p : entry.getValue()) {
+                epg.scanned++;
+                if (p.start <= nowMs
+                        && (p.stop == 0 || nowMs < p.stop)) {
+                    if (nn.current == null
+                            || p.start > nn.current.start) {
+                        nn.current = p;
+                    }
+                } else if (p.start > nowMs
+                        && p.start - nowMs <= NEXT_WINDOW_MS) {
+                    if (nn.next == null || p.start < nn.next.start) {
+                        nn.next = p;
+                    }
+                }
+            }
+            if (nn.current != null || nn.next != null) {
+                epg.byChannel.put(entry.getKey().trim()
+                        .toLowerCase(Locale.ROOT), nn);
+            }
+        }
+        return epg;
+    }
+
     public boolean isEmpty() {
         return byChannel.isEmpty();
     }

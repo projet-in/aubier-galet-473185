@@ -66,6 +66,12 @@ public class Channel {
     /** Lecture ponctuelle (replay/catchup) : URL unique, jamais
      *  en favori, jamais en récents, pas de reprise (1.6.20). */
     public boolean transientPlayback = false;
+    // Stalker/Ministra (1.6.29) : commande portail à résoudre
+    // par create_link à la lecture (jamais jouable telle
+    // quelle), type itv/vod/series, numéros d'épisodes CSV.
+    public String stalkerCmd = "";
+    public String stalkerType = "";
+    public String stalkerEpisodes = "";
 
     private static final char[] HEX =
             "0123456789abcdef".toCharArray();
@@ -160,6 +166,7 @@ public class Channel {
     public boolean isFavoriteable() {
         if (transientPlayback) return false;
         return !url.isEmpty() || !archiveId.isEmpty() || groupedSeries
+                || !stalkerCmd.isEmpty()
                 || (series && !seriesId.isEmpty());
     }
 
@@ -173,6 +180,9 @@ public class Channel {
                 : !archiveId.isEmpty()
                 ? "ia:" + archiveId
                         + (streamId.isEmpty() ? "" : "|" + streamId)
+                : !stalkerCmd.isEmpty()
+                ? "stalker:" + stalkerType + ":" + streamId
+                        + ":" + episodeNumber
                 : !url.isEmpty() ? url
                 : (!seriesId.isEmpty() ? "series:" + seriesId : name);
         try {

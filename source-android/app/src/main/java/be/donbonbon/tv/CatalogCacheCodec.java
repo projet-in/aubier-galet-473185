@@ -316,6 +316,10 @@ public final class CatalogCacheCodec {
         appendField(sb, c.cast);
         appendField(sb, c.director);
         appendField(sb, c.genre);
+        // Stalker (1.6.29) : fin de ligne, ancien cache lisible.
+        appendField(sb, c.stalkerCmd);
+        appendField(sb, c.stalkerType);
+        appendField(sb, c.stalkerEpisodes);
         sb.append('\n');
     }
 
@@ -367,6 +371,13 @@ public final class CatalogCacheCodec {
             c.cast = unescape(f[34]);
             c.director = unescape(f[35]);
             c.genre = unescape(f[36]);
+        }
+        if (f.length > 39) {
+            if (f[37].length() > 8192 || f[38].length() > 64
+                    || f[39].length() > 8192) return null;
+            c.stalkerCmd = unescape(f[37]);
+            c.stalkerType = unescape(f[38]);
+            c.stalkerEpisodes = unescape(f[39]);
         }
         return c;
     }

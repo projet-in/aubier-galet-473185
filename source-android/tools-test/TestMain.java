@@ -11,6 +11,8 @@ import be.donbonbon.tv.Net;
 import be.donbonbon.tv.CatalogLoadGate;
 import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
+import be.donbonbon.tv.CatalogRowWindow;
+import be.donbonbon.tv.StalkerProtocol;
 import be.donbonbon.tv.Catchup;
 import be.donbonbon.tv.EpisodePickerNav;
 import be.donbonbon.tv.CategoryLanguageSort;
@@ -106,6 +108,9 @@ public class TestMain {
         testRestore1627();
         testVisuel1627();
         testCatalogueFenetre1627();
+        testCatalogueCategories1629();
+        testStalker1629();
+        testPerf1629();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -2050,7 +2055,7 @@ public class TestMain {
                                         "app/src/main/java/be/"
                                                 + "donbonbon/tv/"
                                                 + "XtreamClient.java"))
-                                .contains("PARALLEL_REQUESTS = 3"));
+                                .contains("PARALLEL_REQUESTS = 4"));
         check("Catalogue: barre horizontale + libellé par section",
                 main.contains("progressBarStyleHorizontal")
                         && main.contains("Étape 2/2 — Chargement ")
@@ -3208,8 +3213,8 @@ public class TestMain {
                 main.contains("Importer depuis USB/fichier")
                         && main.contains("REQ_IMPORT")
                         && main.contains("SourceImport.parse(content)"));
-        check("Import 1.6.19: bouton haut formulaire Ajouter (M3U ou Xtream)",
-                main.contains("Importer depuis USB/fichier (M3U ou Xtream)")
+        check("Import: bouton haut formulaire Ajouter (M3U, Xtream ou Stalker)",
+                main.contains("(M3U, Xtream ou Stalker)")
                         && main.contains("showImportSourcePicker()"));
         check("Import 1.6.19: sélecteur interne USB + repli système",
                 main.contains("scanStorageFiles(")
@@ -3614,10 +3619,10 @@ public class TestMain {
                 java.nio.file.Path.of(
                         "app/src/main/java/be/donbonbon/tv/"
                                 + "XtreamClient.java"));
-        check("Démarrage 1.6.27 cache séquentiel + refresh séquentiel",
+        check("Démarrage cache d'abord + parallélisme adaptatif 1.6.29",
                 main.contains("safeStartup = isSafeStartup()")
                         && main.contains("CatalogRestorePolicy.decide(")
-                        && main.contains("refreshParallelism(")
+                        && main.contains("adaptiveParallelism(")
                         && xtream.contains("parallelism=1"));
         check("Démarrage 1.6.13 défenses connexion/UI/journal",
                 main.contains("progression-connexion")
@@ -4777,6 +4782,369 @@ public class TestMain {
                         && main.contains("!req.catalog"));
         check("Fenêtre 1.6.27 UI: fonds unis boîtier faible",
                 main.contains("solidCard(0xFF182130, LINE, 1)"));
+    }
+
+
+    /** 1.6.29 : toutes les catégories en rangées (aucune
+     *  tronquée), ordre FR > IT > AR > autres, fenêtre
+     *  verticale bornée mais toutes rangées atteignables
+     *  au défilement, pagination horizontale complète,
+     *  compteur par catégorie, D-pad explicite. */
+    private static void testCatalogueCategories1629()
+            throws IOException {
+        // 300 catégories mélangées, 10 titres chacune.
+        List<Channel> big = new java.util.ArrayList<>();
+        String[] prefixes = {"[EN] Cat", "[AR] Cat", "[IT] Cat",
+                "[FR] Cat", "[ES] Cat"};
+        for (int c = 0; c < 300; c++) {
+            for (int i = 0; i < 10; i++) {
+                big.add(film("Film " + c + "-" + i,
+                        prefixes[c % prefixes.length] + c, 0));
+            }
+        }
+        List<CatalogRows.Row> rows =
+                CatalogRows.build(big, null, null, null);
+        int total = 0;
+        for (CatalogRows.Row r : rows) total += r.items.size();
+        check("Catégories 1.6.29: 300 rangées, aucun titre perdu",
+                rows.size() == 300 && total == 3000);
+        int lastFr = -1, firstIt = -1, lastIt = -1;
+        int firstAr = -1, lastAr = -1, firstOther = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            String t = rows.get(i).title;
+            if (t.startsWith("[FR]")) lastFr = i;
+            if (t.startsWith("[IT]")) {
+                if (firstIt < 0) firstIt = i;
+                lastIt = i;
+            }
+            if (t.startsWith("[AR]")) {
+                if (firstAr < 0) firstAr = i;
+                lastAr = i;
+            }
+            if (t.startsWith("[EN]") || t.startsWith("[ES]")) {
+                if (firstOther < 0) firstOther = i;
+            }
+        }
+        check("Catégories 1.6.29: ordre FR > IT > AR > autres",
+                lastFr >= 0 && lastFr < firstIt && lastIt < firstAr
+                        && lastAr < firstOther);
+        check("Compteur 1.6.29: total catégorie affiché",
+                CatalogRowWindow.rowTitle("[FR] Action", 1234)
+                        .equals("[FR] Action — 1234 titres")
+                        && CatalogRowWindow.rowTitle("Drame", 1)
+                                .equals("Drame — 1 titre"));
+        // Fenêtre verticale : bornée, visible + préchargement
+        // + focus ± 1, et toutes les rangées atteignables en
+        // défilant du haut au bas (union des fenêtres).
+        int rowH = 440, viewport = 500;
+        boolean[] reachable = new boolean[300];
+        boolean bounded = true;
+        for (int y = 0; y <= 300 * rowH; y += rowH / 2) {
+            int[] range = CatalogRowWindow.buildRange(
+                    300, rowH, y, viewport, 1,
+                    PosterPolicy.light().maxBuiltRows, -1);
+            if (range[1] - range[0]
+                    > PosterPolicy.light().maxBuiltRows) {
+                bounded = false;
+            }
+            for (int i = range[0]; i < range[1]; i++) {
+                reachable[i] = true;
+            }
+        }
+        boolean allReachable = true;
+        for (boolean b : reachable) allReachable &= b;
+        check("Fenêtre 1.6.29: bornée boîtier, 300/300 atteignables",
+                bounded && allReachable);
+        int[] focusRange = CatalogRowWindow.buildRange(
+                300, rowH, 0, viewport, 1,
+                PosterPolicy.light().maxBuiltRows, 150);
+        check("Fenêtre 1.6.29: focus ± 1 toujours construit",
+                focusRange[0] <= 149 && focusRange[1] >= 152
+                        && focusRange[1] - focusRange[0]
+                                <= PosterPolicy.light()
+                                        .maxBuiltRows);
+        int[] keep = CatalogRowWindow.keepRange(
+                300, rowH, 100 * rowH, viewport, 1, 100);
+        check("Fenêtre 1.6.29: conservation élargie (hystérésis)",
+                keep[0] < 100 && keep[1] > 102);
+        // Pagination horizontale : fenêtre bornée contenant
+        // la cible, jusqu'au dernier titre de la catégorie.
+        int[] win = CatalogRowWindow.horizontalWindow(
+                5000, 12, 36, 4999, 0, 12);
+        check("Pagination 1.6.29: dernier titre atteignable, bornée",
+                win[0] <= 4999 && win[1] == 5000
+                        && win[1] - win[0] <= 36);
+        int[] same = CatalogRowWindow.horizontalWindow(
+                5000, 12, 36, 20, 12, 36);
+        check("Pagination 1.6.29: fenêtre courante conservée",
+                same[0] == 12 && same[1] == 36);
+        check("Espaceur 1.6.29: hauteur rangée positive bornée",
+                CatalogRowWindow.estimatedRowHeightDp(true, 140)
+                        > 140
+                        && CatalogRowWindow.estimatedRowHeightDp(
+                                true, 140) < 320);
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("UI 1.6.29: emplacement par catégorie + sync borné",
+                main.contains("makeRowSpacer(catalogRowHeightPx)")
+                        && main.contains("syncCatalogRowWindow()")
+                        && main.contains("CatalogRowWindow.buildRange(")
+                        && main.contains("st.rightSpacer"));
+        check("UI 1.6.29: D-pad haut/bas/gauche/droite explicite",
+                main.contains("moveCatalogFocusRow(rowState, itemIndex, -1)")
+                        && main.contains("moveCatalogFocusRow(rowState, itemIndex, 1)")
+                        && main.contains("moveCatalogFocusCard(rowState, itemIndex, -1)")
+                        && main.contains("moveCatalogFocusCard(rowState, itemIndex, 1)"));
+        check("UI 1.6.29: compteur catégorie, plus de tranche (x/N)",
+                main.contains("CatalogRowWindow.rowTitle(")
+                        && !main.contains("st.end + \" / \""));
+    }
+
+
+    /** 1.6.29 Stalker/Ministra MAC : mocks du protocole
+     *  standard (handshake/cookies, profil, genres/chaînes,
+     *  films/séries paginés, create_link, EPG), erreurs
+     *  portail non standard vs MAC refusée, import fichier. */
+    private static void testStalker1629() throws Exception {
+        check("Stalker MAC: normalisation formats",
+                StalkerProtocol.normalizeMac("00-1a-79-12-34-56")
+                        .equals("00:1A:79:12:34:56")
+                        && StalkerProtocol.normalizeMac("001a79123456")
+                                .equals("00:1A:79:12:34:56")
+                        && StalkerProtocol.normalizeMac("pas une mac")
+                                .isEmpty()
+                        && StalkerProtocol.normalizeMac(
+                                "02:00:00:00:00:00").isEmpty());
+        check("Stalker MAC appareil: placeholder Android rejeté",
+                StalkerProtocol.formatMacBytes(new byte[]{
+                        0x02, 0, 0, 0, 0, 0}).isEmpty()
+                        && StalkerProtocol.formatMacBytes(new byte[]{
+                                0x00, 0x1A, 0x79, 0x12, 0x34, 0x56})
+                                .equals("00:1A:79:12:34:56"));
+        check("Stalker portail: candidates load.php",
+                StalkerProtocol.loadPhpCandidates(
+                        "http://hote.exemple:8080/c/").get(0)
+                        .equals("http://hote.exemple:8080"
+                                + "/server/load.php")
+                        && StalkerProtocol.loadPhpCandidates(
+                                "http://hote.exemple"
+                                        + "/stalker_portal/c/")
+                                .get(0).equals("http://hote.exemple"
+                                        + "/stalker_portal/server"
+                                        + "/load.php")
+                        && StalkerProtocol.loadPhpCandidates(
+                                "hote.exemple:8080").size() == 2);
+        java.util.Map<String, String> headers =
+                StalkerProtocol.headers("00:1A:79:12:34:56", "tok");
+        check("Stalker en-têtes: cookie MAC + Bearer + MAG",
+                headers.get("Cookie").contains(
+                        "mac=00:1A:79:12:34:56")
+                        && headers.get("Authorization")
+                                .equals("Bearer tok")
+                        && headers.get("User-Agent")
+                                .contains("MAG200"));
+        check("Stalker handshake mock: jeton",
+                StalkerProtocol.handshakeToken(
+                        "{\"js\":{\"token\":\"abc123\","
+                                + "\"not_valid\":0}}")
+                        .equals("abc123"));
+        boolean nonStandard = false;
+        try {
+            StalkerProtocol.handshakeToken(
+                    "<html>pas un portail</html>");
+        } catch (StalkerProtocol.ProtocolException e) {
+            nonStandard = e.kind
+                    == StalkerProtocol.ErrorKind.NON_STANDARD
+                    && e.getMessage().contains("non reconnu");
+        }
+        check("Stalker erreur: portail non standard distinct",
+                nonStandard);
+        boolean macRefused = false;
+        try {
+            StalkerProtocol.parseProfile("{\"js\":false}");
+        } catch (StalkerProtocol.ProtocolException e) {
+            macRefused = e.kind
+                    == StalkerProtocol.ErrorKind.MAC_REFUSED
+                    && e.getMessage().contains("MAC refusée");
+        }
+        check("Stalker erreur: MAC refusée distincte", macRefused);
+        StalkerProtocol.Profile profile =
+                StalkerProtocol.parseProfile(
+                        "{\"js\":{\"id\":42,\"fname\":\"David\","
+                                + "\"status\":1,"
+                                + "\"end_date\":\"2027-03-12\"}}");
+        check("Stalker profil mock: actif + expiration",
+                profile.name.equals("David")
+                        && profile.expiresAtMs > 0);
+        java.util.Map<String, String> genres =
+                StalkerProtocol.parseGenres(
+                        "{\"js\":[{\"id\":\"1\",\"title\":\"FR\"},"
+                                + "{\"id\":\"2\",\"title\":\"Sport\"}]}");
+        List<Channel> channels = StalkerProtocol.parseChannels(
+                "{\"js\":{\"data\":[{\"id\":\"10\","
+                        + "\"name\":\"Chaîne A\","
+                        + "\"cmd\":\"ffmpeg http://flux.exemple/a\","
+                        + "\"logo\":\"/logos/a.png\","
+                        + "\"tv_genre_id\":\"1\"}]}}",
+                genres, "src1", "http://hote.exemple:8080");
+        check("Stalker chaînes mock: genre, logo, cmd conservé",
+                channels.size() == 1
+                        && channels.get(0).group.equals("FR")
+                        && channels.get(0).logo.equals(
+                                "http://hote.exemple:8080/logos/a.png")
+                        && channels.get(0).stalkerCmd
+                                .startsWith("ffmpeg ")
+                        && channels.get(0).isFavoriteable());
+        java.util.Map<String, String> cats =
+                StalkerProtocol.parseCategories(
+                        "{\"js\":{\"data\":[{\"id\":\"5\","
+                                + "\"title\":\"[FR] Action\"}]}}");
+        StalkerProtocol.VodPage films =
+                StalkerProtocol.parseVodPage(
+                        "{\"js\":{\"total_items\":30,"
+                                + "\"max_page_items\":14,\"data\":[{"
+                                + "\"id\":\"7\",\"name\":\"Film A\","
+                                + "\"cmd\":\"/media/7.mpg\","
+                                + "\"category_id\":\"5\",\"year\":2024,"
+                                + "\"rating_imdb\":\"7.5\","
+                                + "\"screenshot_uri\":\"/s/7.jpg\","
+                                + "\"series\":[]}]}}",
+                        cats, "src1", "http://hote.exemple", "vod");
+        check("Stalker films mock: page + compteur pagination",
+                films.items.size() == 1 && films.items.get(0).vod
+                        && films.totalItems == 30
+                        && films.maxPageItems == 14
+                        && films.items.get(0).group
+                                .equals("[FR] Action"));
+        StalkerProtocol.VodPage series =
+                StalkerProtocol.parseVodPage(
+                        "{\"js\":{\"total_items\":1,"
+                                + "\"max_page_items\":14,\"data\":[{"
+                                + "\"id\":\"9\",\"name\":\"Série A\","
+                                + "\"cmd\":\"/media/9.mpg\","
+                                + "\"series\":[1,2,3]}]}}",
+                        cats, "src1", "http://hote.exemple",
+                        "series");
+        List<Channel> episodes = StalkerProtocol.episodesOf(
+                series.items.get(0));
+        check("Stalker séries mock: conteneur + épisodes portail",
+                series.items.get(0).series
+                        && episodes.size() == 3
+                        && episodes.get(2).episodeNumber == 3
+                        && episodes.get(2).stalkerCmd
+                                .equals("/media/9.mpg"));
+        check("Stalker create_link mock: préfixe ffmpeg retiré",
+                StalkerProtocol.parseCreateLink(
+                        "{\"js\":{\"cmd\":\"ffmpeg "
+                                + "http://flux.exemple/live.m3u8"
+                                + "?token=x\"}}")
+                        .equals("http://flux.exemple/live.m3u8"
+                                + "?token=x"));
+        boolean linkRefused = false;
+        try {
+            StalkerProtocol.parseCreateLink("{\"js\":{\"cmd\":\"\"}}");
+        } catch (StalkerProtocol.ProtocolException e) {
+            linkRefused = e.kind
+                    == StalkerProtocol.ErrorKind.LINK_REFUSED;
+        }
+        check("Stalker create_link refusé: message clair",
+                linkRefused);
+        long now = System.currentTimeMillis();
+        String epgJson = "{\"js\":{\"data\":{\"10\":[{"
+                + "\"name\":\"Journal\",\"start_timestamp\":"
+                + (now / 1000 - 600)
+                + ",\"stop_timestamp\":" + (now / 1000 + 1200)
+                + "}]}}}";
+        be.donbonbon.tv.Epg epg = be.donbonbon.tv.Epg
+                .fromProgrammes(
+                        StalkerProtocol.parseEpg(epgJson), now);
+        check("Stalker EPG mock: programme en cours",
+                epg.nowNext("10").contains("Journal"));
+        List<be.donbonbon.tv.SourceImport.Imported> imported =
+                be.donbonbon.tv.SourceImport.parse(
+                        "nom=Portail maison\ntype=stalker\n"
+                                + "url=http://hote.exemple:8080/c/\n"
+                                + "mac=00-1a-79-12-34-56\n");
+        check("Stalker import fichier: type + MAC, sans identifiants",
+                imported.size() == 1
+                        && imported.get(0).type.equals("stalker")
+                        && imported.get(0).mac
+                                .equals("00:1A:79:12:34:56")
+                        && !imported.get(0).useCredentials);
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Stalker UI: choix type, MAC modifiable, create_link",
+                main.contains("radioStalker.setText(\"Stalker MAC\")")
+                        && main.contains("deviceMacAddress()")
+                        && main.contains("resolveStalkerThen(")
+                        && main.contains(
+                                "StalkerClient.loadCatalog("));
+    }
+
+
+    /** 1.6.29 vitesse : parallélisme adaptatif mémoire,
+     *  parsing Stalker en flux mesuré, keep-alive/dédoublonnage
+     *  structurels, cache d'abord inchangé. */
+    private static void testPerf1629() throws Exception {
+        check("Perf 1.6.29: Formuler 2Go ancien catalogue = 1",
+                be.donbonbon.tv.CatalogRestorePolicy
+                        .adaptiveParallelism(true, true,
+                                2_000_000_000L, 128) == 1);
+        check("Perf 1.6.29: Formuler premier chargement = 2",
+                be.donbonbon.tv.CatalogRestorePolicy
+                        .adaptiveParallelism(true, false,
+                                2_000_000_000L, 128) == 2);
+        check("Perf 1.6.29: smartphone actualisation = 2, "
+                        + "premier = 3, grosse mémoire = 4",
+                be.donbonbon.tv.CatalogRestorePolicy
+                        .adaptiveParallelism(false, true,
+                                8_000_000_000L, 256) == 2
+                        && be.donbonbon.tv.CatalogRestorePolicy
+                                .adaptiveParallelism(false, false,
+                                        4_000_000_000L, 192) == 3
+                        && be.donbonbon.tv.CatalogRestorePolicy
+                                .adaptiveParallelism(false, false,
+                                        8_000_000_000L, 256) == 4);
+        StringBuilder json = new StringBuilder(
+                "{\"js\":{\"data\":[");
+        for (int i = 0; i < 20_000; i++) {
+            if (i > 0) json.append(',');
+            json.append("{\"id\":\"").append(i)
+                    .append("\",\"name\":\"Chaîne ").append(i)
+                    .append("\",\"cmd\":\"ffmpeg http://h/")
+                    .append(i)
+                    .append("\",\"tv_genre_id\":\"1\"}");
+        }
+        json.append("]}}");
+        long t0 = System.nanoTime();
+        List<Channel> channels = StalkerProtocol.parseChannels(
+                json.toString(), null, "src", "http://h");
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.29: 20k chaînes Stalker parsées en flux",
+                channels.size() == 20_000
+                        && channels.get(19_999).name
+                                .equals("Chaîne 19999"));
+        System.out.println("PERF stalker 20k chaînes flux: "
+                + ms + " ms");
+        String net = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Net.java"));
+        String client = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/StalkerClient.java"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Perf 1.6.29: gzip + keep-alive + pool borné",
+                net.contains("Accept-Encoding\", \"gzip\"")
+                        && net.contains("http.keepAlive")
+                        && net.contains("if (!eof) conn.disconnect()"));
+        check("Perf 1.6.29: sections parallèles + dédoublonnage",
+                client.contains("LINK_IN_FLIGHT")
+                        && client.contains("genresThread")
+                        && main.contains("adaptiveParallelism("));
     }
 
     /**

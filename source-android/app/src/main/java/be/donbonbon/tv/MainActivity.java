@@ -183,6 +183,9 @@ public class MainActivity extends Activity {
     // léger automatique sur boîtier faible (RAM + écran TV compact),
     // réglages normaux sur smartphone/tablette. Voir PosterPolicy.
     private PosterPolicy posterPolicy = PosterPolicy.normal();
+    /** RAM/classe mémoire détectées : parallélisme adaptatif. */
+    private long deviceTotalRamBytes;
+    private int deviceMemoryClassMb;
     private LruCache<String, Bitmap> logoCache;
     private java.util.concurrent.ThreadPoolExecutor logoIo;
     /** Téléchargements d'images en cours, dédupliqués par clé :
@@ -658,6 +661,8 @@ public class MainActivity extends Activity {
             am.getMemoryInfo(info);
             totalRam = info.totalMem;
         }
+        deviceTotalRamBytes = totalRam;
+        deviceMemoryClassMb = memoryClass;
         Configuration c = getResources().getConfiguration();
         boolean compact = CatalogLayout.forScreen(
                 c.screenWidthDp, c.screenHeightDp).compact;
@@ -4722,15 +4727,67 @@ public class MainActivity extends Activity {
                                                     generation),
                                             catalogFetchListener,
                                             CatalogRestorePolicy
-                                                    .refreshParallelism(
+                                                    .adaptiveParallelism(
                                                             safeStartup,
                                                             hadCatalog
                                                                     || catalogFromCache,
-                                                            XtreamClient
-                                                                    .PARALLEL_REQUESTS)));
+                                                            deviceTotalRamBytes,
+                                                            deviceMemoryClassMb)));
                     newLive = r.live;
                     // Échec Films/Séries : repli (cache/ancien)
                     // conservé, réessai à l'ouverture de l'onglet.
+                    newVod = r.vodComplete ? r.vod : vod;
+                    newSeries = r.seriesComplete ? r.series : series;
+                    sectionVodComplete = r.vodComplete;
+                    sectionSeriesComplete = r.seriesComplete;
+                    sectionVodError = r.vodError;
+                    sectionSeriesError = r.seriesError;
+                    newLiveCats = r.liveCategories;
+                    newVodCats = r.vodCategories;
+                    newSeriesCats = r.seriesCategories;
+                    warning = r.warning == null ? "" : r.warning;
+                } else if (StalkerProtocol.TYPE.equals(source.type)) {
+                    // Portail MAC : handshake + profil d'abord,
+                    // catalogue seulement si la MAC est activée.
+                    XtreamClient.Result r =
+                            SourceConnection.connectThenLoad(
+                                    () -> StalkerClient.authenticate(
+                                            source,
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .DIRECT],
+                                            () -> !loadGate.isCurrent(
+                                                    generation)),
+                                    info -> {
+                                        endConnectionPhase(info);
+                                        catalogSectionBegin(
+                                                CatalogLoadProgress
+                                                        .FILMS);
+                                        catalogSectionBegin(
+                                                CatalogLoadProgress
+                                                        .SERIES);
+                                    },
+                                    () -> StalkerClient.loadCatalog(
+                                            source,
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .DIRECT],
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .FILMS],
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .SERIES],
+                                            () -> !loadGate.isCurrent(
+                                                    generation),
+                                            CatalogRestorePolicy
+                                                    .adaptiveParallelism(
+                                                            safeStartup,
+                                                            hadCatalog
+                                                                    || catalogFromCache,
+                                                            deviceTotalRamBytes,
+                                                            deviceMemoryClassMb)));
+                    newLive = r.live;
                     newVod = r.vodComplete ? r.vod : vod;
                     newSeries = r.seriesComplete ? r.series : series;
                     sectionVodComplete = r.vodComplete;
@@ -4826,7 +4883,10 @@ public class MainActivity extends Activity {
                             : loadWarning + " " + keptNote;
                 }
                 final String loadDiscoveredEpgUrl = discoveredEpgUrl;
-                final boolean xtream = "xtream".equals(source.type);
+                // Xtream et Stalker : conteneurs séries du
+                // catalogue, épisodes à la demande.
+                final boolean xtream = "xtream".equals(source.type)
+                        || StalkerProtocol.TYPE.equals(source.type);
                 final boolean filmsComplete = sectionVodComplete
                         && !keptVod;
                 final boolean seriesComplete = sectionSeriesComplete
@@ -6287,6 +6347,11 @@ public class MainActivity extends Activity {
     /** Lecture film depuis la fiche (reprise ou début). */
     private void playFilmFromDetail(Channel channel,
                                     boolean restart) {
+        if (stalkerUnresolved(channel)) {
+            resolveStalkerThen(channel,
+                    () -> playFilmFromDetail(channel, restart));
+            return;
+        }
         if (!channel.archiveId.isEmpty() && channel.url.isEmpty()) {
             if (restart) store.clearProgress(channel);
             playArchiveFilm(channel);
@@ -6678,6 +6743,18 @@ public class MainActivity extends Activity {
         if (local == null) local = m3uEpisodes.get(seriesChannel.name);
         if (local != null && !local.isEmpty()) {
             onEpisodes.accept(local);
+            return;
+        }
+        if (seriesChannel.stalkerCmd != null
+                && !seriesChannel.stalkerCmd.isEmpty()) {
+            // Série Stalker : épisodes = numéros du portail,
+            // lecture create_link par épisode.
+            List<Channel> episodes =
+                    StalkerProtocol.episodesOf(seriesChannel);
+            for (Channel ep : episodes) {
+                channelByKey.put(ep.key(), ep);
+            }
+            onEpisodes.accept(episodes);
             return;
         }
         if (active == null || !"xtream".equals(active.type)
@@ -7523,6 +7600,12 @@ public class MainActivity extends Activity {
             });
             return;
         }
+        if (stalkerUnresolved(ep)) {
+            resolveStalkerThen(ep, () -> playEpisodeChoice(
+                    seriesChannel, season, seasonEpisodes, pos,
+                    episodeList, true, restart));
+            return;
+        }
         if (!playableUrl(ep.url)) {
             showErrorDialog("Flux indisponible",
                     "Cet épisode n'a pas de lien de lecture "
@@ -7784,6 +7867,26 @@ public class MainActivity extends Activity {
             return;
         }
         final int generation = epgGeneration.incrementAndGet();
+        if (StalkerProtocol.TYPE.equals(source.type)
+                && source.xtreamEpg) {
+            // EPG du portail (get_epg_info), best-effort.
+            try {
+                Epg loaded = StalkerClient.loadEpg(source);
+                runOnUiThread(() -> applyEpg(generation, source,
+                        loaded.isEmpty() ? null : loaded,
+                        loaded.isEmpty()
+                                ? "Guide des programmes indisponible "
+                                        + "— les chaînes restent "
+                                        + "utilisables."
+                                : null));
+            } catch (Throwable t) {
+                runOnUiThread(() -> applyEpg(generation, source,
+                        null, "Guide des programmes indisponible "
+                                + "— les chaînes restent "
+                                + "utilisables."));
+            }
+            return;
+        }
         String epgUrl = null;
         String epgAuth = null;
         if ("xtream".equals(source.type) && source.xtreamEpg) {
@@ -8620,7 +8723,8 @@ public class MainActivity extends Activity {
         final AlertDialog[] sourceDialogHolder = new AlertDialog[1];
         if (!editing) {
             Button importBtn = makeButton(
-                    "Importer depuis USB/fichier (M3U ou Xtream)");
+                    "Importer depuis USB/fichier "
+                            + "(M3U, Xtream ou Stalker)");
             importBtn.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -8645,8 +8749,12 @@ public class MainActivity extends Activity {
         RadioButton radioXtream = new RadioButton(this);
         radioXtream.setText("Xtream Codes");
         radioXtream.setTextColor(TEXT);
+        RadioButton radioStalker = new RadioButton(this);
+        radioStalker.setText("Stalker MAC");
+        radioStalker.setTextColor(TEXT);
         for (RadioButton radio
-                : new RadioButton[]{radioM3u, radioXtream}) {
+                : new RadioButton[]{radioM3u, radioXtream,
+                        radioStalker}) {
             radio.setPadding(dp(8), dp(10), dp(8), dp(10));
             installTopBarFocus(radio, () -> {
                 radio.setBackground(topBarFieldBackground(
@@ -8658,8 +8766,12 @@ public class MainActivity extends Activity {
         }
         typeGroup.addView(radioM3u);
         typeGroup.addView(radioXtream);
+        typeGroup.addView(radioStalker);
         if (editing && "xtream".equals(existing.type)) {
             radioXtream.setChecked(true);
+        } else if (editing
+                && StalkerProtocol.TYPE.equals(existing.type)) {
+            radioStalker.setChecked(true);
         } else {
             radioM3u.setChecked(true);
         }
@@ -8673,9 +8785,11 @@ public class MainActivity extends Activity {
         form.addView(nameField);
 
         EditText urlField = makeField(
-                "Adresse (URL) — playlist M3U ou serveur Xtream", false);
+                "Adresse (URL) — playlist M3U, serveur Xtream "
+                        + "ou portail Stalker (…/c/)", false);
         if (editing) {
             urlField.setText("xtream".equals(existing.type)
+                    || StalkerProtocol.TYPE.equals(existing.type)
                     ? existing.server : existing.m3uUrl);
         }
         form.addView(urlField);
@@ -8775,17 +8889,91 @@ public class MainActivity extends Activity {
         xtreamSection.addView(httpWarning);
         form.addView(xtreamSection);
 
+        // --- Section Stalker/Ministra (portail MAC) ---
+        LinearLayout stalkerSection = new LinearLayout(this);
+        stalkerSection.setOrientation(LinearLayout.VERTICAL);
+        String deviceMac = deviceMacAddress();
+        EditText macField = makeField(
+                "Adresse MAC activée (ex. 00:1A:79:12:34:56)",
+                false);
+        macField.setInputType(InputType.TYPE_CLASS_TEXT);
+        if (editing && StalkerProtocol.TYPE.equals(existing.type)) {
+            macField.setText(existing.mac);
+        } else if (!deviceMac.isEmpty()) {
+            // Préremplie seulement si lisible sur cet appareil ;
+            // toujours modifiable (MAC du boîtier activé).
+            macField.setText(deviceMac);
+        }
+        stalkerSection.addView(macField);
+        stalkerSection.addView(makeLabel(
+                "Portail Stalker/Ministra activé par adresse MAC, "
+                        + "sans identifiant ni mot de passe. "
+                        + "Adresse du portail ci-dessus (souvent "
+                        + "http://serveur:port/c/). "
+                        + (deviceMac.isEmpty()
+                                ? "MAC de cet appareil non lisible "
+                                        + "(Android la masque) : "
+                                        + "saisis celle activée par "
+                                        + "ton fournisseur."
+                                : "MAC de cet appareil préremplie : "
+                                        + "corrige-la si ton "
+                                        + "fournisseur a activé un "
+                                        + "autre boîtier."),
+                13, MUTED));
+        CheckBox stalkerEpgCheck = new CheckBox(this);
+        stalkerEpgCheck.setText(
+                "Guide des programmes du portail (EPG)");
+        stalkerEpgCheck.setTextColor(TEXT);
+        stalkerEpgCheck.setPadding(dp(8), dp(10), dp(8), dp(10));
+        installTopBarFocus(stalkerEpgCheck, () -> {
+            stalkerEpgCheck.setBackground(topBarFieldBackground(
+                    stalkerEpgCheck.isChecked()));
+            stalkerEpgCheck.setTypeface(
+                    stalkerEpgCheck.hasFocus()
+                            || stalkerEpgCheck.isChecked()
+                            ? Typeface.DEFAULT_BOLD
+                            : Typeface.DEFAULT);
+        });
+        stalkerEpgCheck.setBackground(topBarFieldBackground(false));
+        stalkerEpgCheck.setChecked(!editing || existing.xtreamEpg);
+        stalkerSection.addView(stalkerEpgCheck);
+        stalkerSection.setVisibility(editing
+                && StalkerProtocol.TYPE.equals(existing.type)
+                ? View.VISIBLE : View.GONE);
+        if (editing && StalkerProtocol.TYPE.equals(existing.type)) {
+            m3uSection.setVisibility(View.GONE);
+            credentialsCheck.setVisibility(View.GONE);
+            userField.setVisibility(View.GONE);
+            passField.setVisibility(View.GONE);
+        }
+        form.addView(stalkerSection);
+
         typeGroup.setOnCheckedChangeListener((group, checkedId) -> {
             for (RadioButton radio
-                    : new RadioButton[]{radioM3u, radioXtream}) {
+                    : new RadioButton[]{radioM3u, radioXtream,
+                            radioStalker}) {
                 radio.setBackground(topBarFieldBackground(
                         radio.isChecked()));
                 radio.setTypeface(radio.hasFocus() || radio.isChecked()
                         ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             }
             boolean xtream = checkedId == radioXtream.getId();
-            m3uSection.setVisibility(xtream ? View.GONE : View.VISIBLE);
-            xtreamSection.setVisibility(xtream ? View.VISIBLE : View.GONE);
+            boolean stalker = checkedId == radioStalker.getId();
+            m3uSection.setVisibility(
+                    xtream || stalker ? View.GONE : View.VISIBLE);
+            xtreamSection.setVisibility(
+                    xtream ? View.VISIBLE : View.GONE);
+            stalkerSection.setVisibility(
+                    stalker ? View.VISIBLE : View.GONE);
+            // Stalker = MAC seule, jamais d'identifiants.
+            credentialsCheck.setVisibility(
+                    stalker ? View.GONE : View.VISIBLE);
+            if (stalker) {
+                userField.setVisibility(View.GONE);
+                passField.setVisibility(View.GONE);
+            } else {
+                updateCredentialsFields.run();
+            }
         });
 
         form.addView(makeLabel(
@@ -8803,8 +8991,12 @@ public class MainActivity extends Activity {
                     String name = nameField.getText().toString().trim();
                     if (name.isEmpty()) name = "Ma source";
                     boolean xtream = radioXtream.isChecked();
+                    boolean stalker = radioStalker.isChecked();
                     String url = urlField.getText().toString().trim();
-                    boolean useCredentials = credentialsCheck.isChecked();
+                    String mac = StalkerProtocol.normalizeMac(
+                            macField.getText().toString());
+                    boolean useCredentials = !stalker
+                            && credentialsCheck.isChecked();
                     // Décochée : identifiants effacés à l'enregistrement,
                     // même s'ils existaient avant la modification.
                     String username = SourceCredentials.effectiveUsername(
@@ -8814,13 +9006,26 @@ public class MainActivity extends Activity {
                             useCredentials,
                             passField.getText().toString());
                     String epgUrl = m3uEpgField.getText().toString().trim();
-                    if (xtream && url.isEmpty()) {
+                    if ((xtream || stalker) && url.isEmpty()) {
                         Toast.makeText(this,
-                                "L'adresse (URL) du serveur est requise.",
+                                stalker
+                                        ? "L'adresse du portail "
+                                                + "Stalker est requise."
+                                        : "L'adresse (URL) du "
+                                                + "serveur est requise.",
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
-                    if (!xtream && url.isEmpty()
+                    if (stalker && mac.isEmpty()) {
+                        Toast.makeText(this,
+                                "Adresse MAC manquante ou invalide "
+                                        + "(format 00:1A:79:12:34:56, "
+                                        + "celle activée par ton "
+                                        + "fournisseur).",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!xtream && !stalker && url.isEmpty()
                             && pendingM3uContent.trim().isEmpty()) {
                         Toast.makeText(this,
                                 "Indique l'adresse de la playlist, ou colle son contenu, ou choisis un fichier.",
@@ -8843,9 +9048,20 @@ public class MainActivity extends Activity {
                     s.useCredentials = useCredentials;
                     s.username = username;
                     s.password = password;
-                    if (xtream) {
+                    if (stalker) {
+                        s.type = StalkerProtocol.TYPE;
+                        s.server = url;
+                        s.mac = mac;
+                        s.xtreamEpg = stalkerEpgCheck.isChecked();
+                        s.m3uUrl = "";
+                        s.m3uContent = "";
+                        s.epgUrl = "";
+                        s.username = "";
+                        s.password = "";
+                    } else if (xtream) {
                         s.type = "xtream";
                         s.server = url;
+                        s.mac = "";
                         s.xtreamEpg = epgCheck.isChecked();
                         s.m3uUrl = "";
                         s.m3uContent = "";
@@ -8856,6 +9072,7 @@ public class MainActivity extends Activity {
                         s.epgUrl = epgUrl;
                         s.m3uContent = pendingM3uContent;
                         s.server = "";
+                        s.mac = "";
                     }
                     if (s.isCleartext()) {
                         Toast.makeText(this, xtream && useCredentials
@@ -9231,11 +9448,16 @@ public class MainActivity extends Activity {
         }
         java.util.Set<String> existing = new java.util.HashSet<>();
         for (Source s : sources) {
-            String url = "xtream".equals(s.type) ? s.server : s.m3uUrl;
+            String url = "xtream".equals(s.type)
+                    || StalkerProtocol.TYPE.equals(s.type)
+                    ? s.server : s.m3uUrl;
+            String identity = StalkerProtocol.TYPE.equals(s.type)
+                    ? s.mac : s.username;
             existing.add(s.type + "|" + (url == null ? ""
                     : url.trim().toLowerCase(java.util.Locale.ROOT))
-                    + "|" + (s.username == null ? ""
-                    : s.username.trim().toLowerCase(java.util.Locale.ROOT)));
+                    + "|" + (identity == null ? ""
+                    : identity.trim().toLowerCase(
+                            java.util.Locale.ROOT)));
         }
         Source firstAdded = null;
         int added = 0;
@@ -9251,8 +9473,10 @@ public class MainActivity extends Activity {
             s.useCredentials = imp.useCredentials;
             s.username = imp.username;
             s.password = imp.password;
-            if ("xtream".equals(imp.type)) {
+            if ("xtream".equals(imp.type)
+                    || StalkerProtocol.TYPE.equals(imp.type)) {
                 s.server = imp.url;
+                s.mac = imp.mac;
                 s.xtreamEpg = imp.xtreamEpg;
             } else {
                 s.m3uUrl = imp.url;
@@ -9482,6 +9706,9 @@ public class MainActivity extends Activity {
         c.seriesId = e.seriesId;
         c.archiveId = e.archiveId;
         c.groupKey = e.groupKey;
+        c.stalkerCmd = e.stalkerCmd;
+        c.stalkerType = e.stalkerType;
+        c.stalkerEpisodes = e.stalkerEpisodes;
         c.seasonNumber = e.season;
         c.episodeNumber = e.episode;
         if (e.durationMs > 0) {
@@ -9702,7 +9929,8 @@ public class MainActivity extends Activity {
         req.displayLimit = displayLimit;
         req.catalog = isCatalogTab();
         req.freeActive = isFreeActive();
-        req.m3u = active != null && !"xtream".equals(active.type);
+        req.m3u = active != null && !"xtream".equals(active.type)
+                && !StalkerProtocol.TYPE.equals(active.type);
         req.favoritesOnly = favoritesOnlyCurrent();
         if (req.favoritesOnly) {
             req.favoriteKeys = "series".equals(tab)
@@ -9915,7 +10143,9 @@ public class MainActivity extends Activity {
                                 + " série(s)" : "");
             }
         } else if (req.catalog && req.source != null
-                && "xtream".equals(req.source.type)) {
+                && ("xtream".equals(req.source.type)
+                        || StalkerProtocol.TYPE.equals(
+                                req.source.type))) {
             scope = req.catalogLoading
                     ? " — catalogue complet en chargement…"
                     : req.catalogComplete
@@ -10014,6 +10244,86 @@ public class MainActivity extends Activity {
                 || u.startsWith("rtsp://");
     }
 
+    /** Chaîne/film/épisode Stalker pas encore résolu :
+     *  le cmd portail doit passer par create_link. */
+    private boolean stalkerUnresolved(Channel channel) {
+        return channel != null
+                && channel.stalkerCmd != null
+                && !channel.stalkerCmd.isEmpty()
+                && !playableUrl(channel.url);
+    }
+
+    private Source sourceForChannel(Channel channel) {
+        if (active != null
+                && active.id.equals(channel.sourceId)) {
+            return active;
+        }
+        for (Source src : sources) {
+            if (src.id.equals(channel.sourceId)) return src;
+        }
+        return active;
+    }
+
+    /** Résout le lien de lecture Stalker (create_link) en
+     *  arrière-plan, puis relance l'action de lecture.
+     *  Échec = message clair du portail, jamais de crash. */
+    private void resolveStalkerThen(Channel channel,
+                                    Runnable proceed) {
+        Source source = sourceForChannel(channel);
+        if (source == null) {
+            showErrorDialog("Flux indisponible",
+                    "Source Stalker introuvable pour « "
+                            + channel.name + " ».");
+            return;
+        }
+        Toast.makeText(this, "Ouverture de " + channel.name
+                + " (portail MAC)…", Toast.LENGTH_SHORT).show();
+        io.execute(() -> {
+            try {
+                String link = StalkerClient.createLink(
+                        source, channel);
+                channel.url = link;
+                runOnUiThread(proceed);
+            } catch (Throwable e) {
+                runOnUiThread(() -> showErrorDialog(
+                        "Lecture refusée par le portail",
+                        e.getMessage() == null
+                                ? "Le portail Stalker n'a pas "
+                                        + "fourni le lien de "
+                                        + "lecture."
+                                : e.getMessage()));
+            }
+        });
+    }
+
+    /** MAC de cet appareil si lisible (Ethernet boîtier
+     *  souvent, Wi-Fi bloqué par Android = placeholder
+     *  rejeté) ; "" sinon, saisie manuelle alors requise. */
+    private String deviceMacAddress() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs =
+                    java.net.NetworkInterface
+                            .getNetworkInterfaces();
+            String fallback = "";
+            while (ifs != null && ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                String mac = StalkerProtocol.formatMacBytes(
+                        ni.getHardwareAddress());
+                if (mac.isEmpty()) continue;
+                String name = ni.getName().toLowerCase(
+                        java.util.Locale.ROOT);
+                if (name.startsWith("eth") || name.startsWith("en")) {
+                    return mac;
+                }
+                if (fallback.isEmpty()) fallback = mac;
+            }
+            return fallback;
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     private void playAt(int pos) {
         try {
             playAtInternal(pos);
@@ -10048,6 +10358,11 @@ public class MainActivity extends Activity {
         }
         if (!chosen.archiveId.isEmpty() && chosen.url.isEmpty()) {
             playArchiveFilm(chosen);
+            return;
+        }
+        if (stalkerUnresolved(chosen)) {
+            resolveStalkerThen(chosen,
+                    () -> launchAt(pos, chosen, handoff));
             return;
         }
         if (!playableUrl(chosen.url)) {
@@ -10305,6 +10620,42 @@ public class MainActivity extends Activity {
     private void schedulePreview(Channel channel, long delayMs) {
         if (!loadGate.previewAllowed()) return;
         if (channel == null || !previewEnabled()) return;
+        if (stalkerUnresolved(channel)) {
+            if (previewChannel != null
+                    && previewChannel.key().equals(channel.key())) {
+                return; // résolution déjà en cours
+            }
+            cancelPendingPreview();
+            stopPreviewPlayer();
+            previewChannel = channel;
+            previewStartedKey = "";
+            previewFailedKey = "";
+            showPreviewInfo(channel, "Aperçu…");
+            Source source = sourceForChannel(channel);
+            io.execute(() -> {
+                try {
+                    channel.url = StalkerClient.createLink(
+                            source, channel);
+                    runOnUiThread(() -> {
+                        if (previewChannel == channel
+                                && "direct".equals(tab)) {
+                            startPreview(channel);
+                        }
+                    });
+                } catch (Throwable e) {
+                    runOnUiThread(() -> {
+                        if (previewChannel == channel) {
+                            previewFailedKey = channel.key();
+                            showPreviewInfo(channel,
+                                    "Aperçu indisponible — le "
+                                            + "portail a refusé le "
+                                            + "lien (MAC ?).");
+                        }
+                    });
+                }
+            });
+            return;
+        }
         if (!playableUrl(channel.url)) {
             stopPreview();
             showPreviewInfo(channel,
@@ -10555,9 +10906,24 @@ public class MainActivity extends Activity {
                 singleTitle, posterPolicy.maxSpecial,
                 posterPolicy.maxCategory, posterPolicy.maxSingle);
         builtCatalogCards = 0;
+        catalogRowHeightPx = estimatedCatalogRowHeightPx();
+        lastCatalogWindowFirst = -1;
+        // 1.6.29 : un emplacement (espaceur) pour CHAQUE
+        // catégorie dès le départ, dans l'ordre des rangées.
+        // Avant, seules les rangées construites existaient
+        // dans le défilement : les catégories suivantes
+        // n'avaient ni hauteur ni cible de focus et pouvaient
+        // rester inatteignables au bas construit (catalogue
+        // perçu incomplet). Hauteur totale = toutes les
+        // catégories ; construction paresseuse bornée
+        // (syncCatalogRowWindow).
         for (int i = 0; i < pendingCatalogRows.size(); i++) {
-            catalogRowStates.add(new CatalogRowState(
-                    pendingCatalogRows.get(i), i));
+            CatalogRowState st = new CatalogRowState(
+                    pendingCatalogRows.get(i), i);
+            st.heightPx = catalogRowHeightPx;
+            st.spacer = makeRowSpacer(catalogRowHeightPx);
+            catalogRowStates.add(st);
+            catalogRowsLayout.addView(st.spacer);
         }
         appendCatalogRows(posterPolicy.initialRows);
         // Détail par défaut : l'affiche au focus si elle existe
@@ -10587,6 +10953,7 @@ public class MainActivity extends Activity {
         }
         // Premier affichage : uniquement les affiches visibles.
         if (catalogScroll != null) {
+            catalogScroll.post(this::syncCatalogRowWindow);
             catalogScroll.post(this::requestVisiblePosters);
             if (savedScrollY > 0) {
                 catalogScroll.post(() -> catalogScroll.scrollTo(
@@ -10614,6 +10981,7 @@ public class MainActivity extends Activity {
         HorizontalScrollView scroller;
         LinearLayout strip;
         View leftSpacer;
+        View rightSpacer;
         View spacer;
         int start;
         int end;
@@ -10629,6 +10997,26 @@ public class MainActivity extends Activity {
     private final List<CatalogRowState> catalogRowStates =
             new ArrayList<>();
     private int catalogFocusedRow = -1;
+    /** Hauteur de rangée estimée (espaceurs catégories). */
+    private int catalogRowHeightPx;
+    /** Première rangée visible au dernier sync fenêtre
+     *  (évite un sync à chaque pixel de défilement). */
+    private int lastCatalogWindowFirst = -1;
+
+    private int estimatedCatalogRowHeightPx() {
+        CatalogLayout metrics = catalogMetrics();
+        return dp(CatalogRowWindow.estimatedRowHeightDp(
+                metrics.compact, metrics.posterHeightDp));
+    }
+
+    private View makeRowSpacer(int heightPx) {
+        View spacer = new View(this);
+        spacer.setFocusable(false);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, heightPx)));
+        return spacer;
+    }
 
     private int cardPitchPx() {
         return dp(catalogMetrics().cardWidthDp) + dp(6);
@@ -10636,10 +11024,11 @@ public class MainActivity extends Activity {
 
     private void updateRowTitle(CatalogRowState st) {
         if (st.title == null) return;
-        int total = st.row.items.size();
-        st.title.setText(total > posterPolicy.cardsPerChunk
-                ? st.row.title + "  (" + st.end + " / " + total + ")"
-                : st.row.title);
+        // Compteur = total réel de la catégorie (1.6.29),
+        // plus la tranche construite « (12 / N) » qui
+        // donnait l'impression d'une catégorie tronquée.
+        st.title.setText(CatalogRowWindow.rowTitle(
+                st.row.title, st.row.items.size()));
     }
 
     private void updateCatalogCounter() {
@@ -10688,6 +11077,17 @@ public class MainActivity extends Activity {
                     st.row.items.get(i), st, i));
             builtCatalogCards++;
         }
+        // Espaceur droit : la largeur défilable = toute la
+        // catégorie (pagination horizontale complète au
+        // tactile comme au D-pad), cartes par tranches.
+        st.rightSpacer = new View(this);
+        st.rightSpacer.setFocusable(false);
+        st.rightSpacer.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                        Math.max(0, st.row.items.size() - st.end)
+                                * cardPitchPx(),
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+        strip.addView(st.rightSpacer);
         scroller.addView(strip);
         if (childIndex >= 0) {
             catalogRowsLayout.addView(rowTitle, childIndex);
@@ -10733,7 +11133,10 @@ public class MainActivity extends Activity {
         if (st.strip != null) {
             for (int i = st.strip.getChildCount() - 1; i >= 0; i--) {
                 View child = st.strip.getChildAt(i);
-                if (child != st.leftSpacer) releaseCardView(child);
+                if (child != st.leftSpacer
+                        && child != st.rightSpacer) {
+                    releaseCardView(child);
+                }
             }
         }
         if (st.title != null) catalogRowsLayout.removeView(st.title);
@@ -10744,11 +11147,9 @@ public class MainActivity extends Activity {
         st.scroller = null;
         st.strip = null;
         st.leftSpacer = null;
-        View spacer = new View(this);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, h));
-        st.spacer = spacer;
-        catalogRowsLayout.addView(spacer,
+        st.rightSpacer = null;
+        st.spacer = makeRowSpacer(h);
+        catalogRowsLayout.addView(st.spacer,
                 Math.max(0, Math.min(childIndex,
                         catalogRowsLayout.getChildCount())));
         st.built = false;
@@ -10762,8 +11163,69 @@ public class MainActivity extends Activity {
         return n;
     }
 
-    /** Fenêtre verticale bornée : recycle les rangées les plus
-     *  éloignées de la zone visible / du focus. */
+    /** Construit une rangée à son emplacement (remplace son
+     *  espaceur, ordre des catégories inchangé). */
+    private void ensureCatalogRowBuilt(CatalogRowState st) {
+        if (st.built) return;
+        if (st.spacer != null) {
+            int childIndex =
+                    catalogRowsLayout.indexOfChild(st.spacer);
+            catalogRowsLayout.removeView(st.spacer);
+            st.spacer = null;
+            buildCatalogRow(st, Math.max(0, childIndex));
+        } else {
+            buildCatalogRow(st, -1);
+        }
+    }
+
+    /** Fenêtre verticale bornée (1.6.29) : construit les
+     *  rangées visibles + préchargement borné (1 rangée
+     *  boîtier faible, 2 sinon) et focus ± 1, recycle les
+     *  rangées construites hors zone élargie en espaceurs
+     *  de même hauteur. Toutes les catégories gardent un
+     *  emplacement : aucune n'est tronquée, le travail par
+     *  sync est borné par PosterPolicy.maxBuiltRows. */
+    private void syncCatalogRowWindow() {
+        if (catalogScroll == null || catalogRowStates.isEmpty()) {
+            return;
+        }
+        int viewport = catalogScroll.getHeight();
+        if (viewport <= 0) return;
+        int rowH = catalogRowHeightPx > 0 ? catalogRowHeightPx
+                : estimatedCatalogRowHeightPx();
+        int scrollY = catalogScroll.getScrollY();
+        int preload = posterPolicy.light ? 1 : 2;
+        int[] build = CatalogRowWindow.buildRange(
+                catalogRowStates.size(), rowH, scrollY, viewport,
+                preload, posterPolicy.maxBuiltRows,
+                catalogFocusedRow);
+        boolean changed = false;
+        for (int i = build[0]; i < build[1]; i++) {
+            CatalogRowState st = catalogRowStates.get(i);
+            if (!st.built) {
+                ensureCatalogRowBuilt(st);
+                changed = true;
+            }
+        }
+        int[] keep = CatalogRowWindow.keepRange(
+                catalogRowStates.size(), rowH, scrollY, viewport,
+                preload, catalogFocusedRow);
+        for (CatalogRowState st : catalogRowStates) {
+            if (st.built && (st.index < keep[0]
+                    || st.index >= keep[1])) {
+                unbuildCatalogRow(st);
+                changed = true;
+            }
+        }
+        recycleCatalogRows();
+        if (changed) {
+            schedulePosterScan();
+            updateCatalogCounter();
+        }
+    }
+
+    /** Plafond dur de rangées construites : recycle les
+     *  plus éloignées du focus / de la zone visible. */
     private void recycleCatalogRows() {
         if (catalogScroll == null) return;
         int guard = 0;
@@ -10780,7 +11242,8 @@ public class MainActivity extends Activity {
                 View anchor = st.title != null ? st.title : st.scroller;
                 if (anchor == null) continue;
                 int top = anchor.getTop();
-                int bottom = top + st.heightPx;
+                int bottom = top + Math.max(st.heightPx,
+                        catalogRowHeightPx);
                 int distance = bottom < scrollY
                         ? scrollY - bottom
                         : top > scrollY + viewport
@@ -10796,78 +11259,139 @@ public class MainActivity extends Activity {
         updateCatalogCounter();
     }
 
-    /** Construit les prochaines rangées (défilement/focus),
-     *  sans aucun plafond d'accès. */
+    /** Premières rangées (premier affichage, avant mesure
+     *  du viewport) : construction bornée immédiate. */
     private void appendCatalogRows(int maxRows) {
         int added = 0;
         for (CatalogRowState st : catalogRowStates) {
             if (added >= maxRows) break;
-            if (st.built || st.spacer != null) continue;
-            buildCatalogRow(st, -1);
+            if (st.built) continue;
+            ensureCatalogRowBuilt(st);
             added++;
         }
-        recycleCatalogRows();
         updateCatalogCounter();
     }
 
-    /** Reconstruit les rangées recyclées proches du haut de la
-     *  zone visible (défilement/focus vers le haut). */
-    private void rebuildRowsAbove() {
-        if (catalogScroll == null) return;
-        int scrollY = catalogScroll.getScrollY();
-        int viewport = Math.max(1, catalogScroll.getHeight());
-        for (CatalogRowState st : catalogRowStates) {
-            if (st.built || st.spacer == null) continue;
-            int top = st.spacer.getTop();
-            if (top + st.heightPx >= scrollY - viewport
-                    && top <= scrollY + viewport) {
-                int childIndex =
-                        catalogRowsLayout.indexOfChild(st.spacer);
-                catalogRowsLayout.removeView(st.spacer);
-                st.spacer = null;
-                buildCatalogRow(st, childIndex);
-            }
-        }
-        recycleCatalogRows();
-    }
-
+    /** Défilement vertical : sync fenêtre seulement quand
+     *  la première rangée visible change (pas à chaque
+     *  pixel, fluidité boîtier faible). */
     private void maybeAppendCatalogRows() {
-        if (catalogScroll == null) return;
-        rebuildRowsAbove();
-        int viewport = catalogScroll.getHeight();
-        if (viewport <= 0) return;
-        int bottom = catalogScroll.getScrollY() + viewport;
-        // Approche du bas construit : tranche suivante, avant
-        // que le défilement/focus ne bute sur le vide.
-        if (bottom >= catalogRowsLayout.getHeight() - viewport) {
-            appendCatalogRows(posterPolicy.rowsPerAppend);
-            schedulePosterScan();
+        if (catalogScroll == null || catalogRowStates.isEmpty()) {
+            return;
         }
+        int rowH = catalogRowHeightPx > 0 ? catalogRowHeightPx
+                : estimatedCatalogRowHeightPx();
+        int first = CatalogRowWindow.firstVisible(
+                catalogRowStates.size(), rowH,
+                catalogScroll.getScrollY());
+        if (first == lastCatalogWindowFirst) return;
+        lastCatalogWindowFirst = first;
+        syncCatalogRowWindow();
     }
 
+    /** Focus D-pad sur une rangée : voisines construites
+     *  d'avance (haut/bas immédiats, sans lag), recyclage
+     *  borné des rangées éloignées. */
     private void maybeAppendForFocusRow(int rowIndex) {
         catalogFocusedRow = rowIndex;
-        // Construire les 2 rangées suivantes avant que le focus
-        // D-pad ne descende dans le vide.
-        int added = 0;
-        for (CatalogRowState st : catalogRowStates) {
-            if (st.index <= rowIndex || st.index > rowIndex + 2) {
-                continue;
-            }
-            if (!st.built && st.spacer == null) {
-                buildCatalogRow(st, -1);
-                added++;
-            } else if (!st.built && st.spacer != null) {
-                int childIndex =
-                        catalogRowsLayout.indexOfChild(st.spacer);
-                catalogRowsLayout.removeView(st.spacer);
-                st.spacer = null;
-                buildCatalogRow(st, childIndex);
-                added++;
+        for (int i = rowIndex - 1; i <= rowIndex + 1; i++) {
+            if (i >= 0 && i < catalogRowStates.size()) {
+                ensureCatalogRowBuilt(catalogRowStates.get(i));
             }
         }
-        if (added > 0) schedulePosterScan();
         recycleCatalogRows();
+        schedulePosterScan();
+    }
+
+    /** Carte construite d'une rangée à un index donné,
+     *  fenêtre horizontale reconstruite par tranche bornée
+     *  si l'index est hors fenêtre (D-pad haut/bas). */
+    private View catalogCardAt(CatalogRowState st, int itemIndex) {
+        ensureCatalogRowBuilt(st);
+        int total = st.row.items.size();
+        if (total == 0) return null;
+        int target = Math.max(0, Math.min(itemIndex, total - 1));
+        if (target < st.start || target >= st.end) {
+            int[] window = CatalogRowWindow.horizontalWindow(
+                    total, posterPolicy.cardsPerChunk,
+                    posterPolicy.maxBuiltCardsPerRow, target,
+                    st.start, st.end);
+            for (int i = st.strip.getChildCount() - 1; i >= 0; i--) {
+                View child = st.strip.getChildAt(i);
+                if (child != st.leftSpacer
+                        && child != st.rightSpacer) {
+                    st.strip.removeViewAt(i);
+                    releaseCardView(child);
+                }
+            }
+            st.start = window[0];
+            st.end = window[1];
+            int insertAt = 1;
+            for (int i = st.start; i < st.end; i++) {
+                st.strip.addView(makePosterCard(
+                        st.row.items.get(i), st, i), insertAt++);
+                builtCatalogCards++;
+            }
+            updateRowSpacers(st);
+            updateRowTitle(st);
+            updateCatalogCounter();
+            schedulePosterScan();
+        }
+        int childIndex = 1 + (target - st.start);
+        return childIndex < st.strip.getChildCount()
+                ? st.strip.getChildAt(childIndex) : null;
+    }
+
+    /** D-pad haut/bas explicite entre rangées (1.6.29) :
+     *  même index (borné à la catégorie cible), rangée
+     *  cible et fenêtre horizontale construites par
+     *  tranches bornées avant le focus — plus de dépendance
+     *  à la recherche géométrique de focus, qui butait sur
+     *  les rangées non construites. Retourne faux seulement
+     *  en haut de la première rangée (focus vers l'en-tête
+     *  par le comportement par défaut). */
+    private boolean moveCatalogFocusRow(CatalogRowState st,
+                                        int itemIndex, int delta) {
+        int targetRow = st.index + delta;
+        if (targetRow < 0) return false;
+        if (targetRow >= catalogRowStates.size()) return true;
+        View card = catalogCardAt(
+                catalogRowStates.get(targetRow), itemIndex);
+        if (card != null) card.requestFocus();
+        return true;
+    }
+
+    /** D-pad gauche/droite explicite dans la rangée :
+     *  pagination horizontale complète, tranche suivante
+     *  construite avant le focus, bords = rester sur place
+     *  (jamais de saut dans une autre rangée). */
+    private boolean moveCatalogFocusCard(CatalogRowState st,
+                                         int itemIndex, int delta) {
+        int target = itemIndex + delta;
+        if (target < 0 || target >= st.row.items.size()) {
+            return true;
+        }
+        View card = catalogCardAt(st, target);
+        if (card != null) card.requestFocus();
+        return true;
+    }
+
+    private void updateRowSpacers(CatalogRowState st) {
+        int pitch = cardPitchPx();
+        if (st.leftSpacer != null) {
+            st.leftSpacer.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            st.start * pitch,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (st.rightSpacer != null) {
+            st.rightSpacer.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            Math.max(0,
+                                    st.row.items.size() - st.end)
+                                    * pitch,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
     }
 
     /** Tranche horizontale suivante (scroll tactile ou focus
@@ -10880,7 +11404,12 @@ public class MainActivity extends Activity {
         int viewport = st.scroller.getWidth();
         if (viewport <= 0) return;
         int right = st.scroller.getScrollX() + viewport;
-        if (right < st.strip.getWidth() - 2 * cardPitchPx()) return;
+        // Bord de la fenêtre CONSTRUITE (la largeur totale
+        // inclut l'espaceur droit = toute la catégorie) :
+        // tranche suivante seulement en approchant ce bord.
+        if (right < st.end * cardPitchPx() - 2 * cardPitchPx()) {
+            return;
+        }
         appendRowChunk(st);
     }
 
@@ -10889,11 +11418,13 @@ public class MainActivity extends Activity {
         int from = st.end;
         int to = Math.min(total, from + posterPolicy.cardsPerChunk);
         for (int i = from; i < to; i++) {
-            st.strip.addView(makePosterCard(st.row.items.get(i), st, i));
+            st.strip.addView(makePosterCard(st.row.items.get(i), st, i),
+                    st.strip.getChildCount() - 1);
             builtCatalogCards++;
         }
         st.end = to;
         trimRowLeft(st);
+        updateRowSpacers(st);
         updateRowTitle(st);
         updateCatalogCounter();
         schedulePosterScan();
@@ -10914,10 +11445,7 @@ public class MainActivity extends Activity {
             st.strip.removeViewAt(1);
             releaseCardView(card);
             st.start++;
-            st.leftSpacer.setLayoutParams(
-                    new LinearLayout.LayoutParams(
-                            st.start * pitch,
-                            ViewGroup.LayoutParams.MATCH_PARENT));
+            updateRowSpacers(st);
         }
     }
 
@@ -10943,9 +11471,7 @@ public class MainActivity extends Activity {
             builtCatalogCards++;
         }
         st.start = from;
-        st.leftSpacer.setLayoutParams(new LinearLayout.LayoutParams(
-                st.start * pitch,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        updateRowSpacers(st);
         // Recycler l'extrême droite si fenêtre dépassée et loin
         // de la zone visible.
         while (st.end - st.start > posterPolicy.maxBuiltCardsPerRow
@@ -10954,12 +11480,15 @@ public class MainActivity extends Activity {
             int right = st.scroller.getScrollX()
                     + st.scroller.getWidth();
             if (lastLeft < right + pitch * 4) break;
-            int lastIndex = st.strip.getChildCount() - 1;
+            // Dernière carte construite (avant l'espaceur droit).
+            int lastIndex = st.strip.getChildCount() - 2;
+            if (lastIndex < 1) break;
             View card = st.strip.getChildAt(lastIndex);
             st.strip.removeViewAt(lastIndex);
             releaseCardView(card);
             st.end--;
         }
+        updateRowSpacers(st);
         updateRowTitle(st);
         updateCatalogCounter();
         schedulePosterScan();
@@ -11209,6 +11738,28 @@ public class MainActivity extends Activity {
                     scroller.post(() -> scroller.smoothScrollTo(
                             Math.max(0, card.getLeft() - dp(12)), 0));
                 }
+            }
+        });
+        // D-pad explicite (1.6.29) : haut/bas entre rangées,
+        // gauche/droite pagination horizontale complète.
+        card.setOnKeyListener((v, keyCode, event) -> {
+            boolean isDpad = keyCode == KeyEvent.KEYCODE_DPAD_UP
+                    || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                    || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
+            if (!isDpad) return false;
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return true;
+            }
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_DPAD_UP:
+                    return moveCatalogFocusRow(rowState, itemIndex, -1);
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    return moveCatalogFocusRow(rowState, itemIndex, 1);
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    return moveCatalogFocusCard(rowState, itemIndex, -1);
+                default:
+                    return moveCatalogFocusCard(rowState, itemIndex, 1);
             }
         });
         card.setOnClickListener(v -> {

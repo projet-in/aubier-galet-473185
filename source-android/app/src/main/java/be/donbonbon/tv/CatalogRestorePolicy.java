@@ -101,6 +101,35 @@ public final class CatalogRestorePolicy {
                 ? 1 : Math.max(1, parallelRequests);
     }
 
+    /**
+     * Parallélisme adaptatif connexion/catalogue (1.6.29) :
+     * sections indépendantes en parallèle borné selon la
+     * mémoire réelle, sans réintroduire le pic Formuler 2 Go
+     * (ancien catalogue + nouveau + requêtes).
+     * <ul>
+     *   <li>appareil faible / démarrage sûr : 1 si ancien
+     *       catalogue en mémoire, 2 au premier chargement
+     *       (parsing en flux, réponses bornées) ;</li>
+     *   <li>appareil normal : 2 en actualisation (ancien
+     *       catalogue conservé), 3 au premier chargement,
+     *       4 si grosse mémoire (classe >= 256 Mio ou
+     *       RAM >= 6 Gio).</li>
+     * </ul>
+     */
+    public static int adaptiveParallelism(boolean safeStartup,
+                                          boolean oldCatalogInMemory,
+                                          long totalRamBytes,
+                                          int memoryClassMb) {
+        boolean weak = safeStartup
+                || (totalRamBytes > 0
+                        && totalRamBytes <= 2_600_000_000L)
+                || (memoryClassMb > 0 && memoryClassMb <= 128);
+        if (weak) return oldCatalogInMemory ? 1 : 2;
+        if (oldCatalogInMemory) return 2;
+        return (memoryClassMb >= 256
+                || totalRamBytes >= 6_000_000_000L) ? 4 : 3;
+    }
+
     /** Une section fraîchement reçue vide ne remplace jamais
      *  une section ancienne non vide (réponse vide/partielle du
      *  fournisseur ≠ catalogue réellement vidé à l'écran). */
