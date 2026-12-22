@@ -71,12 +71,24 @@ li.item .grow{flex:1;min-width:0}
 .seasons{display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px;-webkit-overflow-scrolling:touch}
 .seasons button{flex:0 0 auto;border-radius:999px;background:var(--card)}
 .seasons button.on{background:var(--acc);color:#fff;font-weight:600}
-#player{position:fixed;inset:0;z-index:60;background:#000;display:none;flex-direction:column}
+/* 1.6.16 : image entière toujours visible (sous-titres incrustés
+   compris) : zone lecteur dédiée sous la barre du haut, vidéo en
+   contain strict sans zoom ni recadrage, fond noir letterbox,
+   réserve basse dans l'élément vidéo pour que les contrôles natifs
+   se posent sous l'image plutôt que sur les sous-titres, et
+   safe-area basse du lecteur (barre gestuelle). */
+#player{position:fixed;inset:0;z-index:60;background:#000;display:none;flex-direction:column;box-sizing:border-box;padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
 #player.open{display:flex}
-#player .bar{display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top)) 12px 8px;background:#000}
+#player .bar{flex:0 0 auto;display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;background:#000}
 #player .bar .t{flex:1;font-weight:600;word-break:break-word}
-#player video{flex:1;width:100%;min-height:0;background:#000}
-#playerMsg{color:var(--acc2);padding:8px 14px;font-size:14px;display:none;white-space:pre-wrap}
+#playerMsg{flex:0 0 auto;color:var(--acc2);padding:8px 14px;font-size:14px;display:none;white-space:pre-wrap}
+.playerStage{flex:1 1 auto;position:relative;width:100%;height:100%;min-width:0;min-height:0;max-width:100%;max-height:100%;background:#000;overflow:hidden}
+#player video{position:absolute;inset:0;display:block;width:100%!important;height:100%!important;min-width:0;min-height:0;max-width:100%;max-height:100%;box-sizing:border-box;padding:0 0 28px;background:#000;object-fit:contain!important;object-position:center center;transform:none!important}
+#player video:fullscreen,#player video:-webkit-full-screen{width:100%!important;height:100%!important;max-width:100%;max-height:100%;background:#000;object-fit:contain!important;object-position:center center}
+/* Pistes texte (WebVTT/HLS) : fond lisible ; la position verticale
+   reste pilotée par le navigateur (margin non appliqué à ::cue),
+   la réserve basse ci-dessus dégage la zone des contrôles. */
+#player video::cue,#previewVideo::cue{background:rgba(0,0,0,.78);color:#fff;line-height:1.35}
 .more{width:100%;padding:13px;margin-top:12px}
 .help ol{line-height:1.55;color:var(--txt);padding-left:22px}
 .help p,.help li{color:var(--mut)}
@@ -88,7 +100,7 @@ body{overflow-x:hidden}
 #liveLayout{display:flex;flex-direction:column;gap:12px}
 .previewPane{order:-1;width:100%;position:sticky;top:var(--headerH);z-index:12;background:var(--bg);padding:6px 0 10px}
 .previewBox{position:relative;background:#000;border:2px solid #33291f;border-radius:var(--rad);overflow:hidden;aspect-ratio:16/9;min-height:170px;max-height:34vh;max-height:34dvh;width:100%;cursor:pointer}
-#previewVideo{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+#previewVideo{width:100%!important;height:100%!important;min-width:0;min-height:0;max-width:100%;max-height:100%;object-fit:contain!important;object-position:center center;background:#000;display:block}
 .previewIdle{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--mut);padding:16px;background:#1a130e;line-height:1.4}
 .previewMsg{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.8);color:var(--acc2);padding:8px 12px;font-size:13px;line-height:1.35}
 .previewTitle{font-weight:700;font-size:18px;margin-top:10px;word-break:break-word}
@@ -422,7 +434,7 @@ main{padding:10px 28px 48px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.15</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.16</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -601,7 +613,7 @@ main{padding:10px 28px 48px}
     <button id="btnClosePlayer" class="primary small">Fermer</button>
   </div>
   <div id="playerMsg"></div>
-  <video id="video" playsinline></video>
+  <div class="playerStage"><video id="video" playsinline></video></div>
 </div>
 
 <script id="pure-logic">
@@ -3680,7 +3692,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=15",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=16",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
