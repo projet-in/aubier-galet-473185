@@ -97,9 +97,12 @@ button.favBtn[aria-pressed="true"]{background:#4a3517;color:#ffc53d;border:1px s
    safe-area basse du lecteur (barre gestuelle). */
 #player{position:fixed;inset:0;z-index:60;background:#000;display:none;flex-direction:column;box-sizing:border-box;padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
 #player.open{display:flex}
-#player .bar{flex:0 0 auto;display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;background:#000}
+/* 1.6.21 : barre lecteur en surimpression, s'estompe après ~6 s
+   de lecture, réapparaît au toucher/clic/touche/focus. */
+#player .bar{position:absolute;top:0;left:0;right:0;z-index:62;display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;background:rgba(0,0,0,.72);opacity:1;transform:translateY(0);transition:opacity .4s ease,transform .4s ease,visibility .4s}
+#player .bar.barHidden{opacity:0;transform:translateY(-100%);visibility:hidden;pointer-events:none}
 #player .bar .t{flex:1;font-weight:600;word-break:break-word}
-#playerMsg{flex:0 0 auto;color:var(--acc2);padding:8px 14px;font-size:14px;display:none;white-space:pre-wrap}
+#playerMsg{position:absolute;top:calc(64px + env(safe-area-inset-top,0px));left:0;right:0;z-index:61;color:var(--acc2);padding:8px 14px;font-size:14px;display:none;white-space:pre-wrap;background:rgba(0,0,0,.72)}
 .playerStage{flex:1 1 auto;position:relative;width:100%;height:100%;min-width:0;min-height:0;max-width:100%;max-height:100%;background:#000;overflow:hidden}
 #player video{position:absolute;inset:0;display:block;width:100%!important;height:100%!important;min-width:0;min-height:0;max-width:100%;max-height:100%;box-sizing:border-box;padding:0 0 48px;background:#000;object-fit:contain!important;object-position:center center;transform:none!important}
 #player video:fullscreen,#player video:-webkit-full-screen{width:100%!important;height:100%!important;max-width:100%;max-height:100%;background:#000;object-fit:contain!important;object-position:center center}
@@ -335,7 +338,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.20</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.21</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -533,13 +536,19 @@ main{max-width:none;padding:12px 28px 64px}
     <button id="btnClosePlayer" class="primary small">Fermer</button>
   </div>
   <div id="playerMsg"></div>
-  <div class="playerStage"><video id="video" controls playsinline webkit-playsinline></video></div>
+  <div class="playerStage"><video id="video" tabindex="-1" aria-label="Lecteur vidéo. Touche l’écran ou appuie sur une touche pour afficher les contrôles." controls playsinline webkit-playsinline></video></div>
 </div>
 
 <script id="pure-logic">
 "use strict";
 /* Logique pure, testable hors navigateur (voir tests/). */
 function norm(s){return (s||"").toString().normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();}
+/* Barre lecteur 1.6.21 : estompage ~6 s, jamais pendant pause,
+   chargement, erreur ou message pertinent. */
+var PLAYER_BAR_HIDE_MS=6000;
+function playerBarShouldHide(st){
+  return !!(st&&st.playing&&!st.loading&&!st.error&&!st.message);
+}
 function seriesKey(title){var k=norm(title).replace(/^(the|le|la|les|l|a|an|un|une|des|du|de) /,"");return k;}
 function parseSE(name){
   var n=(name||"").toString(), m;
@@ -1448,7 +1457,7 @@ function purgeSourceFavRecents(favs,recents,sourceId){
 }
 
 if(typeof module!=="undefined"&&module.exports){
-  module.exports={norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
+  module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
     seasonLabel:seasonLabel,seasonsOf:seasonsOf,filterSort:filterSort,iaSearchUrl:iaSearchUrl,
     iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
@@ -3480,6 +3489,86 @@ function startPlayerUrl(it,url,presetTime){
   var p=v.play();if(p&&p.catch)p.catch(function(){});
   pushRecent(it);
 }
+
+/* ---------- Barre lecteur auto-masquée (1.6.21) ---------- */
+var playerBarTimer=null;
+function playerBarEl(){return document.querySelector("#player .bar");}
+function playerBarIsHidden(){
+  var b=playerBarEl();
+  return !b||b.classList.contains("barHidden");
+}
+function schedulePlayerBarHide(){
+  if(playerBarTimer)clearTimeout(playerBarTimer);
+  playerBarTimer=setTimeout(hidePlayerBar,PLAYER_BAR_HIDE_MS);
+}
+function showPlayerBar(focusFirst){
+  if(!$("player").classList.contains("open"))return;
+  var b=playerBarEl();if(!b)return;
+  b.classList.remove("barHidden");
+  b.removeAttribute("aria-hidden");
+  if(focusFirst){
+    try{$("btnClosePlayer").focus({preventScroll:true});}
+    catch(e){try{$("btnClosePlayer").focus();}catch(e2){}}
+  }
+  schedulePlayerBarHide();
+}
+function keepPlayerBar(){
+  if(playerBarTimer)clearTimeout(playerBarTimer);
+  playerBarTimer=null;
+  var b=playerBarEl();
+  if(b){b.classList.remove("barHidden");b.removeAttribute("aria-hidden");}
+}
+function hidePlayerBar(){
+  if(!$("player").classList.contains("open"))return;
+  var v=$("video"),msg=$("playerMsg");
+  var pertinent=msg&&msg.style.display!=="none"&&
+    /impossible|bloqu|format|attente|erreur|refuse/i.test(msg.textContent||"");
+  var loading=v&&v.readyState<3&&!v.paused&&!v.ended;
+  if(!playerBarShouldHide({playing:!!(v&&!v.paused&&!v.ended),
+      loading:loading,error:false,message:pertinent})){
+    /* Chargement/message en cours : re-vérifier ; pause/fin :
+       rester visible jusqu'à la reprise (événement playing). */
+    if(loading||pertinent)schedulePlayerBarHide();
+    return;
+  }
+  var b=playerBarEl();if(!b)return;
+  /* Le focus ne reste jamais dans la barre masquée. */
+  var ae=document.activeElement;
+  if(ae&&ae.closest&&ae.closest("#player .bar")){
+    try{v.focus({preventScroll:true});}catch(e){try{v.focus();}catch(e2){}}
+  }
+  b.classList.add("barHidden");
+  b.setAttribute("aria-hidden","true");
+}
+function bindPlayerBar(){
+  var pl=$("player"),v=$("video"),b=playerBarEl();
+  if(!pl||pl.dataset.barBound)return;
+  pl.dataset.barBound="1";
+  ["pointerdown","touchstart","mousemove"].forEach(function(type){
+    pl.addEventListener(type,function(){showPlayerBar(false);},
+      {passive:true});
+  });
+  if(b)b.addEventListener("focusin",function(){showPlayerBar(false);});
+  document.addEventListener("keydown",function(ev){
+    if(!$("player").classList.contains("open"))return;
+    if(ev.key==="Escape"||ev.key==="BrowserBack"||ev.keyCode===461)return;
+    var wasHidden=playerBarIsHidden();
+    showPlayerBar(wasHidden);
+    /* Barre masquée : première touche de navigation = réaffichage
+       seul, sans zapping ni validation surprise. */
+    if(wasHidden&&/^(Arrow|Enter| )/.test(ev.key||"")){
+      ev.preventDefault();ev.stopPropagation();
+    }
+  },true);
+  v.addEventListener("playing",function(){schedulePlayerBarHide();});
+  v.addEventListener("waiting",function(){showPlayerBar(false);});
+  v.addEventListener("seeking",function(){showPlayerBar(false);});
+  v.addEventListener("pause",function(){
+    if($("player").classList.contains("open"))keepPlayerBar();
+  });
+  v.addEventListener("error",function(){keepPlayerBar();},true);
+  v.addEventListener("ended",function(){keepPlayerBar();});
+}
 function playItem(it,list,idx,presetUrl,presetTime){
   if(loading)return;
   savePlaybackPosition();
@@ -3496,6 +3585,7 @@ function playItem(it,list,idx,presetUrl,presetTime){
   playerReturnFocus=(ae&&ae!==document.body&&document.contains(ae))?ae:
     (document.querySelector(".chan.selected,.cardItem.selected")||null);
   $("player").classList.add("open");
+  bindPlayerBar();showPlayerBar(false);
   $("playerTitle").textContent=it.name;
   var msg=$("playerMsg");msg.style.display="none";msg.textContent="";
   var v=$("video");v.removeAttribute("src");v.load();
@@ -3503,7 +3593,7 @@ function playItem(it,list,idx,presetUrl,presetTime){
   resolveUrl(it).then(function(url){
     startPlayerUrl(it,url,presetTime||0);
   }).catch(function(e){
-    msg.style.display="block";
+    msg.style.display="block";keepPlayerBar();
     msg.textContent=(e&&e.message?e.message:"Lecture impossible.")+"\nSi le flux marche sur Android, Safari bloque peut-être http/CORS ou le format.";
   });
 }
@@ -3528,6 +3618,10 @@ function zap(dir){
    aperçu relancé après le même délai de stabilité. */
 function closePlayer(){
   var v=$("video");v.pause();v.removeAttribute("src");v.load();
+  if(playerBarTimer)clearTimeout(playerBarTimer);
+  playerBarTimer=null;
+  var _b=playerBarEl();
+  if(_b){_b.classList.remove("barHidden");_b.removeAttribute("aria-hidden");}
   savePlaybackPosition();
   currentPlaying=null;resumePendingTarget=0;
   $("player").classList.remove("open");
@@ -4108,7 +4202,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=20",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=21",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
