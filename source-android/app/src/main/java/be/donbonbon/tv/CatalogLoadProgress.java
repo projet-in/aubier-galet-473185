@@ -1,19 +1,27 @@
 package be.donbonbon.tv;
 
+import java.util.Locale;
+
 /**
- * Progression honnête du chargement catalogue (1.6.7 / 1.7.4),
- * logique pure testable hors Android.
+ * Progression honnête du chargement catalogue, logique pure
+ * testable hors Android.
  *
  * Trois sections — Direct, Films, Séries — chargées en
  * arrière-plan (données seulement, jamais les affiches : celles-ci
- * restent paresseuses, voir PosterPolicy). Le pourcentage est le
- * nombre de sections terminées sur trois : aucun faux pourcentage
- * pendant une requête dont on ne connaît pas la taille à l'avance.
- * Depuis 1.6.8 / 1.7.5, l'écran de chargement est bloquant
- * (CatalogLoadGate) : l'interface principale et l'aperçu ne
- * deviennent utilisables qu'une fois les trois sections dans un
- * état terminal, échec compris (signalé, réessai à l'ouverture
- * de l'onglet concerné).
+ * restent paresseuses, voir PosterPolicy). Depuis 1.6.8 / 1.7.5,
+ * l'écran de chargement est bloquant (CatalogLoadGate).
+ *
+ * Depuis 1.6.9 / 1.7.6, la progression est aussi <b>intra-section</b>
+ * et réelle : étape en cours (« réception des chaînes »…), essai
+ * (réessais automatiques, voir CatalogFetch), octets reçus,
+ * entrées déjà lues et temps écoulé, relus chaque seconde. Le
+ * pourcentage combine les sections terminées et, quand le serveur
+ * annonce la taille de la réponse, la fraction déjà reçue de la
+ * section en cours ; sans taille annoncée, aucun faux pourcentage
+ * n'est inventé, mais le détail (octets/entrées/temps) bouge —
+ * jamais plus un « 0 % » muet pendant une minute. Le pourcentage
+ * affiché ne recule jamais pendant un même chargement (un réessai
+ * repart de zéro en octets, pas à l'écran).
  */
 public final class CatalogLoadProgress {
 
@@ -32,57 +40,108 @@ public final class CatalogLoadProgress {
 
     private final int[] states = new int[SECTIONS];
     private final int[] counts = new int[SECTIONS];
+    private final String[] stages = new String[SECTIONS];
+    private final int[] attempts = new int[SECTIONS];
+    private final int[] maxAttempts = new int[SECTIONS];
+    private final long[] bytes = new long[SECTIONS];
+    private final long[] totalBytes = new long[SECTIONS];
+    private final int[] items = new int[SECTIONS];
+    private final long[] startedMs = new long[SECTIONS];
     private boolean active;
+    private int shownPercent;
 
-    public void reset() {
+    public synchronized void reset() {
         for (int i = 0; i < SECTIONS; i++) {
             states[i] = PENDING;
             counts[i] = 0;
+            stages[i] = "";
+            attempts[i] = 0;
+            maxAttempts[i] = 0;
+            bytes[i] = 0;
+            totalBytes[i] = -1;
+            items[i] = 0;
+            startedMs[i] = 0;
         }
         active = true;
+        shownPercent = 0;
     }
 
     public void begin(int section) {
+        begin(section, System.currentTimeMillis());
+    }
+
+    public synchronized void begin(int section, long nowMs) {
         states[section] = LOADING;
+        stages[section] = "";
+        attempts[section] = 0;
+        maxAttempts[section] = 0;
+        bytes[section] = 0;
+        totalBytes[section] = -1;
+        items[section] = 0;
+        startedMs[section] = nowMs;
         active = true;
     }
 
-    public void done(int section, int count) {
+    /**
+     * Détail réel de la section en cours, poussé par le fil de
+     * chargement ou relu depuis {@link CatalogFetch.LiveProgress}
+     * par le minuteur d'écran (chaque seconde).
+     */
+    public synchronized void update(int section, String stage,
+                                    int attempt, int maxAttemptCount,
+                                    long receivedBytes, long total,
+                                    int parsedItems) {
+        if (states[section] != LOADING) return;
+        stages[section] = stage == null ? "" : stage;
+        attempts[section] = Math.max(0, attempt);
+        maxAttempts[section] = Math.max(0, maxAttemptCount);
+        bytes[section] = Math.max(0, receivedBytes);
+        totalBytes[section] = total;
+        items[section] = Math.max(0, parsedItems);
+    }
+
+    /** Étape seule (lecture du cache, organisation…), sans réseau. */
+    public synchronized void stage(int section, String stage) {
+        if (states[section] != LOADING) return;
+        stages[section] = stage == null ? "" : stage;
+    }
+
+    public synchronized void done(int section, int count) {
         states[section] = DONE;
         counts[section] = Math.max(0, count);
     }
 
-    public void error(int section) {
+    public synchronized void error(int section) {
         states[section] = ERROR;
     }
 
-    public void skipped(int section) {
+    public synchronized void skipped(int section) {
         states[section] = SKIPPED;
     }
 
-    public int state(int section) {
+    public synchronized int state(int section) {
         return states[section];
     }
 
-    public boolean isActive() {
+    public synchronized boolean isActive() {
         return active;
     }
 
     /** Toutes les sections sont dans un état terminal. */
-    public boolean isComplete() {
+    public synchronized boolean isComplete() {
         for (int state : states) {
             if (state == PENDING || state == LOADING) return false;
         }
         return true;
     }
 
-    public boolean hasError() {
+    public synchronized boolean hasError() {
         for (int state : states) if (state == ERROR) return true;
         return false;
     }
 
     /** Sections terminées (réussies, en erreur ou sans objet). */
-    public int finishedSections() {
+    public synchronized int finishedSections() {
         int finished = 0;
         for (int state : states) {
             if (state == DONE || state == ERROR || state == SKIPPED) {
@@ -92,14 +151,46 @@ public final class CatalogLoadProgress {
         return finished;
     }
 
-    /** Pourcentage honnête : sections terminées / 3. */
-    public int percent() {
-        return finishedSections() * 100 / SECTIONS;
+    /** Section en cours de chargement, ou -1. */
+    public synchronized int loadingSection() {
+        for (int i = 0; i < SECTIONS; i++) {
+            if (states[i] == LOADING) return i;
+        }
+        return -1;
     }
 
-    /** Libellé français, ex. « Direct ✓ 1 234 · Films en cours… ·
-     *  Séries en attente ». */
+    /**
+     * Pourcentage honnête : sections terminées, plus la fraction
+     * réellement reçue de la section en cours quand le serveur a
+     * annoncé la taille totale. Ne recule jamais pendant un même
+     * chargement (réessai = octets remis à zéro, pas l'écran).
+     */
+    public synchronized int percent() {
+        double done = finishedSections();
+        int loading = loadingSection();
+        if (loading >= 0 && totalBytes[loading] > 0) {
+            double fraction = Math.min(0.99,
+                    (double) bytes[loading] / totalBytes[loading]);
+            done += fraction;
+        }
+        int percent = (int) Math.floor(done * 100 / SECTIONS);
+        if (isComplete()) percent = 100;
+        if (percent > shownPercent) shownPercent = percent;
+        return shownPercent;
+    }
+
+    /** Libellé français des trois sections, sans détail. */
     public String label() {
+        return label(System.currentTimeMillis(), false);
+    }
+
+    /** Libellé avec détail intra-section (étape, essai, octets,
+     *  entrées, temps écoulé) pour la section en cours. */
+    public String label(long nowMs) {
+        return label(nowMs, true);
+    }
+
+    private synchronized String label(long nowMs, boolean detail) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < SECTIONS; i++) {
             if (i > 0) sb.append("  ·  ");
@@ -122,6 +213,76 @@ public final class CatalogLoadProgress {
                     break;
             }
         }
+        if (detail) {
+            String detailText = detailLabel(nowMs);
+            if (!detailText.isEmpty()) {
+                sb.append("\n").append(detailText);
+            }
+        }
         return sb.toString();
+    }
+
+    /**
+     * Ligne de détail de la section en cours, ex. « Direct —
+     * réception des chaînes · essai 2/3 · 2,4 Mio reçus ·
+     * 5 120 entrées · 23 s ». Même serveur muet : l'étape, l'essai
+     * et le temps écoulé bougent chaque seconde. Chaîne vide si
+     * aucune section n'est en cours.
+     */
+    public synchronized String detailLabel(long nowMs) {
+        int section = loadingSection();
+        if (section < 0) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(NAMES[section]);
+        if (!stages[section].isEmpty()) {
+            sb.append(" — ").append(stages[section]);
+        }
+        if (maxAttempts[section] > 1 && attempts[section] > 0) {
+            sb.append(" · essai ").append(attempts[section])
+                    .append("/").append(maxAttempts[section]);
+        }
+        long elapsedMs = startedMs[section] > 0
+                ? Math.max(0, nowMs - startedMs[section]) : 0;
+        if (bytes[section] > 0) {
+            sb.append(" · ").append(formatBytes(bytes[section]))
+                    .append(" reçus");
+            if (totalBytes[section] > 0) {
+                sb.append(" sur ")
+                        .append(formatBytes(totalBytes[section]));
+            }
+        } else if (elapsedMs >= 3_000 && attempts[section] > 0) {
+            sb.append(" · en attente de réponse du serveur");
+        }
+        if (items[section] > 0) {
+            sb.append(" · ").append(formatCount(items[section]))
+                    .append(" entrées");
+        }
+        if (startedMs[section] > 0) {
+            sb.append(" · ").append(formatElapsed(elapsedMs));
+        }
+        return sb.toString();
+    }
+
+    /** « 512 o », « 48 Kio », « 2,4 Mio ». */
+    public static String formatBytes(long value) {
+        if (value < 1024) return value + " o";
+        if (value < 1024L * 1024) {
+            return Math.round(value / 1024.0) + " Kio";
+        }
+        return String.format(Locale.FRANCE, "%.1f Mio",
+                value / (1024.0 * 1024.0));
+    }
+
+    /** Regroupement des milliers à la française. */
+    public static String formatCount(int value) {
+        return String.format(Locale.FRANCE, "%,d", value);
+    }
+
+    /** « 23 s », « 1 min 05 s ». */
+    public static String formatElapsed(long elapsedMs) {
+        long seconds = Math.max(0, elapsedMs) / 1000;
+        if (seconds < 60) return seconds + " s";
+        return String.format(Locale.FRANCE, "%d min %02d s",
+                seconds / 60, seconds % 60);
     }
 }

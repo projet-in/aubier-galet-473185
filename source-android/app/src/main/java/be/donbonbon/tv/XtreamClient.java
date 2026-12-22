@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Client Xtream Codes (player_api.php) vers le serveur choisi par
@@ -60,36 +61,76 @@ public final class XtreamClient {
     }
 
     public static Result load(Source s) throws Exception {
+        return load(s, null, null, null);
+    }
+
+    /**
+     * Chargement Direct Xtream (1.6.9 / 1.7.6) : chaque requête
+     * (compte, catégories, chaînes) a ses délais courts, ses
+     * réessais limités et sa progression réelle — un serveur qui
+     * ne répond pas ne fige plus l'écran à 0 %. Un refus
+     * d'identifiants n'est jamais réessayé.
+     */
+    public static Result load(Source s, CatalogFetch.LiveProgress live,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener)
+            throws Exception {
         // Vérification du compte (petite réponse, borne dure, aucun
         // identifiant affiché).
-        String authJson = Net.getText(
-                XtreamUrls.apiUrl(s.server, s.username, s.password, ""), 200_000);
-        JSONObject auth = new JSONObject(authJson);
-        JSONObject userInfo = auth.optJSONObject("user_info");
-        if (userInfo != null) {
-            int authOk = userInfo.optInt("auth", 0);
-            String status = userInfo.optString("status", "");
-            if (authOk == 0) {
-                boolean noCredentials = !s.useCredentials
-                        && !XtreamUrls.hasEmbeddedCredentials(s.server);
-                throw new Exception(noCredentials
-                        ? "Accès Xtream sans identifiants refusé par le "
-                                + "serveur. Modifie la source et coche "
-                                + "« Utiliser des identifiants » si ton "
-                                + "fournisseur en exige."
-                        : "Identifiants refusés par le serveur Xtream.");
-            }
-            if (!status.isEmpty() && !"Active".equalsIgnoreCase(status)) {
-                throw new Exception("Compte Xtream non actif (statut : " + status + ").");
-            }
-        }
+        CatalogFetch.withRetry("Direct", "vérification du compte",
+                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener,
+                (attempt, max) -> {
+                    if (live != null) {
+                        live.beginStage("vérification du compte",
+                                attempt, max);
+                    }
+                    String authJson = Net.getText(
+                            XtreamUrls.apiUrl(s.server, s.username,
+                                    s.password, ""),
+                            200_000, CatalogFetch.CONNECT_TIMEOUT_MS,
+                            CatalogFetch.READ_TIMEOUT_MS, live);
+                    JSONObject auth = new JSONObject(authJson);
+                    JSONObject userInfo = auth.optJSONObject("user_info");
+                    if (userInfo != null) {
+                        int authOk = userInfo.optInt("auth", 0);
+                        String status = userInfo.optString("status", "");
+                        if (authOk == 0) {
+                            boolean noCredentials = !s.useCredentials
+                                    && !XtreamUrls
+                                            .hasEmbeddedCredentials(
+                                                    s.server);
+                            throw new CatalogFetch.NonRetryableException(
+                                    noCredentials
+                                            ? "Accès Xtream sans "
+                                                    + "identifiants refusé "
+                                                    + "par le serveur. "
+                                                    + "Modifie la source et "
+                                                    + "coche « Utiliser des "
+                                                    + "identifiants » si ton "
+                                                    + "fournisseur en exige."
+                                            : "Identifiants refusés par "
+                                                    + "le serveur Xtream.");
+                        }
+                        if (!status.isEmpty()
+                                && !"Active".equalsIgnoreCase(status)) {
+                            throw new CatalogFetch.NonRetryableException(
+                                    "Compte Xtream non actif (statut : "
+                                            + status + ").");
+                        }
+                    }
+                    return Boolean.TRUE;
+                });
 
         Result result = new Result();
-        result.liveCategories = categories(s, "get_live_categories");
-        StreamsResult live = streams(s, "get_live_streams",
-                result.liveCategories, false, MAX_LIVE, "");
-        result.live = live.channels;
-        if (live.truncated) {
+        result.liveCategories = categories(s, "get_live_categories",
+                "Direct", "catégories du direct",
+                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener);
+        StreamsResult liveStreams = streams(s, "get_live_streams",
+                result.liveCategories, false, MAX_LIVE, "",
+                "Direct", "réception des chaînes",
+                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener);
+        result.live = liveStreams.channels;
+        if (liveStreams.truncated) {
             result.warning = "Catalogue direct très volumineux : seules les "
                     + MAX_LIVE + " premières chaînes sont chargées.";
         }
@@ -99,13 +140,27 @@ public final class XtreamClient {
         // se charge à la demande, par catégorie, quand l'utilisateur
         // ouvre l'onglet Films ou Séries. Best-effort : un fournisseur
         // sans VOD/séries ne bloque pas le direct.
+        // Catégories films/séries : best-effort, réessais réduits
+        // pour ne pas retarder le Direct si l'étape traîne ; leur
+        // échec est journalisé (sanitisé) par l'écouteur.
         try {
-            result.vodCategories = categories(s, "get_vod_categories");
+            result.vodCategories = categories(s, "get_vod_categories",
+                    "Direct", "catégories films",
+                    CatalogFetch.MAX_ATTEMPTS_OPTIONAL, live,
+                    cancelled, listener);
+        } catch (CatalogFetch.CancelledException e) {
+            throw e;
         } catch (Exception ignored) {
             result.vodCategories = new HashMap<>();
         }
         try {
-            result.seriesCategories = categories(s, "get_series_categories");
+            result.seriesCategories = categories(s,
+                    "get_series_categories", "Direct",
+                    "catégories séries",
+                    CatalogFetch.MAX_ATTEMPTS_OPTIONAL, live,
+                    cancelled, listener);
+        } catch (CatalogFetch.CancelledException e) {
+            throw e;
         } catch (Exception ignored) {
             result.seriesCategories = new HashMap<>();
         }
@@ -115,20 +170,64 @@ public final class XtreamClient {
     /** Films d'une catégorie (ou tous si categoryId vide), à la demande. */
     public static List<Channel> loadVod(Source s, Map<String, String> cats,
                                         String categoryId) throws Exception {
-        return streams(s, "get_vod_streams", cats, true, MAX_VOD, categoryId)
+        return loadVod(s, cats, categoryId, null, null, null);
+    }
+
+    public static List<Channel> loadVod(Source s, Map<String, String> cats,
+                                        String categoryId,
+                                        CatalogFetch.LiveProgress live,
+                                        BooleanSupplier cancelled,
+                                        CatalogFetch.Listener listener)
+            throws Exception {
+        return streams(s, "get_vod_streams", cats, true, MAX_VOD,
+                categoryId, "Films", "réception des films",
+                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener)
                 .channels;
     }
 
     /** Séries d'une catégorie (ou toutes si vide), à la demande, bornées. */
     public static List<Channel> loadSeries(Source s, Map<String, String> cats,
                                            String categoryId) throws Exception {
+        return loadSeries(s, cats, categoryId, null, null, null);
+    }
+
+    public static List<Channel> loadSeries(Source s, Map<String, String> cats,
+                                           String categoryId,
+                                           CatalogFetch.LiveProgress live,
+                                           BooleanSupplier cancelled,
+                                           CatalogFetch.Listener listener)
+            throws Exception {
+        return CatalogFetch.withRetry("Séries",
+                "réception des séries", CatalogFetch.MAX_ATTEMPTS,
+                live, cancelled, listener, (attempt, max) -> {
+                    if (live != null) {
+                        live.beginStage("réception des séries",
+                                attempt, max);
+                    }
+                    return loadSeriesOnce(s, cats, categoryId, live);
+                });
+    }
+
+    private static List<Channel> loadSeriesOnce(
+            Source s, Map<String, String> cats, String categoryId,
+            CatalogFetch.LiveProgress live) throws Exception {
         List<Channel> out = new ArrayList<>();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 "get_series", "category_id", categoryId);
-        try (Net.Response response = Net.open(url);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
              JsonReader reader = new JsonReader(new InputStreamReader(
-                     Net.bounded(response.stream, MAX_CATALOG_BYTES),
+                     Net.bounded(CatalogFetch.deadlineStream(
+                             response.stream,
+                             System.currentTimeMillis()
+                                     + CatalogFetch.DEADLINE_LARGE_MS),
+                             MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8))) {
+            if (live != null) {
+                live.attachStream(response.contentLength,
+                        response::bytesRead);
+            }
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
@@ -204,20 +303,38 @@ public final class XtreamClient {
                         year, releaseDate, c.name);
                 c.rating = CatalogFilter.parseRating(rating, rating5);
                 out.add(c);
+                if (live != null && out.size() % 250 == 0) {
+                    live.setItems(out.size());
+                }
             }
         }
+        if (live != null) live.setItems(out.size());
         return out;
     }
 
     /** Épisodes d'une série (get_series_info), bornés, triés saison/épisode. */
     public static List<Channel> loadSeriesEpisodes(Source s, Channel series)
             throws Exception {
+        return CatalogFetch.withRetry("Séries",
+                "réception des épisodes",
+                CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null, null, null,
+                (attempt, max) -> loadSeriesEpisodesOnce(s, series));
+    }
+
+    private static List<Channel> loadSeriesEpisodesOnce(
+            Source s, Channel series) throws Exception {
         List<Channel> out = new ArrayList<>();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 "get_series_info", "series_id", series.seriesId);
-        try (Net.Response response = Net.open(url);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
              JsonReader reader = new JsonReader(new InputStreamReader(
-                     Net.bounded(response.stream, MAX_CATALOG_BYTES),
+                     Net.bounded(CatalogFetch.deadlineStream(
+                             response.stream,
+                             System.currentTimeMillis()
+                                     + CatalogFetch.DEADLINE_LARGE_MS),
+                             MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8))) {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
@@ -372,13 +489,27 @@ public final class XtreamClient {
      */
     public static List<ReplayItem> loadReplayListings(Source s, Channel channel)
             throws Exception {
+        return CatalogFetch.withRetry("Direct",
+                "réception du replay",
+                CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null, null, null,
+                (attempt, max) -> loadReplayListingsOnce(s, channel));
+    }
+
+    private static List<ReplayItem> loadReplayListingsOnce(
+            Source s, Channel channel) throws Exception {
         List<ReplayItem> out = new ArrayList<>();
         if (channel.streamId == null || channel.streamId.isEmpty()) return out;
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 "get_simple_data_table", "stream_id", channel.streamId);
-        try (Net.Response response = Net.open(url);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
              JsonReader reader = new JsonReader(new InputStreamReader(
-                     Net.bounded(response.stream, 32L * 1024 * 1024),
+                     Net.bounded(CatalogFetch.deadlineStream(
+                             response.stream,
+                             System.currentTimeMillis()
+                                     + CatalogFetch.DEADLINE_SMALL_MS),
+                             32L * 1024 * 1024),
                      StandardCharsets.UTF_8))) {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
@@ -516,15 +647,40 @@ public final class XtreamClient {
         boolean truncated = false;
     }
 
-    /** Catégories lues en flux JSON, bornées. */
-    private static Map<String, String> categories(Source s, String action)
+    /** Catégories lues en flux JSON, bornées, avec réessais. */
+    private static Map<String, String> categories(
+            Source s, String action, String section, String stage,
+            int maxAttempts, CatalogFetch.LiveProgress live,
+            BooleanSupplier cancelled, CatalogFetch.Listener listener)
+            throws Exception {
+        return CatalogFetch.withRetry(section, stage, maxAttempts,
+                live, cancelled, listener, (attempt, max) -> {
+                    if (live != null) {
+                        live.beginStage(stage, attempt, max);
+                    }
+                    return categoriesOnce(s, action, live);
+                });
+    }
+
+    private static Map<String, String> categoriesOnce(
+            Source s, String action, CatalogFetch.LiveProgress live)
             throws Exception {
         Map<String, String> map = new HashMap<>();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password, action);
-        try (Net.Response response = Net.open(url);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
              JsonReader reader = new JsonReader(new InputStreamReader(
-                     Net.bounded(response.stream, MAX_CATALOG_BYTES),
+                     Net.bounded(CatalogFetch.deadlineStream(
+                             response.stream,
+                             System.currentTimeMillis()
+                                     + CatalogFetch.DEADLINE_SMALL_MS),
+                             MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8))) {
+            if (live != null) {
+                live.attachStream(response.contentLength,
+                        response::bytesRead);
+            }
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
@@ -548,8 +704,12 @@ public final class XtreamClient {
                 }
                 reader.endObject();
                 if (!id.isEmpty()) map.put(id, name);
+                if (live != null && map.size() % 250 == 0) {
+                    live.setItems(map.size());
+                }
             }
         }
+        if (live != null) live.setItems(map.size());
         return map;
     }
 
@@ -558,17 +718,44 @@ public final class XtreamClient {
      * contient que les entrées conservées (plafonnées), jamais la réponse
      * brute complète.
      */
-    private static StreamsResult streams(Source s, String action,
-                                         Map<String, String> cats, boolean vod,
-                                         int maxEntries, String categoryId)
+    private static StreamsResult streams(
+            Source s, String action, Map<String, String> cats,
+            boolean vod, int maxEntries, String categoryId,
+            String section, String stage, int maxAttempts,
+            CatalogFetch.LiveProgress live,
+            BooleanSupplier cancelled, CatalogFetch.Listener listener)
             throws Exception {
+        return CatalogFetch.withRetry(section, stage, maxAttempts,
+                live, cancelled, listener, (attempt, max) -> {
+                    if (live != null) {
+                        live.beginStage(stage, attempt, max);
+                    }
+                    return streamsOnce(s, action, cats, vod,
+                            maxEntries, categoryId, live);
+                });
+    }
+
+    private static StreamsResult streamsOnce(
+            Source s, String action, Map<String, String> cats,
+            boolean vod, int maxEntries, String categoryId,
+            CatalogFetch.LiveProgress live) throws Exception {
         StreamsResult result = new StreamsResult();
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 action, "category_id", categoryId);
-        try (Net.Response response = Net.open(url);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
              JsonReader reader = new JsonReader(new InputStreamReader(
-                     Net.bounded(response.stream, MAX_CATALOG_BYTES),
+                     Net.bounded(CatalogFetch.deadlineStream(
+                             response.stream,
+                             System.currentTimeMillis()
+                                     + CatalogFetch.DEADLINE_LARGE_MS),
+                             MAX_CATALOG_BYTES),
                      StandardCharsets.UTF_8))) {
+            if (live != null) {
+                live.attachStream(response.contentLength,
+                        response::bytesRead);
+            }
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_ARRAY) {
                 reader.skipValue();
@@ -681,8 +868,13 @@ public final class XtreamClient {
                             s.server, s.username, s.password, streamId);
                 }
                 result.channels.add(c);
+                if (live != null
+                        && result.channels.size() % 250 == 0) {
+                    live.setItems(result.channels.size());
+                }
             }
         }
+        if (live != null) live.setItems(result.channels.size());
         return result;
     }
 

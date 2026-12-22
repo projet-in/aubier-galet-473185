@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.8 (versionCode 16)
+- Version : 1.6.9 (versionCode 17)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,32 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.9
+
+- Correctif chargement catalogue bloqué à « 0 % » (retour
+  smartphone : écran bloquant muet plus d'une minute quand une
+  requête ne répond pas). Progression réelle intra-section,
+  relue chaque seconde : étape en cours (vérification du compte,
+  réception des chaînes/films/séries, playlist, source gratuite
+  partie par partie…), essai en cours, octets reçus (sur le total
+  annoncé quand le serveur le donne), entrées déjà lues, temps
+  écoulé. Le pourcentage intègre la fraction réellement reçue
+  quand la taille est annoncée et ne recule jamais au réessai.
+- Chaque requête catalogue est bornée : connexion 8 s, lecture
+  20 s sans données (un gros catalogue qui coule n'est pas coupé),
+  date limite par essai contre les flux au compte-gouttes,
+  réessai automatique limité (3 essais, 2 pour les étapes
+  optionnelles) sur les échecs transitoires seulement — jamais
+  sur un refus d'identifiants ou un HTTP 4xx. Annulation par
+  Retour respectée entre essais. Échec final : message clair
+  (section, étape, essais, durée), catalogue local/ancien
+  conservé quand il existe, échec Films/Séries signalé dans le
+  statut. Journal du catalogue sanitisé (section, étape, essai,
+  durée, erreur, code HTTP ; jamais d'URL ni d'identifiant),
+  consultable dans Mes sources. EPG, Internet Archive et
+  vérification de mise à jour restent différés après le
+  catalogue et sont eux aussi bornés en délai.
 
 ## Nouveauté 1.6.8
 

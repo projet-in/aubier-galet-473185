@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
+import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
 /**
@@ -54,13 +55,27 @@ public final class M3uParser {
 
     /** Parse un flux réseau/fichier sans le charger entièrement en mémoire. */
     public static Result parse(InputStream in) throws IOException {
+        return parse(in, null);
+    }
+
+    /** Comme {@link #parse(InputStream)}, avec progression réelle :
+     *  {@code onItems} reçoit le nombre d'entrées déjà lues, tous
+     *  les 250 ajouts et à la fin (écran de chargement, 1.6.9). */
+    public static Result parse(InputStream in, IntConsumer onItems)
+            throws IOException {
         Reader reader = new BufferedReader(
                 new InputStreamReader(in, StandardCharsets.UTF_8), 32768);
-        return parse(reader);
+        return parse(reader, onItems);
     }
 
     /** Parse ligne par ligne depuis un Reader, avec bornes. */
     public static Result parse(Reader reader) throws IOException {
+        return parse(reader, null);
+    }
+
+    /** Comme {@link #parse(Reader)}, avec progression en entrées. */
+    public static Result parse(Reader reader, IntConsumer onItems)
+            throws IOException {
         Result result = new Result();
         BoundedLineReader lines = new BoundedLineReader(reader);
         String pendingName = null;
@@ -159,6 +174,10 @@ public final class M3uParser {
                     channel.vod = true;
                 }
                 result.channels.add(channel);
+                if (onItems != null
+                        && result.channels.size() % 250 == 0) {
+                    onItems.accept(result.channels.size());
+                }
                 pendingName = null;
                 pendingLogo = "";
                 pendingGroup = "";
@@ -168,6 +187,7 @@ public final class M3uParser {
                 pendingCatchupDays = 0;
             }
         }
+        if (onItems != null) onItems.accept(result.channels.size());
         return result;
     }
 

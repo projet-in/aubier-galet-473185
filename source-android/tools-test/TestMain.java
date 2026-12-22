@@ -3,7 +3,9 @@ import be.donbonbon.tv.CatalogFilter;
 import be.donbonbon.tv.CatalogLayout;
 import be.donbonbon.tv.PreviewPolicy;
 import be.donbonbon.tv.PosterPolicy;
+import be.donbonbon.tv.CatalogFetch;
 import be.donbonbon.tv.CatalogLoadProgress;
+import be.donbonbon.tv.Net;
 import be.donbonbon.tv.CatalogLoadGate;
 import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
@@ -65,6 +67,8 @@ public class TestMain {
         testPosterPolicy();
         testCatalogLoadProgress();
         testCatalogLoadGate();
+        testCatalogFetch();
+        testCatalogSlowServer();
         testCatalogCacheCodec();
         testRefonteStructure();
         testSourceCredentials();
@@ -753,7 +757,7 @@ public class TestMain {
                 main.contains("setHeaderSource(active.displayLabel())")
                         && main.contains("setHeaderSource(free.displayLabel())"));
         check("Gratuit UI: chargement borné, échec partiel non fatal",
-                main.contains("loadFreeSourceParts()")
+                main.contains("loadFreeSourceParts(generation)")
                         && main.contains("FreeSource.Part.failure(spec)")
                         && main.contains("64L * 1024 * 1024"));
     }
@@ -1813,6 +1817,433 @@ public class TestMain {
                         && !main.contains("displayCachedCatalog"));
     }
 
+
+
+    // ---------------- Catalogue borné/réessayé (1.6.9)
+    // Régression smartphone : écran bloquant à « 0 % » plus d'une
+    // minute quand une requête ne répond pas. Ici : délais courts,
+    // réessais limités, progression réelle, journal sanitisé.
+    private static void testCatalogFetch() throws Exception {
+        // Réessai après délais dépassés, puis succès.
+        int[] attempts = {0};
+        java.util.List<Long> pauses = new java.util.ArrayList<>();
+        String value = CatalogFetch.withRetry("Direct",
+                "réception des chaînes", CatalogFetch.MAX_ATTEMPTS,
+                null, null, null, CatalogFetch.SYSTEM_CLOCK,
+                pauses::add, (attempt, max) -> {
+                    attempts[0]++;
+                    if (attempt < 3) {
+                        throw new java.net.SocketTimeoutException(
+                                "muet");
+                    }
+                    return "ok";
+                });
+        check("Fetch: succès au 3e essai après 2 délais dépassés",
+                "ok".equals(value) && attempts[0] == 3);
+        check("Fetch: pauses croissantes entre essais (1,5 s, 4 s)",
+                pauses.equals(java.util.Arrays.asList(1500L, 4000L)));
+
+        // HTTP 401 : jamais réessayé, message clair sans URL.
+        attempts[0] = 0;
+        try {
+            CatalogFetch.withRetry("Direct", "vérification du compte",
+                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        attempts[0]++;
+                        throw new Net.HttpException(401);
+                    });
+            check("Fetch: HTTP 401 lève un échec", false);
+        } catch (CatalogFetch.FailureException e) {
+            check("Fetch: HTTP 401 non réessayé, code conservé",
+                    attempts[0] == 1 && e.httpCode == 401
+                            && e.getMessage().contains("HTTP 401"));
+        }
+
+        // HTTP 503 : transitoire, réessayé.
+        attempts[0] = 0;
+        value = CatalogFetch.withRetry("Films", "réception des films",
+                CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                (attempt, max) -> {
+                    attempts[0]++;
+                    if (attempt == 1) throw new Net.HttpException(503);
+                    return "ok";
+                });
+        check("Fetch: HTTP 503 réessayé puis succès",
+                "ok".equals(value) && attempts[0] == 2);
+
+        // Épuisement : 3 essais, journal sanitisé (ni URL ni secret
+        // présents dans le message d'exception d'origine).
+        java.util.List<String> journal = new java.util.ArrayList<>();
+        CatalogFetch.Listener listener = new CatalogFetch.Listener() {
+            @Override
+            public void onRetry(String section, String stage,
+                                int attempt, int max, long durationMs,
+                                Throwable error, long nextDelayMs) {
+                journal.add(CatalogFetch.logLine("reessai", section,
+                        stage, attempt, max, durationMs, error));
+            }
+
+            @Override
+            public void onFailure(String section, String stage,
+                                  int att, long durationMs,
+                                  Throwable error) {
+                journal.add(CatalogFetch.logLine("echec", section,
+                        stage, att, att, durationMs, error));
+            }
+        };
+        try {
+            CatalogFetch.withRetry("Direct", "réception des chaînes",
+                    CatalogFetch.MAX_ATTEMPTS, null, null, listener,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        throw new java.net.SocketTimeoutException(
+                                "http://serveur.exemple/player_api.php"
+                                        + "?username=secretuser"
+                                        + "&password=secretpass");
+                    });
+            check("Fetch: serveur muet lève un échec borné", false);
+        } catch (CatalogFetch.FailureException e) {
+            check("Fetch: échec après 3 essais, message clair",
+                    e.attempts == 3
+                            && e.getMessage().contains("Direct")
+                            && e.getMessage().contains("3 essais")
+                            && e.getMessage().contains(
+                                    "réception des chaînes"));
+            check("Fetch: ni URL ni identifiant dans le message",
+                    !e.getMessage().contains("serveur.exemple")
+                            && !e.getMessage().contains("secret"));
+        }
+        check("Fetch: journal sanitisé (section/étape/essai/durée)",
+                journal.size() == 3
+                        && journal.get(2).contains("section=Direct")
+                        && journal.get(2).contains("essai=3/3")
+                        && journal.get(2).contains(
+                                "erreur=SocketTimeoutException")
+                        && journal.stream().noneMatch(
+                                line -> line.contains("secret")
+                                        || line.contains("http://")));
+
+        // Annulation (Retour) entre essais : aucun nouvel essai.
+        attempts[0] = 0;
+        boolean[] cancelled = {false};
+        try {
+            CatalogFetch.withRetry("Direct", "réception des chaînes",
+                    CatalogFetch.MAX_ATTEMPTS, null,
+                    () -> cancelled[0], null,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        attempts[0]++;
+                        cancelled[0] = true;
+                        throw new java.net.SocketTimeoutException(
+                                "muet");
+                    });
+            check("Fetch: annulation lève CancelledException", false);
+        } catch (CatalogFetch.CancelledException e) {
+            check("Fetch: annulation respectée, pas de réessai",
+                    attempts[0] == 1);
+        }
+
+        // Refus d'identifiants : jamais réessayé, message conservé.
+        attempts[0] = 0;
+        try {
+            CatalogFetch.withRetry("Direct", "vérification du compte",
+                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        attempts[0]++;
+                        throw new CatalogFetch.NonRetryableException(
+                                "Identifiants refusés par le serveur "
+                                        + "Xtream.");
+                    });
+            check("Fetch: refus identifiants lève un échec", false);
+        } catch (CatalogFetch.NonRetryableException e) {
+            check("Fetch: refus identifiants non réessayé",
+                    attempts[0] == 1
+                            && e.getMessage().contains("Identifiants"));
+        }
+
+        // Date limite : flux au compte-gouttes coupé proprement.
+        long[] fakeNow = {1_000};
+        InputStream trickle = CatalogFetch.deadlineStream(
+                new ByteArrayInputStream(new byte[100]),
+                2_000, () -> fakeNow[0]);
+        trickle.read();
+        fakeNow[0] = 3_000;
+        boolean deadlineHit = false;
+        try {
+            trickle.read();
+        } catch (CatalogFetch.DeadlineException e) {
+            deadlineHit = true;
+        }
+        check("Fetch: date limite coupe un flux qui traîne",
+                deadlineHit);
+
+        // Progression intra-section réelle.
+        CatalogLoadProgress progress = new CatalogLoadProgress();
+        progress.reset();
+        long t0 = 1_000_000L;
+        progress.begin(CatalogLoadProgress.DIRECT, t0);
+        progress.update(CatalogLoadProgress.DIRECT,
+                "réception des chaînes", 2, 3,
+                2_500_000, 5_000_000, 5120);
+        String detail = progress.detailLabel(t0 + 23_000);
+        check("Progression: détail étape/essai/octets/entrées/temps",
+                detail.contains("réception des chaînes")
+                        && detail.contains("essai 2/3")
+                        && detail.contains("Mio reçus")
+                        && detail.contains("5")
+                        && detail.contains("entrées")
+                        && detail.contains("23 s"));
+        check("Progression: fraction reçue dans le pourcentage",
+                progress.percent() == 16);
+        // Réessai : octets remis à zéro, pourcentage sans recul.
+        progress.update(CatalogLoadProgress.DIRECT,
+                "réception des chaînes", 3, 3, 0, 5_000_000, 0);
+        check("Progression: jamais de recul au réessai",
+                progress.percent() == 16);
+        // Serveur muet : le détail bouge avec le temps, jamais muet.
+        String waiting5 = progress.detailLabel(t0 + 5_000);
+        String waiting65 = progress.detailLabel(t0 + 65_000);
+        check("Progression: attente serveur visible et temps qui passe",
+                waiting5.contains("en attente de réponse")
+                        && waiting65.contains("1 min 05 s")
+                        && !waiting5.equals(waiting65));
+        check("Progression: libellé complet contient le détail",
+                progress.label(t0 + 23_000)
+                        .contains("réception des chaînes"));
+
+        // Compteur vivant : octets tirés pendant le parsing.
+        CatalogFetch.LiveProgress live = new CatalogFetch.LiveProgress();
+        live.beginStage("réception des films", 1, 3);
+        long[] counter = {123_456};
+        live.attachStream(1_000_000, () -> counter[0]);
+        live.setItems(750);
+        check("Progression: compteur vivant octets/entrées/étape",
+                live.bytes() == 123_456 && live.totalBytes() == 1_000_000
+                        && live.items() == 750
+                        && live.attempt() == 1);
+
+        // Parseur M3U : entrées lues signalées pendant le parsing.
+        StringBuilder m3u = new StringBuilder("#EXTM3U\n");
+        for (int i = 0; i < 600; i++) {
+            m3u.append("#EXTINF:-1,Chaîne ").append(i).append("\n")
+                    .append("http://exemple.invalid/").append(i)
+                    .append(".ts\n");
+        }
+        java.util.List<Integer> itemReports = new java.util.ArrayList<>();
+        M3uParser.Result parsed = M3uParser.parse(
+                new java.io.StringReader(m3u.toString()),
+                itemReports::add);
+        check("Progression: M3U signale les entrées lues (250/500/600)",
+                parsed.channels.size() == 600
+                        && itemReports.equals(
+                                java.util.Arrays.asList(250, 500, 600)));
+
+        // Structure : minuteur, détail, journal, différés, bornes.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "XtreamClient.java"));
+        check("Structure: minuteur d'écran 1 s + ligne de détail",
+                main.contains("catalogTicker")
+                        && main.contains("postDelayed(this, 1000)")
+                        && main.contains("loadingDetail")
+                        && main.contains("detailLabel("));
+        check("Structure: journal catalogue sanitisé consultable",
+                main.contains("catalogue.txt")
+                        && main.contains("Journal du catalogue")
+                        && main.contains("CatalogFetch.logLine("));
+        check("Structure: EPG et mise à jour différés après catalogue",
+                main.contains("pendingEpgLoad")
+                        && main.contains("pendingUpdateCheck")
+                        && main.contains("finishCatalogBlocking"));
+        check("Structure: Xtream sans délai par défaut de 60 s",
+                !xtream.contains("Net.open(url)")
+                        && xtream.contains("CONNECT_TIMEOUT_MS")
+                        && xtream.contains("READ_TIMEOUT_MS")
+                        && xtream.contains("withRetry"));
+        check("Structure: source gratuite bornée par playlist",
+                main.contains("loadFreeSourceParts(generation)")
+                        && main.contains("source gratuite : ")
+                        && main.contains("MAX_ATTEMPTS_OPTIONAL"));
+        check("Structure: annulation transmise aux requêtes",
+                main.contains("() -> !loadGate.isCurrent(generation)")
+                        && main.contains("CancelledException"));
+    }
+
+    // ---- Serveur lent/muet simulé au niveau flux
+    // (le bac à sable de construction intercepte le TCP local :
+    // pas de ServerSocket possible ici. Le silence est simulé par
+    // le délai de lecture levé après 300 ms, le goutte-à-goutte
+    // par un flux qui livre ses octets lentement ; les délais
+    // socket réels sont câblés dans Net/XtreamClient et vérifiés
+    // structurellement ci-dessus.)
+    private static void testCatalogSlowServer() throws Exception {
+        String m3uBody = "#EXTM3U\n"
+                + "#EXTINF:-1,Chaîne Test\n"
+                + "http://exemple.invalid/test.ts\n";
+
+        // Serveur muet deux fois (délai de lecture), répond au 3e.
+        CatalogFetch.LiveProgress live =
+                new CatalogFetch.LiveProgress();
+        long started = System.currentTimeMillis();
+        M3uParser.Result result = CatalogFetch.withRetry(
+                "Direct", "réception de la playlist",
+                CatalogFetch.MAX_ATTEMPTS, live, null, null,
+                CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                (attempt, max) -> {
+                    live.beginStage("réception de la playlist",
+                            attempt, max);
+                    if (attempt < 3) {
+                        Thread.sleep(300);
+                        throw new java.net.SocketTimeoutException(
+                                "lecture muette");
+                    }
+                    byte[] body = m3uBody.getBytes(
+                            StandardCharsets.UTF_8);
+                    live.attachStream(body.length, () -> body.length);
+                    return M3uParser.parse(
+                            new ByteArrayInputStream(body),
+                            live::setItems);
+                });
+        long duration = System.currentTimeMillis() - started;
+        check("Serveur muet x2 puis OK: catalogue reçu au 3e essai",
+                result.channels.size() == 1 && live.attempt() == 3
+                        && live.items() == 1);
+        check("Serveur muet: borné, pas 60 s par essai ("
+                + duration + " ms)", duration < 5_000);
+
+        // Serveur muet toujours : échec clair et borné.
+        started = System.currentTimeMillis();
+        try {
+            CatalogFetch.withRetry("Direct",
+                    "réception de la playlist",
+                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        Thread.sleep(300);
+                        throw new java.net.SocketTimeoutException(
+                                "lecture muette");
+                    });
+            check("Serveur muet permanent: échec levé", false);
+        } catch (CatalogFetch.FailureException e) {
+            duration = System.currentTimeMillis() - started;
+            check("Serveur muet permanent: échec après 3 essais "
+                    + "bornés (" + duration + " ms)",
+                    e.attempts == 3 && duration < 5_000
+                            && e.getMessage().contains("ne répond pas"));
+        }
+
+        // Serveur lent mais qui coule : flux goutte-à-goutte, les
+        // octets comptés et le pourcentage avancent, rien n'est
+        // coupé tant que des données arrivent.
+        StringBuilder bodyBuilder = new StringBuilder("#EXTM3U\n");
+        for (int i = 0; i < 200; i++) {
+            bodyBuilder.append("#EXTINF:-1,Chaîne ").append(i)
+                    .append("\nhttp://exemple.invalid/")
+                    .append(i).append(".ts\n");
+        }
+        byte[] body = bodyBuilder.toString()
+                .getBytes(StandardCharsets.UTF_8);
+        long[] received = {0};
+        InputStream drip = new InputStream() {
+            private int pos = 0;
+
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                int n = read(one, 0, 1);
+                return n == -1 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len)
+                    throws IOException {
+                if (pos >= body.length) return -1;
+                try {
+                    Thread.sleep(30);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                int n = Math.min(Math.min(len, 1024),
+                        body.length - pos);
+                System.arraycopy(body, pos, b, off, n);
+                pos += n;
+                received[0] = pos;
+                return n;
+            }
+        };
+        CatalogLoadProgress progress = new CatalogLoadProgress();
+        progress.reset();
+        long t0 = System.currentTimeMillis();
+        progress.begin(CatalogLoadProgress.DIRECT, t0);
+        java.util.List<Integer> percents = new java.util.ArrayList<>();
+        java.util.List<String> details = new java.util.ArrayList<>();
+        M3uParser.Result dripResult = M3uParser.parse(
+                CatalogFetch.deadlineStream(drip,
+                        t0 + CatalogFetch.DEADLINE_LARGE_MS),
+                items -> {
+                    progress.update(CatalogLoadProgress.DIRECT,
+                            "réception de la playlist", 1, 3,
+                            received[0], body.length, items);
+                    percents.add(progress.percent());
+                    details.add(progress.detailLabel(
+                            System.currentTimeMillis()));
+                });
+        boolean monotonic = true;
+        for (int i = 1; i < percents.size(); i++) {
+            if (percents.get(i) < percents.get(i - 1)) {
+                monotonic = false;
+            }
+        }
+        check("Serveur lent qui coule: catalogue entier reçu",
+                dripResult.channels.size() == 200
+                        && received[0] == body.length);
+        check("Serveur lent qui coule: % et détail avancent",
+                monotonic && !percents.isEmpty()
+                        && percents.get(percents.size() - 1) > 0
+                        && details.get(details.size() - 1)
+                                .contains("entrées"));
+
+        // Source gratuite : une playlist muette n'empêche pas les
+        // autres (échec partiel borné, fusion conservée).
+        started = System.currentTimeMillis();
+        boolean partFailed = false;
+        try {
+            CatalogFetch.withRetry("Direct",
+                    "source gratuite : Belgique (1/8)",
+                    CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null, null,
+                    null, CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        Thread.sleep(300);
+                        throw new java.net.SocketTimeoutException(
+                                "lecture muette");
+                    });
+        } catch (CatalogFetch.FailureException e) {
+            partFailed = e.attempts
+                    == CatalogFetch.MAX_ATTEMPTS_OPTIONAL;
+        }
+        duration = System.currentTimeMillis() - started;
+        java.util.List<FreeSource.Part> parts =
+                new java.util.ArrayList<>();
+        parts.add(FreeSource.Part.failure(FreeSource.SPECS[0]));
+        Channel channel = new Channel("Chaîne OK",
+                "http://exemple.invalid/ok.ts", "", "France", "");
+        parts.add(new FreeSource.Part(FreeSource.SPECS[1],
+                java.util.Collections.singletonList(channel),
+                "", false, false));
+        FreeSource.MergeResult merged = FreeSource.merge(parts);
+        check("Gratuit: playlist muette bornée, autres conservées ("
+                + duration + " ms)",
+                partFailed && duration < 5_000
+                        && merged.channels.size() == 1);
+    }
 
     // ---------------- Chargement bloquant (1.6.8)
     private static void testCatalogLoadGate() throws IOException {

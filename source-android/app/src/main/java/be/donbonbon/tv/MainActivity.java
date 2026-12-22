@@ -21,6 +21,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Log;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -208,8 +209,64 @@ public class MainActivity extends Activity {
     private FrameLayout loadingOverlay;
     private TextView loadingTitle;
     private TextView loadingSections;
+    private TextView loadingDetail;
     private TextView loadingNote;
     private ProgressBar loadingBar;
+    // Progression réelle intra-section (1.6.9 / 1.7.6) : étape,
+    // essai, octets reçus, entrées lues, relus chaque seconde par
+    // le minuteur d'écran. Un serveur muet ne fige plus l'écran à
+    // « 0 % » : le temps écoulé et les réessais sont visibles, et
+    // chaque requête catalogue est bornée (CatalogFetch).
+    private final CatalogFetch.LiveProgress[] catalogLive = {
+            new CatalogFetch.LiveProgress(),
+            new CatalogFetch.LiveProgress(),
+            new CatalogFetch.LiveProgress()};
+    /** Dernier échec sanitisé par section (message utilisateur). */
+    private final String[] catalogErrorDetail = {"", "", ""};
+    private final Handler catalogTickerHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable catalogTicker = new Runnable() {
+        @Override
+        public void run() {
+            syncLiveProgress();
+            renderLoadProgress();
+            if (loadGate.isBlocking()
+                    || (catalogProgress.isActive()
+                            && !catalogProgress.isComplete())) {
+                catalogTickerHandler.postDelayed(this, 1000);
+            }
+        }
+    };
+    /** Journal sanitisé des réessais/échecs catalogue : section,
+     *  étape, essai, durée, type d'erreur, code HTTP. Jamais
+     *  d'URL, d'adresse de serveur ni d'identifiant. */
+    private final CatalogFetch.Listener catalogFetchListener =
+            new CatalogFetch.Listener() {
+                @Override
+                public void onRetry(String section, String stage,
+                                    int attempt, int maxAttempts,
+                                    long durationMs, Throwable error,
+                                    long nextDelayMs) {
+                    journalCatalog(CatalogFetch.logLine("reessai",
+                            section, stage, attempt, maxAttempts,
+                            durationMs, error));
+                }
+
+                @Override
+                public void onFailure(String section, String stage,
+                                      int attempts, long durationMs,
+                                      Throwable error) {
+                    journalCatalog(CatalogFetch.logLine("echec",
+                            section, stage, attempts, attempts,
+                            durationMs, error));
+                    int index = sectionIndex(section);
+                    if (index >= 0) {
+                        catalogErrorDetail[index] =
+                                CatalogFetch.userMessage(section, stage,
+                                        attempts, durationMs, error);
+                    }
+                }
+            };
     private boolean pendingUpdateCheck;
     /** EPG différé après la fin du catalogue (pas de concurrence
      *  mémoire/réseau avec Films/Séries ni avec l'aperçu). */
@@ -378,6 +435,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopCatalogTicker();
         if (logoIo != null) logoIo.shutdownNow();
         stopPreview();
         if (previewPlayer != null) {
@@ -1090,6 +1148,9 @@ public class MainActivity extends Activity {
         loadingSections = makeLabel("", 16, TEXT);
         loadingSections.setGravity(Gravity.CENTER);
         box.addView(loadingSections);
+        loadingDetail = makeLabel("", 15, ACCENT);
+        loadingDetail.setGravity(Gravity.CENTER);
+        box.addView(loadingDetail);
         loadingNote = makeLabel("", 14, MUTED);
         loadingNote.setGravity(Gravity.CENTER);
         box.addView(loadingNote);
@@ -1111,17 +1172,24 @@ public class MainActivity extends Activity {
         closeSideMenu();
         loadingOverlay.setVisibility(View.VISIBLE);
         loadingOverlay.bringToFront();
+        syncLiveProgress();
         loadingBar.setIndeterminate(false);
         loadingBar.setProgress(catalogProgress.percent());
         loadingSections.setText(catalogProgress.label()
                 + "   (" + catalogProgress.percent() + " %)");
+        if (loadingDetail != null) {
+            loadingDetail.setText(catalogProgress.detailLabel(
+                    System.currentTimeMillis()));
+        }
         String base = loadGate.hasUsableCatalog()
                 ? "Patiente la fin du chargement : l'application "
                         + "reste inactive pendant ce temps. "
-                        + "Retour annule et revient au catalogue "
-                        + "déjà chargé."
+                        + "Retour : utiliser tout de suite le "
+                        + "catalogue déjà chargé, sans attendre."
                 : "Patiente la fin du chargement : l'application "
                         + "reste inactive pendant ce temps. "
+                        + "Si le serveur ne répond pas, les essais "
+                        + "sont limités et un message s'affichera. "
                         + "Retour quitte l'application.";
         loadingNote.setText(note == null || note.isEmpty()
                 ? base : note + "\n" + base);
@@ -1141,6 +1209,24 @@ public class MainActivity extends Activity {
      */
     private void finishCatalogBlocking(int generation) {
         if (!loadGate.finish(generation)) return;
+        stopCatalogTicker();
+        // Échec Films/Séries pendant le chargement initial : le
+        // détail sanitisé reste visible dans le statut, pas
+        // seulement « échec » dans la barre de progression.
+        for (int section = CatalogLoadProgress.FILMS;
+                section < CatalogLoadProgress.SECTIONS; section++) {
+            if (catalogProgress.state(section)
+                            == CatalogLoadProgress.ERROR
+                    && !catalogErrorDetail[section].isEmpty()
+                    && statusView != null) {
+                String current = String.valueOf(statusView.getText());
+                if (!current.contains(catalogErrorDetail[section])) {
+                    statusView.setText((current.isEmpty() ? ""
+                            : current + " — ")
+                            + catalogErrorDetail[section]);
+                }
+            }
+        }
         hideBlockingOverlay();
         renderLoadProgress();
         refreshCategories();
@@ -1163,6 +1249,7 @@ public class MainActivity extends Activity {
     /** Retour pendant un chargement avec catalogue de repli. */
     private void cancelCatalogLoading() {
         if (!loadGate.cancel()) return;
+        stopCatalogTicker();
         loadingSourceId = null;
         vodCatalogLoading = false;
         seriesCatalogLoading = false;
@@ -1190,6 +1277,7 @@ public class MainActivity extends Activity {
     /** Retour pendant le premier chargement : sortie propre. */
     private void cancelCatalogLoadingAndExit() {
         loadGate.cancel();
+        stopCatalogTicker();
         loadingSourceId = null;
         pendingEpgLoad = null;
         stopPreview();
@@ -1420,7 +1508,8 @@ public class MainActivity extends Activity {
             try {
                 String json = Net.getText(InternetArchive.searchUrl(
                         seriesTab, searchQuery, sort,
-                        year > 0 ? year : 0, page), 4_000_000);
+                        year > 0 ? year : 0, page), 4_000_000,
+                        CatalogFetch.CONNECT_TIMEOUT_MS, 30_000, null);
                 InternetArchive.SearchResult result =
                         InternetArchive.parseSearch(
                                 json, seriesTab, source.id, page);
@@ -1525,11 +1614,13 @@ public class MainActivity extends Activity {
         boolean catalogActive = catalogProgress.isActive()
                 && !catalogProgress.isComplete();
         if (catalogActive) {
+            syncLiveProgress();
             loadProgressLayout.setVisibility(View.VISIBLE);
             progress.setIndeterminate(false);
             progress.setProgress(catalogProgress.percent());
             loadProgressLabel.setText("Chargement du catalogue — "
-                    + catalogProgress.label());
+                    + catalogProgress.label(
+                            System.currentTimeMillis()));
         } else if (genericLoading) {
             loadProgressLayout.setVisibility(View.VISIBLE);
             progress.setIndeterminate(true);
@@ -1557,10 +1648,71 @@ public class MainActivity extends Activity {
     }
 
     private void catalogSectionBegin(int section) {
+        // Synchrone (avant le lancement du fil réseau) pour que la
+        // première étape publiée par le fil ne soit pas effacée.
+        catalogProgress.begin(section);
+        catalogLive[section].reset();
+        catalogErrorDetail[section] = "";
         runOnUiThread(() -> {
-            catalogProgress.begin(section);
+            startCatalogTicker();
             renderLoadProgress();
         });
+    }
+
+    private static int sectionIndex(String section) {
+        if ("Direct".equals(section)) return CatalogLoadProgress.DIRECT;
+        if ("Films".equals(section)) return CatalogLoadProgress.FILMS;
+        if ("Séries".equals(section)) return CatalogLoadProgress.SERIES;
+        return -1;
+    }
+
+    /** Recopie la progression vivante de la section en cours. */
+    private void syncLiveProgress() {
+        int section = catalogProgress.loadingSection();
+        if (section < 0) return;
+        CatalogFetch.LiveProgress live = catalogLive[section];
+        catalogProgress.update(section, live.stage(), live.attempt(),
+                live.maxAttempts(), live.bytes(), live.totalBytes(),
+                live.items());
+    }
+
+    private void startCatalogTicker() {
+        catalogTickerHandler.removeCallbacks(catalogTicker);
+        catalogTickerHandler.postDelayed(catalogTicker, 1000);
+    }
+
+    private void stopCatalogTicker() {
+        catalogTickerHandler.removeCallbacks(catalogTicker);
+    }
+
+    /** Journal catalogue local borné (consultable dans Mes
+     *  sources) + logcat, toujours sanitisé. */
+    private void journalCatalog(String line) {
+        Log.w("DonbonbonCatalog", line);
+        synchronized (catalogErrorDetail) {
+            try {
+                java.io.File file = new java.io.File(getFilesDir(),
+                        "catalogue.txt");
+                String stamp = new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss", java.util.Locale.FRANCE)
+                        .format(new java.util.Date());
+                try (java.io.FileWriter writer =
+                        new java.io.FileWriter(file, true)) {
+                    writer.write(stamp + " " + line + "\n");
+                }
+                if (file.length() > 64 * 1024) {
+                    byte[] all = java.nio.file.Files.readAllBytes(
+                            file.toPath());
+                    int keep = Math.min(all.length, 32 * 1024);
+                    try (java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(file)) {
+                        out.write(all, all.length - keep, keep);
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Le journal ne doit jamais gêner le chargement.
+            }
+        }
     }
 
     /** Applique les données du cache local complet comme repli,
@@ -1748,6 +1900,11 @@ public class MainActivity extends Activity {
         pendingEpgLoad = null;
         catalogProgress.reset();
         catalogProgress.begin(CatalogLoadProgress.DIRECT);
+        for (int i = 0; i < CatalogLoadProgress.SECTIONS; i++) {
+            catalogLive[i].reset();
+            catalogErrorDetail[i] = "";
+        }
+        startCatalogTicker();
         renderBlockingOverlay("");
         setLoading(true, hadCatalog ? "Actualisation de la source…"
                 : "Chargement de la source…");
@@ -1759,6 +1916,8 @@ public class MainActivity extends Activity {
             // l'actualisation. Cache partiel/ancien/corrompu :
             // ignoré, écran de chargement seul.
             if (!hadCatalog && catalogCache != null) {
+                catalogLive[CatalogLoadProgress.DIRECT].beginStage(
+                        "lecture du catalogue local", 0, 0);
                 CatalogCacheCodec.Snapshot cached =
                         catalogCache.read(source.id);
                 if (CatalogCacheCodec.isUsableComplete(
@@ -1798,7 +1957,8 @@ public class MainActivity extends Activity {
                 if (FreeSource.isFreeType(source.type)) {
                     // Source gratuite fusionnée, relue à chaque chargement
                     // (auto-mise à jour amont), échec partiel non fatal.
-                    FreeSource.MergeResult merged = loadFreeSourceParts();
+                    FreeSource.MergeResult merged =
+                            loadFreeSourceParts(generation);
                     discoveredEpgUrl = merged.epgUrl;
                     M3uParser.Result r = new M3uParser.Result();
                     r.channels.addAll(merged.channels);
@@ -1811,7 +1971,10 @@ public class MainActivity extends Activity {
                                 : warning + " " + partial;
                     }
                 } else if ("xtream".equals(source.type)) {
-                    XtreamClient.Result r = XtreamClient.load(source);
+                    XtreamClient.Result r = XtreamClient.load(source,
+                            catalogLive[CatalogLoadProgress.DIRECT],
+                            () -> !loadGate.isCurrent(generation),
+                            catalogFetchListener);
                     newLive = r.live;
                     newLiveCats = r.liveCategories;
                     newVodCats = r.vodCategories;
@@ -1821,8 +1984,12 @@ public class MainActivity extends Activity {
                         && !source.m3uContent.trim().isEmpty()) {
                     // Contenu collé/fichier déjà sur l'appareil (borné à la
                     // saisie) : parsing ligne par ligne, plafonné.
+                    catalogLive[CatalogLoadProgress.DIRECT].beginStage(
+                            "lecture de la playlist locale", 0, 0);
                     M3uParser.Result r = M3uParser.parse(
-                            new java.io.StringReader(source.m3uContent));
+                            new java.io.StringReader(source.m3uContent),
+                            catalogLive[CatalogLoadProgress.DIRECT]
+                                    ::setItems);
                     discoveredEpgUrl = r.epgUrl;
                     warning = splitM3u(r, source, newLive, newVod,
                             newSeries, newEpisodes);
@@ -1837,13 +2004,44 @@ public class MainActivity extends Activity {
                     String fetchAuth = SourceCredentials.basicAuthHeaderFor(
                             source.m3uUrl, source.useCredentials,
                             source.username, source.password);
-                    try (Net.Response response = Net.open(fetchUrl, fetchAuth)) {
-                        M3uParser.Result r = M3uParser.parse(
-                                Net.bounded(response.stream, 512L * 1024 * 1024));
-                        discoveredEpgUrl = r.epgUrl;
-                        warning = splitM3u(r, source, newLive, newVod,
-                                newSeries, newEpisodes);
-                    }
+                    // Délais courts + réessais bornés (1.6.9) : un
+                    // serveur de playlist muet ne fige plus l'écran.
+                    M3uParser.Result r = CatalogFetch.withRetry(
+                            "Direct", "réception de la playlist",
+                            CatalogFetch.MAX_ATTEMPTS,
+                            catalogLive[CatalogLoadProgress.DIRECT],
+                            () -> !loadGate.isCurrent(generation),
+                            catalogFetchListener, (attempt, max) -> {
+                                CatalogFetch.LiveProgress live =
+                                        catalogLive[
+                                                CatalogLoadProgress
+                                                        .DIRECT];
+                                live.beginStage(
+                                        "réception de la playlist",
+                                        attempt, max);
+                                try (Net.Response response = Net.open(
+                                        fetchUrl, fetchAuth,
+                                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                                        CatalogFetch.READ_TIMEOUT_MS)) {
+                                    live.attachStream(
+                                            response.contentLength,
+                                            response::bytesRead);
+                                    return M3uParser.parse(
+                                            Net.bounded(
+                                                    CatalogFetch
+                                                            .deadlineStream(
+                                                                    response.stream,
+                                                                    System.currentTimeMillis()
+                                                                            + CatalogFetch.DEADLINE_LARGE_MS),
+                                                    512L * 1024 * 1024),
+                                            live::setItems);
+                                }
+                            });
+                    discoveredEpgUrl = r.epgUrl;
+                    catalogLive[CatalogLoadProgress.DIRECT].beginStage(
+                            "organisation du catalogue", 0, 0);
+                    warning = splitM3u(r, source, newLive, newVod,
+                            newSeries, newEpisodes);
                 }
                 final List<Channel> loadedLive = newLive;
                 final List<Channel> loadedVod = newVod;
@@ -1855,6 +2053,10 @@ public class MainActivity extends Activity {
                 final String loadWarning = warning;
                 final String loadDiscoveredEpgUrl = discoveredEpgUrl;
                 final boolean xtream = "xtream".equals(source.type);
+                if (!xtream) {
+                    catalogLive[CatalogLoadProgress.DIRECT].beginStage(
+                            "organisation du catalogue", 0, 0);
+                }
                 // Index favoris/récents construit hors fil principal
                 // quand les trois sections sont déjà là (M3U/gratuite).
                 // Xtream : construit à la fin du préchargement.
@@ -1893,6 +2095,7 @@ public class MainActivity extends Activity {
                     catalogFromCache = false;
                     catalogProgress.done(CatalogLoadProgress.DIRECT,
                             live.size());
+                    catalogErrorDetail[CatalogLoadProgress.DIRECT] = "";
                     epg = null;
                     // EPG après le catalogue complet seulement :
                     // pas de concurrence avec Films/Séries/aperçu.
@@ -1913,6 +2116,8 @@ public class MainActivity extends Activity {
                                 vod.size());
                         catalogProgress.done(CatalogLoadProgress.SERIES,
                                 series.size());
+                        catalogErrorDetail[CatalogLoadProgress.FILMS] = "";
+                        catalogErrorDetail[CatalogLoadProgress.SERIES] = "";
                         if (preparedIndex != null) {
                             channelByKey = preparedIndex;
                         }
@@ -1934,6 +2139,10 @@ public class MainActivity extends Activity {
                         ensureCatalogLoaded();
                     }
                 });
+            } catch (CatalogFetch.CancelledException e) {
+                // Retour pendant le chargement : génération déjà
+                // invalidée, rien à afficher, aucun réessai lancé.
+                return;
             } catch (OutOfMemoryError e) {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(generation)) return;
@@ -2103,7 +2312,10 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 List<Channel> films = XtreamClient.loadVod(
-                        source, vodCategories, "");
+                        source, vodCategories, "",
+                        catalogLive[CatalogLoadProgress.FILMS],
+                        () -> !loadGate.isCurrent(gen),
+                        catalogFetchListener);
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     vodCatalogLoading = false;
@@ -2113,6 +2325,7 @@ public class MainActivity extends Activity {
                         vodCatalogComplete = true;
                         catalogProgress.done(
                                 CatalogLoadProgress.FILMS, films.size());
+                        catalogErrorDetail[CatalogLoadProgress.FILMS] = "";
                         if (background) {
                             renderBlockingOverlay("");
                         } else {
@@ -2143,11 +2356,14 @@ public class MainActivity extends Activity {
                     statusView.setText("");
                     finishCatalogBlocking(gen);
                     showErrorDialog("Films non chargés",
-                            "Le fournisseur n'a pas renvoyé le catalogue "
-                                    + "films complet (ou il est trop "
-                                    + "volumineux). Le direct reste "
-                                    + "utilisable ; réessaie en rouvrant "
-                                    + "l'onglet Films.");
+                            catalogErrorText(e,
+                                    "Le fournisseur n'a pas renvoyé le "
+                                            + "catalogue films complet "
+                                            + "(ou il est trop "
+                                            + "volumineux).")
+                                    + " Le direct reste utilisable ; "
+                                    + "réessaie en rouvrant l'onglet "
+                                    + "Films.");
                     if (onDone != null) onDone.run();
                 });
             }
@@ -2184,7 +2400,10 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 List<Channel> loaded = XtreamClient.loadSeries(
-                        source, seriesCategories, "");
+                        source, seriesCategories, "",
+                        catalogLive[CatalogLoadProgress.SERIES],
+                        () -> !loadGate.isCurrent(gen),
+                        catalogFetchListener);
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     seriesCatalogLoading = false;
@@ -2194,6 +2413,7 @@ public class MainActivity extends Activity {
                         seriesCatalogComplete = true;
                         catalogProgress.done(
                                 CatalogLoadProgress.SERIES, loaded.size());
+                        catalogErrorDetail[CatalogLoadProgress.SERIES] = "";
                         if (background) {
                             renderBlockingOverlay("");
                         } else {
@@ -2221,11 +2441,14 @@ public class MainActivity extends Activity {
                     statusView.setText("");
                     finishCatalogBlocking(gen);
                     showErrorDialog("Séries non chargées",
-                            "Le fournisseur n'a pas renvoyé le catalogue "
-                                    + "séries complet (ou il est trop "
-                                    + "volumineux). Le direct reste "
-                                    + "utilisable ; réessaie en rouvrant "
-                                    + "l'onglet Séries.");
+                            catalogErrorText(e,
+                                    "Le fournisseur n'a pas renvoyé le "
+                                            + "catalogue séries complet "
+                                            + "(ou il est trop "
+                                            + "volumineux).")
+                                    + " Le direct reste utilisable ; "
+                                    + "réessaie en rouvrant l'onglet "
+                                    + "Séries.");
                     if (onDone != null) onDone.run();
                 });
             }
@@ -2258,7 +2481,8 @@ public class MainActivity extends Activity {
             try {
                 String json = Net.getText(
                         InternetArchive.metadataUrl(container.archiveId),
-                        16_000_000);
+                        16_000_000, CatalogFetch.CONNECT_TIMEOUT_MS,
+                        30_000, null);
                 List<Channel> files =
                         InternetArchive.playableFiles(json, container);
                 runOnUiThread(() -> {
@@ -3108,9 +3332,13 @@ public class MainActivity extends Activity {
             });
             return;
         }
-        try (Net.Response response = Net.open(epgUrl, epgAuth)) {
+        try (Net.Response response = Net.open(epgUrl, epgAuth,
+                CatalogFetch.CONNECT_TIMEOUT_MS, 30_000)) {
             Epg loadedEpg = Epg.parse(
-                    Net.bounded(response.stream, 1024L * 1024 * 1024),
+                    Net.bounded(CatalogFetch.deadlineStream(
+                            response.stream,
+                            System.currentTimeMillis() + 180_000),
+                            1024L * 1024 * 1024),
                     wantedIds, System.currentTimeMillis());
             runOnUiThread(() -> {
                 if (active == null || !source.id.equals(active.id)) return;
@@ -3137,8 +3365,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Détail d'échec catalogue sanitisé, ou texte de repli. */
+    private String catalogErrorText(Throwable e, String fallback) {
+        if (e instanceof CatalogFetch.FailureException
+                || e instanceof CatalogFetch.NonRetryableException) {
+            return e.getMessage();
+        }
+        return fallback;
+    }
+
     /** Message d'erreur en français, sans jamais exposer d'URL ni d'identifiants. */
     private String friendlyError(Exception e) {
+        if (e instanceof CatalogFetch.FailureException
+                || e instanceof CatalogFetch.NonRetryableException) {
+            // Message déjà sanitisé : section, étape, essais, durée.
+            return e.getMessage();
+        }
+        if (e instanceof Net.HttpException) {
+            return "Le serveur a répondu HTTP "
+                    + ((Net.HttpException) e).code
+                    + ". Vérifie l'adresse et tes identifiants.";
+        }
         if (e instanceof UnknownHostException) {
             return "Serveur introuvable. Vérifie l'adresse du serveur et ta connexion internet.";
         }
@@ -3213,19 +3460,58 @@ public class MainActivity extends Activity {
      * s'affichent, avec un message indiquant la partie indisponible.
      * Échec total = exception claire en français.
      */
-    private FreeSource.MergeResult loadFreeSourceParts() throws Exception {
+    private FreeSource.MergeResult loadFreeSourceParts(int generation)
+            throws Exception {
         List<FreeSource.Part> parts = new ArrayList<>();
+        int index = 0;
         for (FreeSource.Spec spec : FreeSource.SPECS) {
+            index++;
             setLoading(true, "Chargement de la source gratuite : "
                     + spec.label + "…");
-            try (Net.Response response = Net.open(spec.url)) {
-                M3uParser.Result r = M3uParser.parse(
-                        Net.bounded(response.stream, 64L * 1024 * 1024));
+            // Chaque playlist publique est bornée et réessayée une
+            // fois (1.6.9) : avant, une seule playlist muette
+            // bloquait l'écran 60 s, et les 8 en séquence pouvaient
+            // cumuler plusieurs minutes à 0 %. L'étape affiche la
+            // partie en cours (n/8), les octets et les entrées.
+            String stage = "source gratuite : " + spec.label
+                    + " (" + index + "/" + FreeSource.SPECS.length + ")";
+            try {
+                M3uParser.Result r = CatalogFetch.withRetry(
+                        "Direct", stage,
+                        CatalogFetch.MAX_ATTEMPTS_OPTIONAL,
+                        catalogLive[CatalogLoadProgress.DIRECT],
+                        () -> !loadGate.isCurrent(generation),
+                        catalogFetchListener, (attempt, max) -> {
+                            CatalogFetch.LiveProgress live =
+                                    catalogLive[
+                                            CatalogLoadProgress.DIRECT];
+                            live.beginStage(stage, attempt, max);
+                            try (Net.Response response = Net.open(
+                                    spec.url, null,
+                                    CatalogFetch.CONNECT_TIMEOUT_MS,
+                                    CatalogFetch.READ_TIMEOUT_MS)) {
+                                live.attachStream(
+                                        response.contentLength,
+                                        response::bytesRead);
+                                return M3uParser.parse(
+                                        Net.bounded(
+                                                CatalogFetch
+                                                        .deadlineStream(
+                                                                response.stream,
+                                                                System.currentTimeMillis()
+                                                                        + CatalogFetch.DEADLINE_LARGE_MS),
+                                                64L * 1024 * 1024),
+                                        live::setItems);
+                            }
+                        });
                 parts.add(new FreeSource.Part(
                         spec, r.channels, r.epgUrl, r.truncated, false));
+            } catch (CatalogFetch.CancelledException e) {
+                throw e;
             } catch (Throwable t) {
                 // Réseau, HTTP, taille, mémoire : partie indisponible,
-                // jamais fatal pour les autres playlists.
+                // jamais fatal pour les autres playlists. L'échec
+                // est déjà journalisé (sanitisé) par l'écouteur.
                 parts.add(FreeSource.Part.failure(spec));
             }
         }
@@ -3282,7 +3568,8 @@ public class MainActivity extends Activity {
             Exception failure = null;
             try {
                 String json = Net.getText(
-                        UpdateChecker.LATEST_RELEASE_API, 512 * 1024);
+                        UpdateChecker.LATEST_RELEASE_API, 512 * 1024,
+                        CatalogFetch.CONNECT_TIMEOUT_MS, 15_000, null);
                 release = UpdateChecker.parseReleaseJson(json);
                 if (release == null) {
                     failure = new java.io.IOException("Réponse illisible");
@@ -3538,6 +3825,9 @@ public class MainActivity extends Activity {
         if (new java.io.File(getFilesDir(), "crash.txt").exists()) {
             labels.add("⚠ Journal de plantage");
         }
+        if (new java.io.File(getFilesDir(), "catalogue.txt").exists()) {
+            labels.add("⚠ Journal du catalogue");
+        }
         labels.add("⟳ Vérifier les mises à jour (version "
                 + installedVersionName() + ")");
         new AlertDialog.Builder(this)
@@ -3570,6 +3860,10 @@ public class MainActivity extends Activity {
                         showCrashJournal();
                         return;
                     }
+                    if (chosen.contains("Journal du catalogue")) {
+                        showCatalogJournal();
+                        return;
+                    }
                     showSourceActionsDialog(sources.get(which - 1));
                 })
                 .setPositiveButton("Ajouter une source", (d, w) -> showAddSourceDialog())
@@ -3578,6 +3872,26 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+
+    /** Journal catalogue sanitisé : section, étape, essai, durée,
+     *  erreur — aucun serveur, aucune URL, aucun identifiant. */
+    private void showCatalogJournal() {
+        String text = "Aucun journal.";
+        try {
+            java.io.File f = new java.io.File(getFilesDir(),
+                    "catalogue.txt");
+            text = new String(java.nio.file.Files.readAllBytes(
+                    f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            if (text.length() > 6000) {
+                text = "…" + text.substring(text.length() - 6000);
+            }
+        } catch (Throwable ignored) {}
+        new AlertDialog.Builder(this)
+                .setTitle("Journal du catalogue")
+                .setMessage(text)
+                .setPositiveButton("Fermer", null)
+                .show();
+    }
 
     private void showCrashJournal() {
         String text = "Aucun journal.";

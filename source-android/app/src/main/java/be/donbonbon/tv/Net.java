@@ -12,6 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -32,14 +33,37 @@ public final class Net {
 
     private Net() {}
 
+    /** Erreur HTTP avec son code, sans URL dans le message. */
+    public static class HttpException extends IOException {
+        public final int code;
+
+        public HttpException(int code) {
+            super("HTTP " + code);
+            this.code = code;
+        }
+    }
+
     /** Réponse HTTP en flux : à fermer après usage (try-with-resources). */
     public static final class Response implements Closeable {
         private final HttpURLConnection conn;
         public final InputStream stream;
+        /** Taille annoncée par le serveur (octets bruts, avant
+         *  décompression), ou -1 si non annoncée. */
+        public final long contentLength;
+        private final AtomicLong bytesRead;
 
-        private Response(HttpURLConnection conn, InputStream stream) {
+        private Response(HttpURLConnection conn, InputStream stream,
+                         long contentLength, AtomicLong bytesRead) {
             this.conn = conn;
             this.stream = stream;
+            this.contentLength = contentLength;
+            this.bytesRead = bytesRead;
+        }
+
+        /** Octets bruts déjà reçus du réseau (progression réelle,
+         *  lisible pendant que le parsing continue, 1.6.9). */
+        public long bytesRead() {
+            return bytesRead.get();
         }
 
         @Override
@@ -95,9 +119,27 @@ public final class Net {
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             conn.disconnect();
-            throw new IOException("HTTP " + code);
+            throw new HttpException(code);
         }
-        InputStream in = new BufferedInputStream(conn.getInputStream(), 32768);
+        long contentLength = conn.getContentLengthLong();
+        AtomicLong bytesRead = new AtomicLong(0);
+        InputStream counted = new FilterInputStream(conn.getInputStream()) {
+            @Override
+            public int read() throws IOException {
+                int b = super.read();
+                if (b != -1) bytesRead.incrementAndGet();
+                return b;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len)
+                    throws IOException {
+                int n = super.read(b, off, len);
+                if (n > 0) bytesRead.addAndGet(n);
+                return n;
+            }
+        };
+        InputStream in = new BufferedInputStream(counted, 32768);
         String encoding = conn.getContentEncoding();
         boolean gzip = encoding != null
                 && encoding.toLowerCase(Locale.ROOT).contains("gzip");
@@ -118,7 +160,7 @@ public final class Net {
         if (gzip) {
             in = new BufferedInputStream(new GZIPInputStream(in, 32768), 32768);
         }
-        return new Response(conn, in);
+        return new Response(conn, in, contentLength, bytesRead);
     }
 
     /**
@@ -128,9 +170,24 @@ public final class Net {
      * provoquait l'OutOfMemoryError de la 1.0.0 sur les gros EPG.
      */
     public static String getText(String url, int maxChars) throws Exception {
-        try (Response response = open(url);
+        return getText(url, maxChars, 15000, 60000, null);
+    }
+
+    /** Comme {@link #getText(String, int)}, délais explicites et
+     *  compteur vivant optionnel (requêtes catalogue, 1.6.9) :
+     *  {@code live} reçoit la taille annoncée et les octets reçus. */
+    public static String getText(String url, int maxChars,
+                                 int connectTimeoutMs, int readTimeoutMs,
+                                 CatalogFetch.LiveProgress live)
+            throws Exception {
+        try (Response response = open(url, null, connectTimeoutMs,
+                readTimeoutMs);
              BufferedReader reader = new BufferedReader(
                      new InputStreamReader(response.stream, StandardCharsets.UTF_8), 8192)) {
+            if (live != null) {
+                live.attachStream(response.contentLength,
+                        response::bytesRead);
+            }
             StringBuilder sb = new StringBuilder(Math.min(maxChars, 8192));
             char[] buf = new char[8192];
             int n;
