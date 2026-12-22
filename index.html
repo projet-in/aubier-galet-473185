@@ -170,7 +170,7 @@ body.catalogLoading{overflow:hidden}
 </head>
 <body>
 <header>
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.9</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.10</span></h1>
   <div id="srcName">Aucune source</div>
   <div class="row">
     <button id="btnSources" class="primary small">Mes sources</button>
@@ -245,13 +245,14 @@ body.catalogLoading{overflow:hidden}
 <div id="loadOverlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="loadTitle">
   <div class="loadBox">
     <div class="loadSpin" aria-hidden="true"></div>
-    <h2 id="loadTitle">Chargement du catalogue…</h2>
+    <h2 id="loadTitle">Connexion à la source…</h2>
     <div id="loadSource"></div>
-    <div id="loadPhase">Préparation…</div>
-    <div class="loadStep"><div class="loadStepHead"><span>Direct</span><span class="loadStepState" id="loadState-live">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-live"></div></div></div>
-    <div class="loadStep"><div class="loadStepHead"><span>Films</span><span class="loadStepState" id="loadState-movies">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-movies"></div></div></div>
-    <div class="loadStep"><div class="loadStepHead"><span>Séries</span><span class="loadStepState" id="loadState-series">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-series"></div></div></div>
-    <p class="loadNote">L’aperçu et la navigation démarrent quand Direct, Films et Séries sont chargés. Les touches et clics sont ignorés pendant le chargement.</p>
+    <div id="loadPhase">Étape 1/2 : connexion à la source…</div>
+    <div class="loadStep"><div class="loadStepHead"><span>1. Connexion à la source</span><span class="loadStepState" id="loadState-connect">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-connect"></div></div></div>
+    <div class="loadStep"><div class="loadStepHead"><span>2. Direct</span><span class="loadStepState" id="loadState-live">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-live"></div></div></div>
+    <div class="loadStep"><div class="loadStepHead"><span>2. Films</span><span class="loadStepState" id="loadState-movies">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-movies"></div></div></div>
+    <div class="loadStep"><div class="loadStepHead"><span>2. Séries</span><span class="loadStepState" id="loadState-series">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-series"></div></div></div>
+    <p class="loadNote">D’abord la connexion à la source, vérifiée. Le catalogue (Direct, Films, Séries) ne charge qu’ensuite, et l’aperçu ne démarre qu’à la fin. Les touches et clics sont ignorés pendant le chargement.</p>
     <div id="loadLog" aria-live="polite"></div>
     <button id="btnLoadCancel" class="ghost">Annuler le chargement</button>
   </div>
@@ -450,6 +451,53 @@ function loadStepPercent(step){
   if(step.total>0)return Math.max(0,Math.min(99,Math.round(step.done/step.total*100)));
   return null;
 }
+/* --- Connexion à la source d'abord (1.6.10) ---
+   Séquence stricte, visible : 1) connexion à la source, vérifiée ;
+   2) seulement si elle réussit, chargement Direct/Films/Séries.
+   Aucune requête catalogue (catégories comprises) avant l'étape 1 OK.
+   Xtream : GET player_api.php sans action, user_info.auth doit valoir 1,
+   statut et expiration vérifiés s'ils sont présents. */
+function xtAuthVerdict(data,nowSec){
+  if(!data||typeof data!=="object"||!data.user_info||
+     typeof data.user_info!=="object")
+    return{ok:false,code:"invalid",status:"",expDate:null};
+  var ui=data.user_info;
+  var auth=ui.auth===1||ui.auth==="1"||ui.auth===true;
+  var exp=parseInt(ui.exp_date,10);
+  var expDate=(exp&&exp>0)?exp:null;
+  var status=String(ui.status||"").slice(0,60);
+  var maxC=parseInt(ui.max_connections,10),actC=parseInt(ui.active_cons,10);
+  var base={status:status,expDate:expDate,
+    maxConnections:(maxC&&maxC>0)?maxC:null,
+    activeCons:(actC>=0&&ui.active_cons!=null)?actC:null};
+  if(expDate&&nowSec&&expDate<=nowSec){
+    base.ok=false;base.code="expired";return base;
+  }
+  if(!auth){base.ok=false;base.code="refused";return base;}
+  if(status&&!/active|actif/i.test(status)){
+    base.ok=false;
+    base.code=/expir/i.test(status)?"expired":"status";
+    return base;
+  }
+  base.ok=true;base.code="ok";
+  return base;
+}
+/* Classe une erreur de l'étape connexion pour un message distinct.
+   Réseau coupé et blocage CORS sont indiscernables depuis une page web :
+   le message le dit honnêtement au lieu d'affirmer une cause. */
+function connectErrorKind(e,url,pageProtocol){
+  if(e&&e.code==="cancelled")return "cancelled";
+  if(e&&/^auth-/.test(e.code||""))return e.code;
+  if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||
+         e.code==="timeout-total"))return "timeout";
+  if(e&&e.code==="http"&&(e.status===401||e.status===403))
+    return "refused-http";
+  if(e&&e.code==="http")return "http";
+  if(e&&e.name==="SyntaxError")return "invalid";
+  if(pageProtocol==="https:"&&/^http:\/\//i.test(url||""))
+    return "mixed-http";
+  return "unreachable";
+}
 function seasonLabel(s){return s===0?"Spéciaux":(s==null?"Sans saison":"Saison "+s);}
 function seasonsOf(group){
   var seen={},out=[];
@@ -609,7 +657,8 @@ if(typeof module!=="undefined"&&module.exports){
     isPlaylistUrl:isPlaylistUrl,buildXtApiUrl:buildXtApiUrl,
     buildXtStreamUrl:buildXtStreamUrl,basicAuthHeader:basicAuthHeader,
     createM3UParser:createM3UParser,createSeriesGrouper:createSeriesGrouper,
-    loadStepPercent:loadStepPercent};
+    loadStepPercent:loadStepPercent,xtAuthVerdict:xtAuthVerdict,
+    connectErrorKind:connectErrorKind};
 }
 </script>
 
@@ -865,7 +914,7 @@ function renderLoadSteps(force){
   var now=Date.now();
   if(!force&&now-loadRenderAt<120)return;
   loadRenderAt=now;
-  ["live","movies","series"].forEach(function(k){
+  ["connect","live","movies","series"].forEach(function(k){
     var s=loadSteps[k],fill=$("loadFill-"+k),st=$("loadState-"+k);
     if(!fill||!st)return;
     var pct=loadStepPercent(s);
@@ -909,11 +958,13 @@ function beginCatalogLoad(src){
     renderLoadPhase();renderLoadSteps(true);
   },500);
   loadSteps={
-    live:{state:"wait",done:0,total:0,label:"En attente"},
-    movies:{state:"wait",done:0,total:0,label:"En attente"},
-    series:{state:"wait",done:0,total:0,label:"En attente"}};
+    connect:{state:"wait",done:0,total:0,label:"En attente"},
+    live:{state:"wait",done:0,total:0,label:"En attente de la connexion"},
+    movies:{state:"wait",done:0,total:0,label:"En attente de la connexion"},
+    series:{state:"wait",done:0,total:0,label:"En attente de la connexion"}};
   $("loadSource").textContent=src?src.name:"";
-  setLoadPhase("Préparation…");
+  $("loadTitle").textContent="Connexion à la source…";
+  setLoadPhase("Étape 1/2 : connexion à la source…");
   $("loadOverlay").hidden=false;
   document.body.classList.add("catalogLoading");
   renderLoadSteps(true);
@@ -977,6 +1028,8 @@ function rebuildSeriesAsync(gen){
 function finishLoad(gen,msg){
   if(gen!==generation)return Promise.resolve(false);
   loadCommittedGen=gen;
+  if(loadSteps&&loadSteps.connect.state==="active")
+    setLoadStep("connect","done",1,1,"Connexion vérifiée");
   setLoadPhase("Préparation de l’affichage…");
   return rebuildSeriesAsync(gen).then(function(ok){
     if(!ok||gen!==generation)return false;
@@ -1023,6 +1076,83 @@ function loadFailed(gen,msg){
   render();
 }
 
+/* ---------- Étape 1 : connexion à la source (1.6.10) ----------
+   Toujours en premier et visible. Tant qu'elle n'est pas vérifiée,
+   aucune requête catalogue (catégories comprises) ne part, les trois
+   sections restent « En attente de la connexion ». Échec = message
+   distinct immédiat, aucun catalogue lancé, ancien catalogue conservé,
+   réessai par Actualiser. Journal sanitisé : jamais d'URL ni
+   d'identifiant (loadLog masque déjà les deux). */
+function fmtExpDate(sec){
+  try{return new Date(sec*1000).toLocaleDateString("fr-FR");}
+  catch(e){return "";}
+}
+function beginConnectStep(label){
+  $("loadTitle").textContent="Connexion à la source…";
+  setLoadPhase("Étape 1/2 : connexion à la source…");
+  setAllLoadSteps("wait",0,0,"En attente de la connexion");
+  setLoadStep("connect","active",0,0,label||"Connexion en cours…");
+  renderLoadSteps(true);
+}
+function connectOkStep(detail){
+  setLoadStep("connect","done",1,1,detail||"Connexion vérifiée");
+  loadLog("Connexion","vérifiée, chargement du catalogue");
+  $("loadTitle").textContent="Chargement du catalogue…";
+  setLoadPhase("Étape 2/2 : chargement du catalogue…");
+  renderLoadSteps(true);
+}
+function connectErrorMsg(e,url,what){
+  var head="Connexion à la source impossible — aucun catalogue n’a été chargé.\n";
+  var retry="\nRéessaie avec Actualiser.";
+  var kind=connectErrorKind(e,url,
+    typeof location!=="undefined"?location.protocol:"");
+  var v=(e&&e.verdict)||{};
+  if(kind==="auth-refused")
+    return head+"Identifiants refusés par le serveur "+what+
+      " (compte non authentifié). Vérifie l’identifiant et le mot de passe "+
+      "(bouton Modifier), puis réessaie avec Actualiser.";
+  if(kind==="auth-expired")
+    return head+"Abonnement expiré"+
+      (v.expDate?" le "+fmtExpDate(v.expDate):"")+
+      " selon le serveur "+what+". Renouvelle l’abonnement, puis réessaie "+
+      "avec Actualiser.";
+  if(kind==="auth-status")
+    return head+"Compte non actif selon le serveur "+what+" (statut : "+
+      sanitizeLogText(v.status||"inconnu")+
+      "). Vérifie l’abonnement, puis réessaie avec Actualiser.";
+  if(kind==="auth-invalid"||kind==="invalid")
+    return head+"Le serveur a répondu, mais pas comme un serveur "+what+
+      " (réponse de connexion illisible). Vérifie l’URL de la source "+
+      "(bouton Modifier), puis réessaie avec Actualiser.";
+  if(kind==="timeout")
+    return head+"Délai dépassé : le serveur ne répond pas ("+
+      shortLoadError(e)+"). Serveur injoignable ou surchargé, ou connexion "+
+      "déjà utilisée par un autre appareil."+retry;
+  if(kind==="refused-http")
+    return head+"Identifiants refusés par le serveur (HTTP "+e.status+
+      ") : identifiant/mot de passe, abonnement expiré ou connexion déjà "+
+      "utilisée ailleurs. Vérifie la source (bouton Modifier), puis "+
+      "réessaie avec Actualiser.";
+  if(kind==="http")
+    return head+"Le serveur répond HTTP "+e.status+
+      " à la demande de connexion. Vérifie l’URL de la source "+
+      "(bouton Modifier)."+retry;
+  if(kind==="mixed-http")
+    return head+"Bloqué par le navigateur : cette source est en http non "+
+      "chiffré et cette page est en https (contenu mixte bloqué). La même "+
+      "source marche dans l’app Android, ou ici via le relais PC local.";
+  return head+"Serveur injoignable, ou requête bloquée par le navigateur "+
+    "(http non chiffré / CORS) : impossible de distinguer les deux depuis "+
+    "cette page. Si la source marche dans l’app Android, c’est le blocage "+
+    "navigateur ; si tu passes par le relais PC, vérifie qu’il tourne "+
+    "toujours sur le PC."+retry;
+}
+function connectFailed(gen,msg){
+  if(gen!==generation)return;
+  setLoadStep("connect","error",0,0,"Échec de la connexion");
+  loadLog("Connexion","échec, aucun catalogue lancé");
+  loadFailed(gen,msg);
+}
 function loadIAInitial(kind,gen,onProgress){
   var q=$("q").value.trim(),sort=$("sort").value,year=$("year").value.trim();
   return fetchJson(iaSearchUrl(kind,q,1,sort,year),onProgress,
@@ -1034,34 +1164,69 @@ function loadIAInitial(kind,gen,onProgress){
   });
 }
 function loadFree(gen){
-  setLoadPhase("Téléchargement des playlists gratuites…");
+  /* Étape 1 : accès aux playlists publiques. Internet Archive et
+     l'analyse des playlists (étape 2) ne démarrent qu'après la première
+     playlist accessible ; si aucune ne répond, échec de connexion et
+     aucun catalogue lancé. Les téléchargements servent de test d'accès :
+     pas de double téléchargement. */
+  beginConnectStep("Accès aux playlists publiques…");
   var failed=[],next={live:[],movies:[],series:[]};
   var seen={live:{},movies:{},series:{}};
   var totals={live:0,movies:1,series:1},doneJobs={live:0,movies:0,series:0};
   FREE_PLAYLISTS.forEach(function(p){totals[p.forceKind]++;});
-  ["live","movies","series"].forEach(function(k){
-    setLoadStep(k,"active",0,totals[k],"Chargement…");
-  });
-  renderLoadSteps(true);
+  var playlistsOk=0,connectDone=false,iaPromise=null;
   function jobDone(kind,label,ok){
     doneJobs[kind]++;
     var last=doneJobs[kind]>=totals[kind];
     setLoadStep(kind,last?(ok===false?"partial":"done"):"active",
       doneJobs[kind],totals[kind],label);
   }
+  function startIA(){
+    if(iaPromise)return;
+    iaPromise=Promise.all(["movies","series"].map(function(kind){
+      return loadIAInitial(kind,gen,function(gotBytes,total,att,atts){
+        if(gen!==generation)return;
+        setLoadStep(kind,"active",doneJobs[kind],totals[kind],
+          "Internet Archive : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+          (atts>1?" • tentative "+att+"/"+atts:""));
+      }).then(function(items){
+        if(gen!==generation)return;
+        ia[kind].items=items;ia[kind].page=1;
+        items.forEach(function(it){
+          var k=it.url||it.id;
+          if(seen[kind][k])return;
+          seen[kind][k]=1;next[kind].push(it);
+        });
+        jobDone(kind,"Internet Archive terminé",true);
+      }).catch(function(e){
+        if(gen!==generation)return;
+        failed.push((kind==="movies"?"Internet Archive (Films)":"Internet Archive (Séries)")+
+          " ("+shortLoadError(e)+")");
+        jobDone(kind,"Internet Archive indisponible : "+shortLoadError(e),false);
+      });
+    }));
+  }
   var jobs=FREE_PLAYLISTS.map(function(p){
     return fetchText(p.url,null,function(gotBytes,total,att,atts){
-      if(gen!==generation)return;
-      setLoadStep(p.forceKind,"active",doneJobs[p.forceKind],totals[p.forceKind],
+      if(gen!==generation||connectDone)return;
+      setLoadStep("connect","active",playlistsOk,FREE_PLAYLISTS.length,
         p.prefix+" : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
         (atts>1?" • tentative "+att+"/"+atts:""));
     },{section:p.prefix,cancelled:function(){return gen!==generation;},
        onRetry:function(att,atts,e){
-         if(gen===generation)setLoadStep(p.forceKind,"active",
-           doneJobs[p.forceKind],totals[p.forceKind],
+         if(gen===generation&&!connectDone)setLoadStep("connect","active",
+           playlistsOk,FREE_PLAYLISTS.length,
            p.prefix+" : "+shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
        }}).then(function(text){
       if(gen!==generation)return;
+      playlistsOk++;
+      if(!connectDone){
+        connectDone=true;
+        connectOkStep("Playlists publiques accessibles");
+        startIA();
+      }
+      setLoadStep("connect","done",playlistsOk,FREE_PLAYLISTS.length,
+        "Playlists publiques accessibles : "+playlistsOk+"/"+FREE_PLAYLISTS.length);
       var lines=text.split(/\r?\n/);
       var parser=createM3UParser({prefix:p.prefix,forceKind:p.forceKind});
       return processChunks(lines.length,6000,gen,function(i){
@@ -1080,34 +1245,21 @@ function loadFree(gen){
       jobDone(p.forceKind,p.prefix+" indisponible : "+shortLoadError(e),false);
     });
   });
-  /* Internet Archive fait partie du catalogue gratuit : sa première
-     page est attendue avant de lever l'écran de chargement. */
-  ["movies","series"].forEach(function(kind){
-    jobs.push(loadIAInitial(kind,gen,function(gotBytes,total,att,atts){
-      if(gen!==generation)return;
-      setLoadStep(kind,"active",doneJobs[kind],totals[kind],
-        "Internet Archive : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
-        (atts>1?" • tentative "+att+"/"+atts:""));
-    }).then(function(items){
-      if(gen!==generation)return;
-      ia[kind].items=items;ia[kind].page=1;
-      items.forEach(function(it){
-        var k=it.url||it.id;
-        if(seen[kind][k])return;
-        seen[kind][k]=1;next[kind].push(it);
-      });
-      jobDone(kind,"Internet Archive terminé",true);
-    }).catch(function(e){
-      if(gen!==generation)return;
-      failed.push((kind==="movies"?"Internet Archive (Films)":"Internet Archive (Séries)")+
-        " ("+shortLoadError(e)+")");
-      jobDone(kind,"Internet Archive indisponible : "+shortLoadError(e),false);
-    }));
-  });
   Promise.all(jobs).then(function(){
-    if(gen!==generation)return;
+    if(gen!==generation)return null;
+    if(!connectDone){
+      connectFailed(gen,"Connexion à la source gratuite impossible — "+
+        "aucune playlist publique accessible, aucun catalogue n’a été "+
+        "chargé.\nVérifie ta connexion internet, puis réessaie avec "+
+        "Actualiser.");
+      return null;
+    }
+    return iaPromise;
+  }).then(function(){
+    if(gen!==generation||!connectDone)return;
     if(!next.live.length&&!next.movies.length&&!next.series.length){
-      loadFailed(gen,"Source gratuite injoignable pour le moment.");return;
+      loadFailed(gen,"Playlists publiques accessibles mais aucun contenu "+
+        "visible pour le moment. Réessaie avec Actualiser.");return;
     }
     catalog=next;
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
@@ -1135,23 +1287,41 @@ function loadIA(kind,page,gen){
   });
 }
 function loadM3u(src,gen){
-  setLoadPhase(src.text?"Analyse de la playlist collée…":"Téléchargement de la playlist…");
-  setAllLoadSteps("active",0,0,src.text?"Analyse…":"Téléchargement…");
-  renderLoadSteps(true);
+  /* Étape 1 : accès à la playlist (le téléchargement unique sert de
+     test de connexion et de catalogue, pas de double téléchargement).
+     Étape 2 seulement après accès OK : analyse de la playlist. */
   var headers=sourceUsesCredentials(src)?{Authorization:basicAuthHeader(src.user,src.pass)}:null;
-  var got=src.text?Promise.resolve(src.text)
-    :fetchText(src.url,headers,function(gotBytes,total,att,atts){
-      setAllLoadSteps("active",gotBytes,total,
-        "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
+  var got;
+  if(src.text){
+    beginConnectStep("Playlist collée : aucun serveur à joindre");
+    connectOkStep("Playlist collée prête");
+    got=Promise.resolve(src.text);
+  }else{
+    beginConnectStep("Accès à la playlist…");
+    got=fetchText(src.url,headers,function(gotBytes,total,att,atts){
+      if(gen!==generation)return;
+      setLoadStep("connect","active",gotBytes,total,
+        "Accès à la playlist : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
         (atts>1?" • tentative "+att+"/"+atts:""));
-    },{section:"Playlist",cancelled:function(){return gen!==generation;},
+    },{section:"Connexion playlist",cancelled:function(){return gen!==generation;},
        onRetry:function(att,atts,e){
-         if(gen===generation)setAllLoadSteps("active",0,0,
+         if(gen===generation)setLoadStep("connect","active",0,0,
            shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
-       }});
+       }}).then(function(text){
+      if(gen===generation)
+        connectOkStep("Playlist accessible • "+fmtBytes(text.length)+" reçus");
+      return text;
+    },function(e){
+      if(gen===generation&&(!e||e.code!=="cancelled"))
+        connectFailed(gen,connectErrorMsg(e,src.url,"de la playlist"));
+      throw e;
+    });
+  }
   got.then(function(text){
     if(gen!==generation)return;
-    setLoadPhase("Analyse de la playlist…");
+    setLoadPhase("Étape 2/2 : analyse de la playlist…");
+    setAllLoadSteps("active",0,0,"Analyse…");
+    renderLoadSteps(true);
     var lines=text.split(/\r?\n/),parser=createM3UParser({});
     var next={live:[],movies:[],series:[]},seen={};
     return processChunks(lines.length,6000,gen,function(i){
@@ -1169,13 +1339,18 @@ function loadM3u(src,gen){
     }).then(function(ok){
       if(!ok||gen!==generation)return;
       if(!next.live.length&&!next.movies.length&&!next.series.length){
-        loadFailed(gen,"Playlist vide ou illisible : aucune entrée trouvée.");return;
+        loadFailed(gen,"Playlist accessible mais vide ou illisible : "+
+          "aucune entrée trouvée. Vérifie l’URL ou le contenu collé "+
+          "(bouton Modifier).");return;
       }
       catalog=next;
       finishLoad(gen,"");
     });
   }).catch(function(e){
-    if(gen===generation)loadFailed(gen,loadErrorMsg(e,src.url,"cette playlist"));
+    /* Échec d'accès déjà signalé en étape 1 ; ne pas le redoubler. */
+    if(gen===generation&&e&&e.code==="cancelled")return;
+    if(gen===generation&&loadSteps&&loadSteps.connect.state!=="error")
+      loadFailed(gen,loadErrorMsg(e,src.url,"cette playlist"));
   });
 }
 function xtApi(src,action,extra){
@@ -1186,15 +1361,58 @@ function xtStream(src,kind,id,ext){
   var cred=sourceUsesCredentials(src);
   return buildXtStreamUrl(src.server,cred?src.user:"",cred?src.pass:"",kind,id,ext);
 }
+/* Étape 1 Xtream : GET player_api.php sans action. La connexion n'est
+   vérifiée que si user_info.auth vaut 1, avec statut et expiration
+   contrôlés s'ils sont présents. Aucune requête catalogue ne part
+   avant ce verdict. */
+function connectXtream(src,gen){
+  beginConnectStep("Vérification du compte Xtream…");
+  return fetchJson(xtApi(src,null),function(gotBytes,total,att,atts){
+    if(gen!==generation)return;
+    setLoadStep("connect","active",gotBytes,total,
+      "Vérification du compte : "+fmtBytes(gotBytes)+
+      (total?" / "+fmtBytes(total):"")+
+      (atts>1?" • tentative "+att+"/"+atts:""));
+  },{section:"Connexion",cancelled:function(){return gen!==generation;},
+     onRetry:function(att,atts,e){
+       if(gen===generation)setLoadStep("connect","active",0,0,
+         shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+     }}).then(function(data){
+    if(gen!==generation)return null;
+    var v=xtAuthVerdict(data,Math.floor(Date.now()/1000));
+    if(!v.ok){
+      var err=new Error("auth-"+v.code);
+      err.code="auth-"+v.code;err.verdict=v;
+      loadLog("Connexion","refusée par le serveur ("+v.code+")");
+      throw err;
+    }
+    var detail="Connexion vérifiée";
+    if(v.status)detail+=" • statut "+sanitizeLogText(v.status);
+    if(v.expDate)detail+=" • expire le "+fmtExpDate(v.expDate);
+    if(v.maxConnections&&v.activeCons!=null)
+      detail+=" • connexions "+v.activeCons+"/"+v.maxConnections;
+    loadLog("Connexion","compte authentifié"+
+      (v.expDate?", expiration "+fmtExpDate(v.expDate):""));
+    connectOkStep(detail);
+    return v;
+  });
+}
 function loadXtream(src,gen){
-  setLoadPhase("Connexion au serveur Xtream…");
-  setAllLoadSteps("active",0,0,"Connexion…");
+  connectXtream(src,gen).then(function(v){
+    if(!v||gen!==generation)return;
+    loadXtreamCatalog(src,gen);
+  }).catch(function(e){
+    if(gen===generation&&(!e||e.code!=="cancelled"))
+      connectFailed(gen,connectErrorMsg(e,src.server,"Xtream"));
+  });
+}
+function loadXtreamCatalog(src,gen){
+  /* Étape 2, connexion déjà vérifiée : catégories et catalogues partent
+     EN PARALLÈLE, section par section (1.6.9), mais jamais avant
+     l'authentification (1.6.10). Une catégorie en échec = groupes
+     génériques, le catalogue de la section s'affiche quand même. */
+  setAllLoadSteps("active",0,0,"Téléchargement…");
   renderLoadSteps(true);
-  /* Catégories et catalogues partent EN PARALLÈLE, section par section
-     (1.6.9) : avant, les 3 requêtes catégories étaient attendues avant
-     tout téléchargement — une seule requête sans réponse gelait les
-     3 sections à 0 %. Une catégorie en échec = groupes génériques,
-     le catalogue de la section s'affiche quand même. */
   var defs=[
     {kind:"live",label:"Direct",action:"get_live_streams",catAction:"get_live_categories",map:function(s,map){
       return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
@@ -1215,7 +1433,7 @@ function loadXtream(src,gen){
   var next={live:[],movies:[],series:[]},failed=[],errors={};
   function cancelled(){return gen!==generation;}
   var jobs=defs.map(function(d){
-    setLoadStep(d.kind,"active",0,0,"Connexion…");
+    setLoadStep(d.kind,"active",0,0,"Téléchargement…");
     var catsP=fetchJson(xtApi(src,d.catAction),null,
       {section:d.label+" catégories",cancelled:cancelled})
       .then(function(list){
@@ -1267,7 +1485,7 @@ function loadXtream(src,gen){
         loadFailed(gen,loadErrorMsg(errors.live||errors.movies||errors.series,
           src.server,"ce serveur Xtream"));
       else
-        loadFailed(gen,"Le serveur a répondu mais aucun catalogue n’est visible (identifiants, abonnement ou blocage navigateur/CORS).");
+        loadFailed(gen,"Connexion vérifiée, mais aucun catalogue n’est visible sur ce compte (abonnement sans contenu, ou blocage navigateur/CORS).");
       return;
     }
     catalog=next;
@@ -2134,7 +2352,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=8",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=9",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
