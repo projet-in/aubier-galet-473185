@@ -305,7 +305,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.11</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.12</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -408,7 +408,7 @@ main{max-width:none;padding:12px 28px 64px}
     <div class="loadStep"><div class="loadStepHead"><span>2. Direct</span><span class="loadStepState" id="loadState-live">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-live"></div></div></div>
     <div class="loadStep"><div class="loadStepHead"><span>2. Films</span><span class="loadStepState" id="loadState-movies">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-movies"></div></div></div>
     <div class="loadStep"><div class="loadStepHead"><span>2. Séries</span><span class="loadStepState" id="loadState-series">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-series"></div></div></div>
-    <p class="loadNote">Étape 1/2 : connexion à la source, vérifiée — barre animée sans pourcentage inventé (sous-étapes, essai et temps écoulé ; un pourcentage seulement quand une taille réelle est connue). Étape 2/2 : le catalogue (Direct, Films, Séries) ne charge qu’ensuite, et l’aperçu ne démarre qu’à la fin. Les touches et clics sont ignorés pendant le chargement.</p>
+    <p class="loadNote">Étape 1/2 : connexion à la source, vérifiée — barre animée sans pourcentage inventé (sous-étapes, essai et temps écoulé ; un pourcentage seulement quand une taille réelle est connue). Étape 2/2 : le catalogue (Direct, Films, Séries) ne charge qu’ensuite, en parallèle ; dès qu’une section est prête elle s’affiche et le reste continue en arrière-plan (barre discrète).</p>
     <div id="loadLog" aria-live="polite"></div>
     <button id="btnLoadCancel" class="ghost">Annuler le chargement</button>
   </div>
@@ -493,6 +493,7 @@ function norm(s){return (s||"").toString().normalize("NFD").replace(/[\u0300-\u0
 function seriesKey(title){var k=norm(title).replace(/^(the|le|la|les|l|a|an|un|une|des|du|de) /,"");return k;}
 function parseSE(name){
   var n=(name||"").toString(), m;
+  if(!/\d/.test(n))return null; /* tous les motifs exigent un chiffre */
   m=n.match(/^(.*?)[\s._\-–—]*S(\d{1,2})[\s._\-]*E(\d{1,3})\b[\s._\-–—:]*(.*)$/i);
   if(m)return{series:cleanTitle(m[1]),season:+m[2],episode:+m[3],epTitle:cleanTitle(m[4])};
   m=n.match(/^(.*?)[\s._\-–—]*(\d{1,2})x(\d{1,3})\b[\s._\-–—:]*(.*)$/i);
@@ -505,10 +506,16 @@ function parseSE(name){
 }
 function cleanTitle(s){return (s||"").toString().replace(/[._]+/g," ").replace(/\s+/g," ").replace(/^[\s\-–—:]+|[\s\-–—:]+$/g,"").trim();}
 function yearOf(name){var m=(name||"").toString().match(/\b(19\d{2}|20\d{2})\b/);return m?+m[1]:null;}
+var groupNormCache={};
+function normGroup(group){
+  var k=group||"";
+  if(groupNormCache[k]==null)groupNormCache[k]=norm(k);
+  return groupNormCache[k];
+}
 function classify(name,group,forceKind){
   if(forceKind)return forceKind;
   if(parseSE(name))return "series";
-  var g=norm(group), n=norm(name);
+  var g=normGroup(group), n=norm(name);
   if(/\b(series|serie|shows|tv shows)\b/.test(g))return "series";
   if(/\b(films|film|movies|movie|cinema|vod)\b/.test(g))return "movies";
   return "live";
@@ -690,25 +697,35 @@ function connectErrorKind(e,url,pageProtocol){
 function seasonLabel(s){return s===0?"Spéciaux":(s==null?"Sans saison":"Saison "+s);}
 function seasonsOf(group){
   var seen={},out=[];
+  /* Cache reprise : une série M3U/gratuite restaurée n'a pas ses
+     épisodes (episodes=null) tant que l'actualisation n'est pas finie. */
+  if(!group||!group.episodes)return out;
   group.episodes.forEach(function(e){var k=e.season==null?"x":e.season;
     if(!seen[k]){seen[k]=1;out.push(e.season);}});
   out.sort(function(a,b){var x=a==null?999:a,y=b==null?999:b;return x-y;});
   return out;
 }
+function normName(it){
+  /* Nom normalisé mis en cache sur l'élément : la recherche et le tri
+     A→Z sur 13 000 séries ne renormalisent plus à chaque frappe. */
+  if(it._norm==null)it._norm=norm(it.name);
+  return it._norm;
+}
 function filterSort(items,opts){
   opts=opts||{};var q=norm(opts.q||""),out=items.filter(function(it){
+    if(!it)return false;
     if(opts.cat&&it.group!==opts.cat)return false;
     if(opts.year){
       var ys=it.years&&it.years.length?it.years:(it.year?[it.year]:[]);
       if(ys.indexOf(+opts.year)<0)return false;
     }
-    if(q&&norm(it.name).indexOf(q)<0)return false;
+    if(q&&normName(it).indexOf(q)<0)return false;
     return true;
   });
   var sort=opts.sort||"added";
   out.sort(function(a,b){
-    if(sort==="az")return norm(a.name)<norm(b.name)?-1:(norm(a.name)>norm(b.name)?1:0);
-    if(sort==="year")return (b.year||0)-(a.year||0)||norm(a.name).localeCompare(norm(b.name));
+    if(sort==="az")return normName(a)<normName(b)?-1:(normName(a)>normName(b)?1:0);
+    if(sort==="year")return (b.year||0)-(a.year||0)||normName(a).localeCompare(normName(b));
     if(sort==="rating")return (b.rating||0)-(a.rating||0);
     return (b.added||0)-(a.added||0);
   });
@@ -871,6 +888,9 @@ function sourceFingerprint(src){
 function scrubCacheSecrets(text,src){
   var out=(text==null?"":String(text));
   if(!out||!src)return out;
+  if((!src.user||out.indexOf(src.user)<0)&&(!src.pass||out.indexOf(src.pass)<0)&&
+     (!src.user||out.indexOf(encodeURIComponent(src.user))<0)&&
+     (!src.pass||out.indexOf(encodeURIComponent(src.pass))<0))return out;
   [[src.user,"\u0001u\u0001"],[src.pass,"\u0001p\u0001"]].forEach(function(pair){
     var secret=pair[0];
     if(!secret||secret.length<2)return;
@@ -882,7 +902,7 @@ function scrubCacheSecrets(text,src){
 }
 function unscrubCacheSecrets(text,src){
   var out=(text==null?"":String(text));
-  if(!out||!src)return out;
+  if(!out||!src||out.indexOf("\u0001")<0)return out;
   return out.split("\u0001u\u0001").join(src.user||"")
             .split("\u0001p\u0001").join(src.pass||"");
 }
@@ -959,6 +979,22 @@ function decodeCatalogCache(entry,src,buildUrl){
           savedAt:entry.savedAt};
 }
 
+/* Réessai intelligent (1.6.12) : on ne réessaie que ce qui a une
+   chance de réussir vite. Plafond total atteint = jamais (repartir
+   de zéro sur un gros catalogue coûterait plus que ça ne rapporte) ;
+   en-têtes jamais reçus sur la connexion = pas de réessai (un serveur
+   muet 10 s ne répondra pas mieux au 2e essai, échec net ~10 s) ;
+   coupure en cours de réponse, HTTP 408/429/5xx et erreurs réseau
+   rapides = 1 réessai. */
+function shouldRetryLoad(e,attempt,maxAttempts,opts){
+  opts=opts||{};
+  if(!e||attempt>=maxAttempts)return false;
+  if(e.code==="cancelled"||e.code==="timeout-total")return false;
+  if(e.code==="timeout-first")return !opts.noRetryTimeoutFirst;
+  if(e.code==="timeout-stall")return true;
+  if(e.code==="http")return e.status===408||e.status===429||e.status>=500;
+  return e.name!=="AbortError";
+}
 function basicAuthHeader(user,pass){
   var raw=(user||"")+":"+(pass||""),b64;
   try{b64=btoa(unescape(encodeURIComponent(raw)));}catch(e){b64=btoa(raw);}
@@ -981,7 +1017,8 @@ if(typeof module!=="undefined"&&module.exports){
     CATALOG_CACHE_MAX_AGE_MS:CATALOG_CACHE_MAX_AGE_MS,
     catalogCacheUsable:catalogCacheUsable,catalogCacheAgeLabel:catalogCacheAgeLabel,
     sourceFingerprint:sourceFingerprint,encodeCatalogCache:encodeCatalogCache,
-    decodeCatalogCache:decodeCatalogCache};
+    decodeCatalogCache:decodeCatalogCache,shouldRetryLoad:shouldRetryLoad,
+    seasonsOf:seasonsOf,normName:normName};
 }
 </script>
 
@@ -992,11 +1029,17 @@ var LS={get:function(k,d){try{var v=localStorage.getItem("donbonbon_"+k);return 
         set:function(k,v){try{localStorage.setItem("donbonbon_"+k,JSON.stringify(v));}catch(e){}}};
 var sources=LS.get("sources",[]), activeId=LS.get("activeId",null);
 var favs=LS.get("favs",{}), recents=LS.get("recents",[]);
+/* Stockage local corrompu/ancien format : jamais de crash au démarrage. */
+if(!Array.isArray(sources))sources=[];
+if(!favs||typeof favs!=="object"||Array.isArray(favs))favs={};
+if(!Array.isArray(recents))recents=[];
 var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=[];
-var shown=300, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
+var SHOWN_FIRST=180;
+var shown=SHOWN_FIRST, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
 var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
 var displayedSourceId=null, loading=false;
 var bgLoading=false, loadMode=null, catalogSavedAt=0, bgFailedSourceId=null;
+var progressiveShown=false, committedKinds={};
 var pendingCatalogRender=false, bgBarTimer=null;
 var IS_TV=false;
 var selectedLive=null, selectedLiveIdx=-1, selectedVod=null;
@@ -1007,11 +1050,14 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var connectInfo=null;
-/* Délais courts + réessai limité (1.6.9) : un serveur qui pend ne
-   bloque plus l'écran à 0 % muet. firstByte = attente des en-têtes,
-   stall = aucun octet reçu, total = plafond par tentative.
+/* Délais courts + réessai intelligent (1.6.12) : firstByte = attente
+   des en-têtes (génération du catalogue côté panneau : on laisse
+   15 s à une section, l'affichage progressif évite d'attendre la plus
+   lente), stall = aucun octet reçu (10 s = réponse morte), total =
+   plafond par tentative (75 s, jamais réessayé). Connexion : profil
+   plafonné plus court, sans réessai si le serveur reste muet.
    retries = tentatives supplémentaires (donc 2 essais au total). */
-var LOAD_CFG={firstByteMs:15000,stallMs:20000,totalMs:90000,retries:1,retryDelayMs:1500};
+var LOAD_CFG={firstByteMs:15000,stallMs:10000,totalMs:75000,retries:1,retryDelayMs:700};
 
 var FREE_PLAYLISTS=[
  {prefix:"Belgique",forceKind:"live",url:"https://iptv-org.github.io/iptv/countries/be.m3u"},
@@ -1085,6 +1131,7 @@ function fetchText(url,headers,onProgress,opts){
     var ctrl=null,timedOut=null,userAbort=false;
     var o={cache:"no-store"};
     if(headers)o.headers=headers;
+    if(opts.priority)o.priority=opts.priority; /* ignoré si non supporté */
     if(typeof AbortController!=="undefined"){
       ctrl=new AbortController();o.signal=ctrl.signal;
       loadControllers.push(ctrl);
@@ -1095,25 +1142,33 @@ function fetchText(url,headers,onProgress,opts){
     }
     var rejectTimeout;
     var timeoutP=new Promise(function(_,rej){rejectTimeout=rej;});
+    function eff(cap,cfg){return cap?Math.min(cap,cfg):cfg;}
     var watch=setInterval(function(){
       var now=Date.now(),code=null;
-      if(now-start>=(opts.totalMs||LOAD_CFG.totalMs))code="timeout-total";
-      else if(!gotHeaders&&now-start>=(opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
-      else if(gotHeaders&&now-lastByte>=(opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
+      if(now-start>=eff(opts.totalCapMs,opts.totalMs||LOAD_CFG.totalMs))code="timeout-total";
+      else if(!gotHeaders&&now-start>=eff(opts.firstByteCapMs,opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
+      else if(gotHeaders&&now-lastByte>=eff(opts.stallCapMs,opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
       if(!code)return;
       timedOut=code;clearInterval(watch);
       loadLog(section,"délai dépassé ("+code+") après "+
         Math.round((now-start)/1000)+" s, "+fmtBytes(got)+" reçus, tentative "+n+"/"+maxAttempts);
       if(ctrl){try{ctrl.abort();}catch(e){}}
       var err=new Error(code);err.code=code;rejectTimeout(err);
-    },200);
-    function progress(){
+    },250);
+    var lastProgressAt=0;
+    function progress(force){
+      /* Progression limitée à ~7/s : sur un gros catalogue les
+         morceaux arrivent par centaines, repeindre à chaque morceau
+         vole du temps CPU au téléchargement/à l'analyse. */
+      var now=Date.now();
+      if(!force&&now-lastProgressAt<150)return;
+      lastProgressAt=now;
       if(onProgress)onProgress(got,total&&got<=total?total:0,n,maxAttempts,
         gotHeaders?"response":"request");
     }
     loadLog(section,"tentative "+n+"/"+maxAttempts+"…");
     if(opts.onPhase)opts.onPhase("request",n,maxAttempts);
-    progress();
+    progress(true);
     var req;
     try{req=fetch(url,o);}
     catch(e){cleanup();return Promise.reject(e);}
@@ -1124,13 +1179,13 @@ function fetchText(url,headers,onProgress,opts){
         " en "+Math.round((Date.now()-start)/100)/10+" s");
       if(opts.onPhase)opts.onPhase("response",n,maxAttempts,r.status);
       if(!r.ok){var err=new Error("HTTP "+r.status);err.code="http";err.status=r.status;throw err;}
-      progress();
+      progress(true);
       if(r.body&&r.body.getReader&&typeof TextDecoder!=="undefined"){
         var reader=r.body.getReader(),dec=new TextDecoder("utf-8"),parts=[];
         function pump(){
           return reader.read().then(function(res){
             if(res.done){
-              parts.push(dec.decode());progress();
+              parts.push(dec.decode());progress(true);
               return parts.join("");
             }
             got+=res.value.length;lastByte=Date.now();
@@ -1142,7 +1197,7 @@ function fetchText(url,headers,onProgress,opts){
         return pump();
       }
       return r.text().then(function(t){
-        got=t.length;lastByte=Date.now();progress();return t;
+        got=t.length;lastByte=Date.now();progress(true);return t;
       });
     });
     return Promise.race([work,timeoutP]).then(function(t){
@@ -1156,10 +1211,7 @@ function fetchText(url,headers,onProgress,opts){
       if(timedOut&&(!e||e.code!==timedOut)){e=new Error(timedOut);e.code=timedOut;}
       if(userAbort){e=new Error("cancelled");e.code="cancelled";}
       if(e&&typeof e==="object")e.attempts=n;
-      var retryable=!userAbort&&e&&(
-        e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||
-        (e.code==="http"&&(e.status===408||e.status===429||e.status>=500))||
-        (!e.code&&e.name!=="AbortError"));
+      var retryable=!userAbort&&shouldRetryLoad(e,n,maxAttempts,opts);
       if(retryable&&n<maxAttempts){
         var delay=(opts.retryDelayMs||LOAD_CFG.retryDelayMs)*n;
         loadLog(section,"échec ("+shortLoadError(e)+"), nouvel essai dans "+
@@ -1199,7 +1251,7 @@ function blockedMsg(url,what){
 function clearCatalog(){
   catalog={live:[],movies:[],series:[]};seriesGroups=[];currentList=[];
   ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
-  shown=300;
+  shown=SHOWN_FIRST;
 }
 /* ---------- Chargement du catalogue : écran bloquant ----------
    Tant que Direct, Films et Séries ne sont pas chargés et analysés,
@@ -1212,12 +1264,21 @@ function yieldUi(){return new Promise(function(r){setTimeout(r,0);});}
    entre chaque tranche (progression visible, interface réactive).
    Résout false si un nouveau chargement a pris le relais. */
 function processChunks(total,size,gen,fn,onProgress){
+  /* Tranches par budget temps (~24 ms) plutôt que par nombre fixe :
+     sur un appareil rapide tout passe en 1-2 tranches, sur une TV
+     lente l'interface reste réactive sans multiplier les pauses. */
   return new Promise(function(resolve,reject){
     var i=0;
     function step(){
       if(gen!==generation){resolve(false);return;}
-      var endI=Math.min(total,i+size);
-      try{for(;i<endI;i++)fn(i);}catch(e){reject(e);return;}
+      var sliceStart=Date.now();
+      try{
+        while(i<total){
+          var endI=Math.min(total,i+512);
+          for(;i<endI;i++)fn(i);
+          if(Date.now()-sliceStart>=24)break;
+        }
+      }catch(e){reject(e);return;}
       if(onProgress)onProgress(i,total);
       if(i<total)setTimeout(step,0);else resolve(true);
     }
@@ -1375,9 +1436,11 @@ function renderBgBar(){
         (s.detail||s.label||"");
     }).join(" • ");
   $("bgBarText").textContent=
-    "Catalogue en cache"+(catalogSavedAt?
-      " ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
-    " affiché — reconnexion et actualisation en arrière-plan"+
+    (progressiveShown?
+      "Affichage rapide : section(s) prête(s) affichée(s), le reste du catalogue charge en arrière-plan"
+      :"Catalogue en cache"+(catalogSavedAt?
+        " ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
+       " affiché — reconnexion et actualisation en arrière-plan")+
     (detail?" : "+detail:"")+" • "+elapsed+" s";
   var pct=bgOverallPercent(),fill=$("bgFill");
   if(pct===null){fill.className="indet";fill.style.width="";}
@@ -1407,6 +1470,7 @@ function setAllLoadSteps(state,done,total,label){
   });
 }
 function beginCatalogLoad(src,mode){
+  progressiveShown=false;committedKinds={};
   /* mode "background" : catalogue en cache affiché et utilisable,
      reconnexion/actualisation discrète. Sinon bloquant (premier
      lancement, cache absent/incomplet/trop vieux, source modifiée). */
@@ -1451,6 +1515,7 @@ function beginCatalogLoad(src,mode){
 }
 function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
   var wasBg=bgLoading;
+  progressiveShown=false;committedKinds={};
   loading=false;bgLoading=false;loadMode=null;loadSteps=null;connectInfo=null;
   if(loadHeartbeat){clearInterval(loadHeartbeat);loadHeartbeat=null;}
   $("loadOverlay").hidden=true;
@@ -1470,10 +1535,13 @@ function abortLoadControllers(){
    écran vide avec accès aux sources) est réaffiché. */
 function cancelCatalogLoad(){
   if(bgLoading){
+    var wasProgressive=progressiveShown;
     generation++;
     abortLoadControllers();
     endCatalogLoad();
-    setStatus("Actualisation arrière-plan annulée : le catalogue en cache reste affiché.");
+    setStatus(wasProgressive?
+      "Chargement annulé : les sections déjà reçues restent affichées, le reste n'a pas été chargé."
+      :"Actualisation arrière-plan annulée : le catalogue en cache reste affiché.");
     return;
   }
   if(!loading)return;
@@ -1522,7 +1590,7 @@ function rebuildSeriesAsync(gen){
 function finishLoad(gen,msg,complete){
   if(gen!==generation)return Promise.resolve(false);
   loadCommittedGen=gen;
-  var wasBg=bgLoading;
+  var wasBg=bgLoading, wasProgressive=progressiveShown;
   var prevLiveKey=selectedLive?itemKey(selectedLive):null;
   var previewWas=previewPlaying||previewState==="pending";
   if(loadSteps&&loadSteps.connect.state==="active"){
@@ -1547,9 +1615,14 @@ function finishLoad(gen,msg,complete){
     bgFailedSourceId=null;
     buildCats();
     var playerOpen=$("player").classList.contains("open");
-    endCatalogLoad(wasBg?
-      "Catalogue actualisé en arrière-plan ✓":"",false,wasBg?3000:0);
-    if(playerOpen){
+    var tabCommitted=!!committedKinds[tab];
+    endCatalogLoad(wasProgressive?"Catalogue complet ✓":
+      wasBg?"Catalogue actualisé en arrière-plan ✓":"",false,wasBg?3000:0);
+    if(wasProgressive&&tabCommitted&&!playerOpen){
+      /* Déjà affiché section par section : pas de re-rendu complet
+         (l'aperçu en cours et la sélection restent intacts). */
+      if(msg)setStatus(msg);
+    }else if(playerOpen){
       /* Ne pas perturber la lecture/zapping : nouvel affichage à la
          fermeture du lecteur. */
       pendingCatalogRender=true;
@@ -1575,14 +1648,10 @@ function finishLoad(gen,msg,complete){
     /* Cache local seulement si le catalogue est complet : un catalogue
        partiel ne remplace jamais le dernier cache complet. */
     if(complete!==false&&catalogHasItems()){
+      /* Encodage du cache (gros catalogue) différé hors du chemin
+         d'affichage : l'utilisateur peut naviguer tout de suite. */
       var srcAtFinish=activeSource();
-      saveCatalogCache(srcAtFinish).then(function(saved){
-        if(!saved){
-          loadLog("Cache","catalogue complet non enregistré (stockage local plein ou indisponible)");
-          if(wasBg&&gen===generation)
-            showBgBarMessage("Catalogue actualisé, mais cache local non enregistré (stockage plein ou indisponible) : prochain démarrage avec chargement.",true,6000);
-        }
-      });
+      scheduleSaveCatalogCache(srcAtFinish,gen,wasBg);
     }
     return true;
   }).catch(function(){
@@ -1590,6 +1659,21 @@ function finishLoad(gen,msg,complete){
     loadFailed(gen,"Catalogue reçu mais illisible pendant la préparation de l’affichage.");
     return false;
   });
+}
+function scheduleSaveCatalogCache(src,gen,wasBg){
+  function run(){
+    if(gen!==generation||!src||activeId!==src.id||!catalogHasItems())return;
+    saveCatalogCache(src).then(function(saved){
+      if(!saved){
+        loadLog("Cache","catalogue complet non enregistré (stockage local plein ou indisponible)");
+        if(wasBg&&gen===generation)
+          showBgBarMessage("Catalogue actualisé, mais cache local non enregistré (stockage plein ou indisponible) : prochain démarrage avec chargement.",true,6000);
+      }
+    });
+  }
+  if(typeof requestIdleCallback==="function")
+    requestIdleCallback(run,{timeout:800});
+  else setTimeout(run,30);
 }
 function updateReloadBtn(){
   var busy=loading||bgLoading;
@@ -1981,6 +2065,8 @@ function connectXtream(src,gen){
       label:phase==="response"?"Compte Xtream : réponse reçue, lecture":
         "Compte Xtream : requête envoyée, attente du serveur"});
   },{section:"Connexion",cancelled:function(){return gen!==generation;},
+     firstByteCapMs:10000,stallCapMs:8000,totalCapMs:12000,
+     noRetryTimeoutFirst:true,priority:"high",
      onPhase:function(phase,att,atts){
        if(gen!==generation||phase!=="verify")return;
        setConnectProgress("verify",{attempt:att,attempts:atts,
@@ -2028,15 +2114,23 @@ function loadXtreamCatalog(src,gen){
      génériques, le catalogue de la section s'affiche quand même. */
   setAllLoadSteps("active",0,0,"Téléchargement…");
   renderLoadSteps(true);
+  /* Préfixes d'URL calculés une fois par section (pas un
+     encodeURIComponent des identifiants par élément). */
+  var cred=sourceUsesCredentials(src);
+  var credSeg=cred?"/"+encodeURIComponent(src.user||"")+"/"+
+    encodeURIComponent(src.pass||""):"";
+  var base=(src.server||"").replace(/\/+$/,"");
+  var livePrefix=base+"/live"+credSeg+"/";
+  var moviePrefix=base+"/movie"+credSeg+"/";
   var defs=[
     {kind:"live",label:"Direct",action:"get_live_streams",catAction:"get_live_categories",map:function(s,map){
       return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
-        url:xtStream(src,"live",s.stream_id),logo:s.stream_icon||"",
+        url:livePrefix+s.stream_id+".m3u8",logo:s.stream_icon||"",
         group:map[s.category_id]||"Direct",kind:"live",year:null,
         added:+s.added||0,rating:null,archiveId:null,xtreamId:s.stream_id};}},
     {kind:"movies",label:"Films",action:"get_vod_streams",catAction:"get_vod_categories",map:function(s,map){
       return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
-        url:xtStream(src,"movies",s.stream_id,s.container_extension||"mp4"),logo:s.stream_icon||"",
+        url:moviePrefix+s.stream_id+"."+(s.container_extension||"mp4"),logo:s.stream_icon||"",
         group:map[s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
         added:+s.added||0,rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.stream_id};}},
     {kind:"series",label:"Séries",action:"get_series",catAction:"get_series_categories",map:function(s,map){
@@ -2047,10 +2141,42 @@ function loadXtreamCatalog(src,gen){
   ];
   var next={live:[],movies:[],series:[]},failed=[],errors={};
   function cancelled(){return gen!==generation;}
+  /* Affichage progressif (1.6.12), connexion déjà vérifiée : dès
+     qu'une section est reçue et analysée, elle s'affiche et le reste
+     continue en arrière-plan (barre discrète, annulable). Seulement
+     depuis l'écran bloquant : en actualisation arrière-plan (cache
+     affiché) l'ancien catalogue reste entier jusqu'à la fin. Un
+     catalogue partiel n'est jamais mis en cache. */
+  function commitSection(d){
+    if(cancelled()||committedKinds[d.kind]||!next[d.kind].length)return;
+    if(!loading&&!progressiveShown)return;
+    committedKinds[d.kind]=true;
+    catalog[d.kind]=next[d.kind];
+    if(d.kind==="series")seriesGroups=catalog.series.slice();
+    displayedSourceId=activeId;
+    var first=loading;
+    if(first){
+      loading=false;bgLoading=true;loadMode="background";
+      progressiveShown=true;
+      $("loadOverlay").hidden=true;
+      document.body.classList.remove("catalogLoading");
+      $("bgBar").hidden=false;$("bgBar").className="";
+      $("btnBgCancel").textContent="Annuler";
+      loadLog("Catalogue","affichage rapide : "+d.label+" prêt en "+
+        Math.round((Date.now()-loadStartedAt)/1000)+
+        " s, reste en arrière-plan");
+    }
+    if(tab===d.kind)buildCats();
+    if(first||tab===d.kind)render();
+    setStatus(d.label+" prêt ("+fmtCount(next[d.kind].length)+
+      ") — le reste du catalogue charge en arrière-plan…");
+    renderBgBar();updateReloadBtn();
+  }
   var jobs=defs.map(function(d){
     setLoadStep(d.kind,"active",0,0,"Téléchargement…");
     var catsP=fetchJson(xtApi(src,d.catAction),null,
-      {section:d.label+" catégories",cancelled:cancelled})
+      {section:d.label+" catégories",cancelled:cancelled,retries:0,
+       firstByteCapMs:8000,totalCapMs:15000,priority:"high"})
       .then(function(list){
         var m={};
         (Array.isArray(list)?list:[]).forEach(function(c){m[c.category_id]=c.category_name;});
@@ -2065,6 +2191,7 @@ function loadXtreamCatalog(src,gen){
         "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
         (atts>1?" • tentative "+att+"/"+atts:""));
     },{section:d.label,cancelled:cancelled,
+       priority:d.kind==="live"?"high":"low",
        onRetry:function(att,atts,e){
          if(!cancelled())setLoadStep(d.kind,"active",0,0,
            shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
@@ -2082,9 +2209,11 @@ function loadXtreamCatalog(src,gen){
           (total?" ("+Math.round(done/total*100)+" %)":""));
       });
     }).then(function(){
-      if(!cancelled())
+      if(!cancelled()){
         setLoadStep(d.kind,"done",next[d.kind].length,next[d.kind].length,
           "Terminé : "+fmtCount(next[d.kind].length));
+        commitSection(d);
+      }
     }).catch(function(e){
       if(cancelled())return;
       failed.push(d.label+" ("+shortLoadError(e)+")");
@@ -2103,7 +2232,7 @@ function loadXtreamCatalog(src,gen){
         loadFailed(gen,"Connexion vérifiée, mais aucun catalogue n’est visible sur ce compte (abonnement sans contenu, ou blocage navigateur/CORS).");
       return;
     }
-    catalog=next;
+    if(!progressiveShown)catalog=next;
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
       " — le reste du catalogue est affiché.":"",failed.length===0);
   }).catch(function(e){
@@ -2150,11 +2279,22 @@ function loadActive(opts){
     startSourceLoad(src,gen,"background");
     return;
   }
+  ensurePreconnect(src);
   readCatalogCache(src).then(function(entry){
     if(gen!==generation)return;
-    var decoded=entry?decodeCatalogCache(entry,src,function(kind,id,ext){
-      return xtStream(src,kind,id,ext);
-    }):null;
+    var decoded=null;
+    try{
+      var credSeg=sourceUsesCredentials(src)?
+        "/"+encodeURIComponent(src.user||"")+"/"+encodeURIComponent(src.pass||""):"";
+      var base=(src.server||"").replace(/\/+$/,"");
+      decoded=entry?decodeCatalogCache(entry,src,function(kind,id,ext){
+        return base+"/"+(kind==="live"?"live":"movie")+credSeg+"/"+id+
+          (ext?"."+ext:(kind==="live"?".m3u8":""));
+      }):null;
+      if(decoded&&!catalogCacheUsable(entry,Date.now())&&
+         entry.savedAt&&Date.now()-entry.savedAt<=CATALOG_CACHE_MAX_AGE_MS)
+        decoded=null; /* cache incomplet/corrompu : chargement bloquant */
+    }catch(e){decoded=null;}
     if(decoded&&!forceBlocking&&catalogCacheUsable(entry,Date.now())){
       catalog=decoded.catalog;
       ia=decoded.ia;
@@ -2189,6 +2329,24 @@ function loadActive(opts){
     startSourceLoad(src,gen,"blocking");
   });
 }
+var preconnectedOrigin="";
+function ensurePreconnect(src){
+  /* DNS+TCP+TLS vers le serveur pendant la lecture du cache local :
+     la requête de connexion part sur une connexion déjà ouverte. */
+  try{
+    var raw=src&&(src.server||src.url);
+    if(!raw||!/^https?:\/\//i.test(raw))return;
+    var origin=new URL(raw).origin;
+    if(!origin||origin===location.origin||origin===preconnectedOrigin)return;
+    preconnectedOrigin=origin;
+    ["preconnect","dns-prefetch"].forEach(function(rel){
+      var l=document.createElement("link");
+      l.rel=rel;l.href=origin;
+      if(rel==="preconnect")l.crossOrigin="anonymous";
+      document.head.appendChild(l);
+    });
+  }catch(e){}
+}
 function favKey(it){return activeId+"|"+(it.id||it.url);}
 function isFav(it){return !!favs[favKey(it)];}
 function updateFavButtons(){
@@ -2222,10 +2380,10 @@ function pushRecent(it){
   recents=recents.slice(0,60);LS.set("recents",recents);
 }
 function tabItems(){
-  if(view==="fav")return Object.keys(favs).filter(function(k){return favs[k].sourceId===activeId;})
+  if(view==="fav")return Object.keys(favs).filter(function(k){return favs[k]&&favs[k].sourceId===activeId&&favs[k].item;})
     .map(function(k){return favs[k].item;})
     .filter(function(it){return tab==="series"?it.kind==="seriesGroup":it.kind===tab;});
-  if(view==="recent")return recents.filter(function(r){return r.sourceId===activeId;})
+  if(view==="recent")return recents.filter(function(r){return r&&r.sourceId===activeId&&r.item;})
     .map(function(r){return r.item;})
     .filter(function(it){return tab==="series"?it.kind==="seriesGroup":it.kind===tab;});
   return tab==="series"?seriesGroups:catalog[tab];
@@ -2276,7 +2434,7 @@ function chanLi(it,idx){
   var li=document.createElement("li");li.className="item chan";
   li.setAttribute("data-key",itemKey(it));
   if(IS_TV){li.tabIndex=0;li.setAttribute("role","button");}
-  li.innerHTML=(it.logo?'<img loading="lazy" alt="" src="'+esc(it.logo)+'">'
+  li.innerHTML=(it.logo?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+esc(it.logo)+'">'
                          :'<div class="ph">📺</div>')+
     '<div class="grow"><div class="t">'+esc(it.name)+'</div><div class="s">'+
     esc(subLine(it))+"</div></div>"+starBtn(it);
@@ -2301,7 +2459,7 @@ function cardLi(it,idx){
   var li=document.createElement("li");li.className="cardItem";
   li.setAttribute("data-key",itemKey(it));
   if(IS_TV){li.tabIndex=0;li.setAttribute("role","button");}
-  li.innerHTML=(it.logo?'<img class="poster" loading="lazy" alt="" src="'+esc(it.logo)+'">'
+  li.innerHTML=(it.logo?'<img class="poster" loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+esc(it.logo)+'">'
                          :'<div class="ph">'+(tab==="movies"?"🎬":"📚")+"</div>")+
     starBtn(it)+
     '<div class="t">'+esc(it.name)+'</div><div class="s">'+esc(cardSub(it))+"</div>";
@@ -2449,7 +2607,7 @@ function fillHero(it){
     $("btnHeroPlay").hidden=true;$("btnHeroFav").hidden=true;
     return;
   }
-  wrap.innerHTML=it.logo?'<img class="heroPoster" alt="" src="'+esc(it.logo)+'">'
+  wrap.innerHTML=it.logo?'<img class="heroPoster" decoding="async" fetchpriority="high" alt="" src="'+esc(it.logo)+'">'
                         :'<div class="heroPh">'+(tab==="movies"?"🎬":"📚")+"</div>";
   wireImgFallback(wrap,"heroPh");
   $("heroTitle").textContent=it.name;
@@ -2705,11 +2863,13 @@ function openSeries(group){
 function showSeasons(group){
   $("seriesStatus").textContent="";
   $("seriesMeta").textContent=subLine(group);
-  var seasons=seasonsOf(group);
   if(!group.episodes||!group.episodes.length){
-    $("seriesStatus").textContent="Aucun épisode fourni par cette source pour cette série.";
+    $("seriesStatus").textContent=bgLoading?
+      "Épisodes pas encore rechargés (catalogue en cache affiché, actualisation en cours) : réessaie dans un instant."
+      :"Aucun épisode fourni par cette source pour cette série.";
     return;
   }
+  var seasons=seasonsOf(group);
   var lastSeason=null;
   recents.forEach(function(r){
     if(lastSeason===null&&r.sourceId===activeId){
@@ -2738,7 +2898,7 @@ function showSeasonsKeep(group){
   renderEpisodes(group);
 }
 function renderEpisodes(group){
-  var eps=group.episodes.filter(function(e){return e.season===currentSeason;});
+  var eps=(group.episodes||[]).filter(function(e){return e.season===currentSeason;});
   $("seriesStatus").textContent=seasonLabel(currentSeason)+" ("+eps.length+" épisode"+(eps.length>1?"s":"")+")";
   var ul=$("epList");ul.innerHTML="";
   var playables=eps.map(function(e){return e.item;});
@@ -2908,7 +3068,7 @@ function isMobileLayout(){
   return !!(window.matchMedia&&window.matchMedia("(max-width:599px)").matches);
 }
 function setTab(name){
-  tab=name;shown=300;
+  tab=name;shown=SHOWN_FIRST;
   document.body.classList.remove("heroOpen");
   document.querySelectorAll("#tabs button,#bottomNav button[data-tab]").forEach(function(x){
     x.classList.toggle("on",x.dataset.tab===name);});
@@ -2936,7 +3096,7 @@ $("btnHelpM").onclick=function(){openModal("modalHelp");};
 $("btnHeroClose").onclick=function(){document.body.classList.remove("heroOpen");};
 $("viewChips").addEventListener("click",function(ev){
   var b=ev.target.closest("button[data-view]");if(!b)return;
-  view=b.dataset.view;shown=300;
+  view=b.dataset.view;shown=SHOWN_FIRST;
   document.querySelectorAll("#viewChips button").forEach(function(x){
     x.classList.toggle("on",x===b);});
   render();
@@ -2945,7 +3105,7 @@ var iaTimer=null;
 function filtersChanged(reloadIA){
   if(loading)return;
   document.body.classList.remove("heroOpen");
-  shown=300;render();
+  shown=SHOWN_FIRST;render();
   var src=activeSource();
   if(reloadIA&&src&&src.type==="free"){
     clearTimeout(iaTimer);
@@ -3058,7 +3218,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=11",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=12",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
