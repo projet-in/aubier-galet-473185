@@ -198,6 +198,26 @@ body.catalogLoading{overflow:hidden}
 #bgFill.err{background:var(--err)}
 #btnBgCancel{flex:0 0 auto}
 #epList{clear:both}
+/* 1.6.24 : fiche série longue — seule la liste d'épisodes défile
+   (tactile/clavier/D-pad jusqu'au dernier), en-tête, saisons,
+   indicateur et bouton Fermer toujours visibles, focus net. */
+#modalSeries{overscroll-behavior:contain}
+#modalSeries .sheet{display:flex;flex-direction:column;overflow:hidden}
+#modalSeries .sheet>*{flex:0 0 auto}
+.seriesHead{overflow:auto}
+#modalSeries #seriesPoster{width:72px;height:108px}
+#epNavHint{display:flex;align-items:center;gap:10px;margin:6px 0 8px;color:var(--mut);font-size:13px;font-weight:600}
+#epNavHint[hidden]{display:none}
+#epPos{flex:0 0 auto}
+.epTrack{flex:1;height:6px;background:#3a2e23;border-radius:99px;overflow:hidden}
+#epFill{display:block;height:100%;width:0;background:var(--acc);transition:width .15s ease}
+#epFillChoice{display:block;height:100%;width:0;background:var(--acc);transition:width .15s ease}
+#modalSeries #epList{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;padding:6px}
+#epList .epItem{scroll-margin:8px 0}
+#epList .epItem:focus{background:var(--card2)}
+#btnSeriesClose{width:100%;padding:12px;margin-top:12px}
+#btnSeriesClose:focus,#btnSeriesFav:focus,#epList .star:focus{outline:3px solid var(--acc2);outline-offset:2px}
+.seasons{touch-action:pan-x pan-y}
 @media(max-width:699px){
 .previewBox{max-height:26vh;max-height:26dvh}
 .previewHint{display:none}
@@ -347,12 +367,55 @@ main{max-width:none;padding:12px 28px 64px}
 .cardItem{flex-basis:132px}
 .cardItem .poster,.cardItem .ph{height:178px}
 }
+/* 1.6.24 : barre du haut — focus D-pad/clavier/tactile très visible
+   (contour épais + halo + fond) et onglet/vue actif distinct par le
+   fond, le contour et le texte (gras + soulignement), y compris
+   quand l'actif reçoit le focus (contour blanc). Recherche,
+   catégorie, tri, année, favoris/récents et navigation basse inclus. */
+.tabs button,.chips button,#bottomNav button{border:2px solid transparent}
+.tabs button.on,.chips button.on{background:var(--acc);color:#fff;font-weight:800;border-color:var(--acc2);box-shadow:inset 0 -4px 0 #fff;text-decoration:underline;text-underline-offset:3px}
+#bottomNav button.on{background:var(--acc);color:#fff;font-weight:800;border-color:var(--acc2);box-shadow:inset 0 4px 0 #fff;text-decoration:underline;text-underline-offset:3px}
+header button:focus,.tabs button:focus,.chips button:focus,.headIcons button:focus,#bottomNav button:focus,.filters input:focus,.filters select:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff;position:relative;z-index:2}
+.tabs button.on:focus,.chips button.on:focus,#bottomNav button.on:focus{background:var(--acc);color:#fff;outline:4px solid #fff;box-shadow:0 0 0 8px rgba(245,130,31,.75),inset 0 -4px 0 #fff}
+.filters input:focus,.filters select:focus{border-color:var(--acc2);caret-color:var(--acc2)}
+header button:active,.tabs button:active,.chips button:active,.headIcons button:active,#bottomNav button:active{background:#4a3517;color:#fff;outline:3px solid var(--acc2);outline-offset:1px;opacity:1}
+.tabs button.on:active,.chips button.on:active,#bottomNav button.on:active{background:var(--acc);outline-color:#fff}
+/* 1.6.24 : toutes listes de choix — dialogue catégorie/tri maison
+   (le popup natif TV n'est ni stylable ni testable), saisons, menu,
+   sources, aide : focus très visible partout, élément sélectionné
+   distinct (fond/contour/texte/✓), liste seule défilante qui suit
+   le focus jusqu'au dernier, Fermer toujours visible en pied. */
+.filters select.choiceNative{display:none!important}
+.filters .choiceBtn{flex:1 1 120px;min-width:0;text-align:left;background:var(--card);color:var(--txt);border:2px solid #3a2e23;border-radius:10px;padding:9px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.filters .choiceBtn:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff;border-color:var(--acc2)}
+@media(max-width:599px){.filters .choiceBtn{flex:1 1 0;padding:8px;font-size:14px}}
+.sheet button:focus,.sheet input:focus,.sheet select:focus,.sheet textarea:focus,#welcome button:focus,.more:focus,.heroActions button:focus,.previewActions button:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff}
+.sheet input:focus,.sheet textarea:focus{border-color:var(--acc2);caret-color:var(--acc2)}
+.seasons button,.menuActions button{border:2px solid transparent}
+.seasons button.on,.menuActions button.on{background:var(--acc);color:#fff;font-weight:800;border-color:var(--acc2);box-shadow:inset 0 -4px 0 #fff;text-decoration:underline;text-underline-offset:3px}
+.seasons button.on:focus,.menuActions button.on:focus{background:var(--acc);outline:4px solid #fff;box-shadow:0 0 0 8px rgba(245,130,31,.75),inset 0 -4px 0 #fff}
+.resumeActions button:focus{outline:4px solid var(--acc2);box-shadow:0 0 0 7px rgba(245,130,31,.5)}
+.srcRow{border:2px solid transparent}
+.srcRow.active{background:#4a3517;border-color:var(--acc2);box-shadow:inset 5px 0 0 var(--acc)}
+.srcRow.active .on{color:var(--acc2);font-weight:800}
+#modalSources .sheet,#modalHelp .sheet,#modalChoice .sheet{display:flex;flex-direction:column;overflow:hidden}
+#modalSources .sheet>*,#modalHelp .sheet>*,#modalChoice .sheet>*{flex:0 0 auto}
+.sheetScroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;padding:6px}
+#btnSourcesClose,#btnHelpClose,#btnChoiceClose{width:100%;padding:12px;margin-top:12px}
+#choiceHint{display:flex;align-items:center;gap:10px;margin:6px 0 8px;color:var(--mut);font-size:13px;font-weight:600}
+#choiceHint[hidden]{display:none}
+#choicePos{flex:0 0 auto}
+#choiceList{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;padding:6px;list-style:none;margin:0;display:flex;flex-direction:column;gap:8px}
+#choiceList .choiceItem{background:var(--card);border:2px solid transparent;border-radius:var(--rad);padding:12px;cursor:pointer;scroll-margin:8px 0;word-break:break-word}
+#choiceList .choiceItem.on{background:var(--acc);color:#fff;font-weight:800;border-color:var(--acc2);box-shadow:inset 5px 0 0 #fff;text-decoration:underline;text-underline-offset:3px}
+#choiceList .choiceItem:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff}
+#choiceList .choiceItem.on:focus{background:var(--acc);outline:4px solid #fff;box-shadow:0 0 0 8px rgba(245,130,31,.75),inset 5px 0 0 #fff}
 </style>
 </head>
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.23</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.24</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -368,9 +431,9 @@ main{max-width:none;padding:12px 28px 64px}
     <button id="btnHelp" class="ghost small">Installer sur iPhone / Aide</button>
   </div>
   <nav class="tabs" id="tabs">
-    <button data-tab="live" class="on">Direct</button>
-    <button data-tab="movies">Films</button>
-    <button data-tab="series">Séries</button>
+    <button data-tab="live" class="on" aria-pressed="true">Direct</button>
+    <button data-tab="movies" aria-pressed="false">Films</button>
+    <button data-tab="series" aria-pressed="false">Séries</button>
   </nav>
 </header>
 <main>
@@ -378,20 +441,22 @@ main{max-width:none;padding:12px 28px 64px}
   <section id="browser" hidden>
     <div class="toolbar">
     <div class="chips" id="viewChips">
-      <button data-view="all" class="on">Tout</button>
-      <button data-view="fav">★ Favoris</button>
-      <button data-view="recent">Récents</button>
+      <button data-view="all" class="on" aria-pressed="true">Tout</button>
+      <button data-view="fav" aria-pressed="false">★ Favoris</button>
+      <button data-view="recent" aria-pressed="false">Récents</button>
     </div>
     <div class="filters">
-      <input type="search" id="q" placeholder="Rechercher…" autocomplete="off">
-      <select id="cat"><option value="">Toutes catégories</option></select>
-      <select id="sort">
+      <input type="search" id="q" placeholder="Rechercher une chaîne…" aria-label="Rechercher une chaîne" autocomplete="off">
+      <select id="cat" class="choiceNative" aria-label="Catégorie" tabindex="-1" aria-hidden="true"><option value="">Toutes catégories</option></select>
+      <button id="btnCatChoice" class="choiceBtn" aria-haspopup="listbox">Catégorie : Toutes catégories ▾</button>
+      <select id="sort" class="choiceNative" aria-label="Tri" tabindex="-1" aria-hidden="true">
         <option value="added">Derniers ajouts</option>
         <option value="year">Année</option>
         <option value="az">A → Z</option>
         <option value="rating">Note</option>
       </select>
-      <input type="number" id="year" placeholder="Année" min="1900" max="2100" inputmode="numeric">
+      <button id="btnSortChoice" class="choiceBtn" aria-haspopup="listbox">Tri : Derniers ajouts ▾</button>
+      <input type="number" id="year" placeholder="Année" aria-label="Année" min="1900" max="2100" inputmode="numeric">
     </div>
     </div>
     <div id="status"></div>
@@ -441,9 +506,9 @@ main{max-width:none;padding:12px 28px 64px}
 </main>
 <div id="favToast" role="status" aria-live="polite" hidden></div>
 <nav id="bottomNav" aria-label="Navigation">
-  <button data-tab="live" class="on"><span class="ic">📺</span>Direct</button>
-  <button data-tab="movies"><span class="ic">🎬</span>Films</button>
-  <button data-tab="series"><span class="ic">📚</span>Séries</button>
+  <button data-tab="live" class="on" aria-pressed="true"><span class="ic">📺</span>Direct</button>
+  <button data-tab="movies" aria-pressed="false"><span class="ic">🎬</span>Films</button>
+  <button data-tab="series" aria-pressed="false"><span class="ic">📚</span>Séries</button>
   <button data-nav="sources"><span class="ic">🗂️</span>Sources</button>
 </nav>
 
@@ -464,7 +529,7 @@ main{max-width:none;padding:12px 28px 64px}
   </div>
 </div>
 
-<div class="modal" id="modalSources"><div class="sheet">
+<div class="modal" id="modalSources" role="dialog" aria-modal="true" aria-label="Mes sources"><div class="sheet"><div class="sheetScroll" id="sourcesScroll">
   <h2>Mes sources</h2>
   <p style="color:var(--mut)">La source gratuite est séparée de tes sources personnelles : tu ne vois que le catalogue de la source active. Tes identifiants restent sur cet appareil et ne sont envoyés qu’au serveur que tu choisis.</p>
   <div id="srcList"></div>
@@ -505,18 +570,28 @@ main{max-width:none;padding:12px 28px 64px}
   <p style="color:var(--mut);font-size:13px">Case décochée : l’URL est utilisée telle quelle (playlist directe ou serveur sans identifiants), aucun identifiant n’est demandé ni enregistré.</p>
   <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source</button>
   <button id="btnCancelEditXt" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
-  <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
+  </div><button id="btnSourcesClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
-<div class="modal" id="modalSeries"><div class="sheet">
+<div class="modal" id="modalSeries" role="dialog" aria-modal="true" aria-labelledby="seriesTitle"><div class="sheet">
+  <div class="seriesHead">
   <img id="seriesPoster" alt="" hidden>
   <h2 id="seriesTitle"></h2>
   <div id="seriesMeta" style="color:var(--mut);font-size:13px;margin-bottom:8px"></div>
   <button id="btnSeriesFav" class="favBtn" aria-pressed="false" style="margin-bottom:10px">☆ Favori</button>
+  </div>
   <div class="seasons" id="seasonChips"></div>
   <div id="seriesStatus" style="color:var(--mut);font-size:13px"></div>
-  <ul class="list" id="epList"></ul>
-  <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
+  <div id="epNavHint" hidden><span id="epPos" aria-live="polite"></span><span class="epTrack"><i id="epFill"></i></span></div>
+  <ul class="list" id="epList" aria-label="Épisodes"></ul>
+  <button id="btnSeriesClose" class="ghost" data-close>Fermer</button>
+</div></div>
+
+<div class="modal" id="modalChoice" role="dialog" aria-modal="true" aria-labelledby="choiceTitle"><div class="sheet">
+  <h2 id="choiceTitle">Choisir</h2>
+  <div id="choiceHint" hidden><span id="choicePos" aria-live="polite"></span><span class="epTrack"><i id="epFillChoice"></i></span></div>
+  <ul id="choiceList" role="listbox" aria-label="Choix"></ul>
+  <button id="btnChoiceClose" class="ghost">Fermer</button>
 </div></div>
 
 <div class="modal" id="modalMenu" role="dialog" aria-modal="true" aria-labelledby="menuTitle"><div class="sheet">
@@ -545,7 +620,7 @@ main{max-width:none;padding:12px 28px 64px}
   </div>
 </div></div>
 
-<div class="modal" id="modalHelp"><div class="sheet help">
+<div class="modal" id="modalHelp" role="dialog" aria-modal="true" aria-label="Aide"><div class="sheet help"><div class="sheetScroll" id="helpScroll">
   <h2>Installer sur iPhone</h2>
   <ol>
     <li>Ouvre le lien de Donbonbon TV dans <b>Safari</b> (pas dans une autre app).</li>
@@ -566,7 +641,7 @@ main{max-width:none;padding:12px 28px 64px}
   <p>• Les sources en <b>http non chiffré</b> et les serveurs qui n’autorisent pas les requêtes web (<b>CORS</b>) peuvent être <b>bloqués par Safari</b>, alors qu’ils marchent dans l’app Android. Ce n’est pas un bug de ta source : c’est une règle de sécurité du navigateur. Aucun proxy n’est utilisé, pour que tes identifiants ne passent jamais par un tiers.</p>
   <p>• Safari lit le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi</b> ne sont pas lus par Safari.</p>
   <p>• Certaines chaînes gratuites peuvent être géo-bloquées ou temporairement mortes.</p>
-  <button class="ghost" data-close style="width:100%;padding:12px;margin-top:10px">Fermer</button>
+  </div><button id="btnHelpClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
 <div id="player">
@@ -879,6 +954,75 @@ var PREVIEW_DELAY_MS=900;
 function isPreviewable(it){return !!(it&&it.kind==="live"&&(it.url||it.archiveId));}
 /* Regroupe en rangées par catégorie, ordre de première apparition
    (la liste reçue est déjà filtrée/triée/paginée par l'appelant). */
+/* Catégories Films/Séries par langue (1.6.24) : « Français »/FR
+   (tous) d'abord, puis catégories françaises ([FR]/|FR|/FR-/
+   Français… et sans préfixe, supposées françaises), puis Italien
+   regroupé, Arabe regroupé, puis autres langues regroupées par
+   langue (jamais mélangées), « Autres » en dernier. Alphabétique
+   stable dans chaque groupe, préfixe de langue ignoré pour l'ordre
+   alphabétique. Recherche et filtres inchangés : seul l'ordre des
+   catégories (liste déroulante + rangées) change. */
+var CATEGORY_LANGS={
+  fr:["fr","fra","francais","french","france","vf","vostfr"],
+  it:["it","ita","italiano","italien","italian","italia","italie"],
+  ar:["ar","ara","arabe","arabic","arab"],
+  en:["en","eng","english","anglais"],es:["es","esp","espanol","espagnol","spanish"],
+  de:["de","deu","deutsch","allemand","german"],pt:["pt","por","portugues","portugais","portuguese"],
+  nl:["nl","nld","nederlands","neerlandais","dutch"],tr:["tr","tur","turkish","turc","turkce"],
+  pl:["pl","pol","polish","polonais"],ru:["ru","rus","russian","russe"],
+  ro:["ro","ron","romanian","roumain"],bg:["bg","bulgarian","bulgare"],
+  sr:["sr","serbian","serbe"],hr:["hr","croatian","croate"],
+  sq:["sq","albanian","albanais"],el:["el","greek","grec"],
+  sv:["sv","swedish","suedois"],da:["da","danish","danois"],
+  no:["no","norwegian","norvegien"],fi:["fi","finnish","finnois"],
+  cs:["cs","czech","tcheque"],sk:["sk","slovak","slovaque"],
+  hu:["hu","hungarian","hongrois"],uk:["uk","ukrainian","ukrainien"],
+  fa:["fa","persian","persan"],ur:["ur","urdu"],hi:["hi","hindi"],
+  id:["id","indonesian","indonesien"],th:["th","thai","thailandais"],
+  vi:["vi","vietnamese","vietnamien"],ko:["ko","korean","coreen"],
+  ja:["ja","japanese","japonais"],zh:["zh","chinese","chinois"],
+  he:["he","hebrew","hebreu"],ku:["ku","kurdish","kurde"],
+  ca:["ca","catalan"],eu:["eu","basque"],gl:["gl","galician","galicien"]
+};
+function categoryLang(name){
+  var raw=(name||"").toString().trim();
+  var n=norm(raw);
+  /* Écriture arabe en préfixe = Arabe, même sans code AR. */
+  if(/^[\s\[\(\|\-–—:★☆•·]*(?:[\u0600-\u06FF])/.test(raw))
+    return{lang:"ar",rank:3,key:n||raw.toLowerCase()};
+  if(!n||n==="autres"||n==="autre"||n==="other"||n==="others")
+    return{lang:"autres",rank:5,key:n};
+  if(n==="tous francais"||n==="tous les francais"||n==="tous fr")
+    return{lang:"fr",rank:0,key:n};
+  var tokens=n.split(" ");
+  var first=tokens[0];
+  var lang=null;
+  for(var code in CATEGORY_LANGS)
+    if(CATEGORY_LANGS[code].indexOf(first)>=0){lang=code;break;}
+  if(!lang)return{lang:"fr",rank:1,key:n}; /* sans préfixe : français */
+  var rest=tokens.slice(1).join(" ");
+  if(lang==="fr"){
+    var exact=!rest||rest==="tous"||rest==="tout"||rest==="all"||
+      n==="tous francais"||n==="tous les francais";
+    return{lang:"fr",rank:exact?0:1,key:rest||n};
+  }
+  if(lang==="it")return{lang:"it",rank:2,key:rest||n};
+  if(lang==="ar")return{lang:"ar",rank:3,key:rest||n};
+  return{lang:lang,rank:4,key:rest||n};
+}
+function compareCategories(a,b){
+  var x=categoryLang(a),y=categoryLang(b);
+  if(x.rank!==y.rank)return x.rank-y.rank;
+  if(x.rank===4&&x.lang!==y.lang)return x.lang<y.lang?-1:1;
+  if(x.key!==y.key)return x.key<y.key?-1:1;
+  return 0;
+}
+function sortCategories(names){
+  return (names||[]).map(function(name,i){return{name:name,i:i};})
+    .sort(function(a,b){
+      return compareCategories(a.name,b.name)||a.i-b.i;})
+    .map(function(x){return x.name;});
+}
 function buildRows(items){
   var rows=[],by={};
   (items||[]).forEach(function(it){
@@ -886,7 +1030,11 @@ function buildRows(items){
     if(!by[title]){by[title]={title:title,items:[]};rows.push(by[title]);}
     by[title].items.push(it);
   });
-  return rows;
+  /* Rangées Films/Séries : catégories regroupées par langue. */
+  return rows.map(function(row,i){return{row:row,i:i};})
+    .sort(function(a,b){
+      return compareCategories(a.row.title,b.row.title)||a.i-b.i;})
+    .map(function(x){return x.row;});
 }
 /* Porte de stabilité : le rappel ne part que si la sélection n'a pas
    changé pendant tout le délai. Chaque schedule/cancel invalide le
@@ -1653,6 +1801,40 @@ function menuNextIndex(count,current,dir){
   if(current<0||current>=count)return dir<0?count-1:0;
   return (current+(dir<0?-1:1)+count)%count;
 }
+/* Liste d'épisodes longue (1.6.24) : cible d'une flèche depuis
+   l'épisode current (0-based). Retourne un index d'épisode, -1 =
+   en-tête (saisons/favori), count = bouton Fermer (toujours visible
+   sous la liste). cols = colonnes affichées (1 mobile, 2 TV).
+   Aucun piège : bas depuis la dernière rangée -> Fermer, haut
+   depuis la première -> saisons, gauche/droite bornés aux bords
+   avec sortie vers en-tête/Fermer, Home/End/PageUp/PageDown. */
+function episodeNavTarget(count,current,dir,cols){
+  if(!count||count<1)return -1;
+  cols=Math.max(1,cols|0||1);
+  if(current<0||current>=count)
+    return (dir==="up"||dir==="left"||dir==="end")?count-1:0;
+  if(dir==="right")return current+1<count?current+1:count;
+  if(dir==="left")return current>0?current-1:-1;
+  if(dir==="down")return current+cols<count?current+cols:count;
+  if(dir==="up")return current-cols>=0?current-cols:-1;
+  if(dir==="home")return 0;
+  if(dir==="end")return count-1;
+  if(dir==="pagedown")return Math.min(count-1,current+cols*5);
+  if(dir==="pageup")return Math.max(0,current-cols*5);
+  return current;
+}
+/* Indicateur de position dans la liste (focus ou défilement). */
+function episodeHint(count,current,atTop,atBottom){
+  if(!count||count<1)return "";
+  var pos=(current>=0&&current<count)?
+    ("Épisode "+(current+1)+" / "+count):
+    (count+" épisode"+(count>1?"s":""));
+  if(count===1)return pos;
+  if(atBottom&&current>=count-1)return pos+" · dernier épisode";
+  if(atBottom)return pos+" · fin de la liste ↑";
+  if(atTop)return pos+" · ↓ suite";
+  return pos+" · ↑↓ suite";
+}
 
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
@@ -1687,7 +1869,10 @@ if(typeof module!=="undefined"&&module.exports){
     clearItemResume:clearItemResume,clearSeriesResume:clearSeriesResume,
     resumeDialogLabels:resumeDialogLabels,
     resumeDialogActions:resumeDialogActions,
-    menuInitialAction:menuInitialAction,menuNextIndex:menuNextIndex};
+    menuInitialAction:menuInitialAction,menuNextIndex:menuNextIndex,
+    episodeNavTarget:episodeNavTarget,episodeHint:episodeHint,
+    categoryLang:categoryLang,compareCategories:compareCategories,
+    sortCategories:sortCategories};
 }
 </script>
 
@@ -3365,7 +3550,9 @@ function menuButtons(){
 }
 function syncViewChips(){
   document.querySelectorAll("#viewChips button").forEach(function(x){
-    x.classList.toggle("on",x.dataset.view===view);});
+    var on=x.dataset.view===view;
+    x.classList.toggle("on",on);
+    x.setAttribute("aria-pressed",on?"true":"false");});
 }
 function setView(name){
   view=name;shown=SHOWN_FIRST;syncViewChips();render();
@@ -3529,10 +3716,13 @@ function buildCats(){
   (tab==="series"?seriesGroups:catalog[tab])
     .concat(favItemsFor(favs,activeId,tab),recentItemsFor(recents,activeId,tab))
     .forEach(function(it){if(it.group)groups[it.group]=1;});
+  var catNames=Object.keys(groups);
+  catNames=tab==="live"?catNames.sort():sortCategories(catNames);
   sel.innerHTML='<option value="">Toutes catégories</option>'+
-    Object.keys(groups).sort().map(function(g){
+    catNames.map(function(g){
       return '<option value="'+esc(g)+'">'+esc(g)+"</option>";}).join("");
   if(groups[cur])sel.value=cur;
+  syncChoiceButtons();
 }
 function subLine(it){
   var parts=[it.group];
@@ -4194,6 +4384,7 @@ function openSeries(group,afterLoad){
   if(group.logo){sp.src=group.logo;sp.hidden=false;sp.onerror=function(){sp.hidden=true;};}
   else{sp.removeAttribute("src");sp.hidden=true;}
   $("epList").innerHTML="";$("seasonChips").innerHTML="";$("seriesStatus").textContent="Chargement…";
+  updateEpisodeIndicator();
   openModal("modalSeries");
   var src=activeSource();
   if(src&&src.type==="xtream"&&group.xtreamId&&!group.episodes){
@@ -4259,6 +4450,7 @@ function showSeasons(group){
     $("seriesStatus").textContent=bgLoading?
       "Épisodes pas encore rechargés (catalogue en cache affiché, actualisation en cours) : réessaie dans un instant."
       :"Aucun épisode fourni par cette source pour cette série.";
+    updateEpisodeIndicator();
     return;
   }
   var seasons=seasonsOf(group);
@@ -4291,6 +4483,8 @@ function renderEpisodes(group){
   var playables=eps.map(function(e){return e.item;});
   eps.forEach(function(e,i){
     var li=document.createElement("li");li.className="item epItem";li.tabIndex=0;li.setAttribute("role","button");
+    li.setAttribute("aria-posinset",String(i+1));
+    li.setAttribute("aria-setsize",String(eps.length));
     var label=e.episode!=null?("E"+(e.episode<10?"0":"")+e.episode):"Épisode";
     var title=e.epTitle||cleanTitle(e.item.name.replace(group.name,""))||e.item.name;
     var epRecent=recentEntryFor(e.item);
@@ -4314,11 +4508,310 @@ function renderEpisodes(group){
     ul.appendChild(li);
   });
   if(!eps.length)$("seriesStatus").textContent="Aucun épisode dans cette saison.";
+  ul.scrollTop=0; /* nouvelle saison/série : repartir du premier épisode */
+  updateEpisodeIndicator();
   if(IS_TV&&document.activeElement===$("btnSeriesFav")){
     var firstEp=ul.querySelector(".epItem");
-    if(firstEp)try{firstEp.focus();}catch(e){}
+    if(firstEp)focusEpisodeEl(firstEp);
   }
 }
+/* --- Fiche série longue (1.6.24) : défilement et focus ---
+   La liste seule défile dans la feuille (en-tête/saisons/indicateur/
+   Fermer fixes). Flèches D-pad/clavier déterministes (capture, avant
+   la navigation spatiale TV) : épisodes en grille cols colonnes,
+   bas après le dernier -> Fermer, haut depuis Fermer -> dernier
+   épisode, Tab naturel (étoiles comprises) bouclé aux extrémités,
+   Échap/Retour ferme. Tactile : défilement natif de la liste,
+   indicateur mis à jour au scroll et au focus. */
+function episodeItems(){
+  return Array.prototype.slice.call($("epList").children||[]);
+}
+function episodeColumns(items){
+  if(!items||items.length<2||items[0].offsetTop==null)return 1;
+  var top=items[0].offsetTop,cols=0;
+  for(var i=0;i<items.length;i++){
+    if(items[i].offsetTop!==top)break;
+    cols++;
+  }
+  return Math.min(4,Math.max(1,cols));
+}
+function focusEpisodeEl(el){
+  if(!el)return;
+  try{el.focus({preventScroll:true});}
+  catch(e){try{el.focus();}catch(e2){}}
+  try{el.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}
+  updateEpisodeIndicator();
+}
+function updateEpisodeIndicator(){
+  var ul=$("epList"),hint=$("epNavHint");
+  if(!ul||!hint)return;
+  var items=episodeItems();
+  if(!items.length){hint.hidden=true;return;}
+  hint.hidden=false;
+  var ae=document.activeElement,idx=items.indexOf(ae);
+  if(idx<0&&ae&&ae.closest)idx=items.indexOf(ae.closest(".epItem"));
+  var max=(ul.scrollHeight||0)-(ul.clientHeight||0);
+  var atTop=max<=2||(ul.scrollTop||0)<=2;
+  var atBottom=max<=2||(ul.scrollTop||0)>=max-2;
+  $("epPos").textContent=episodeHint(items.length,idx,atTop,atBottom);
+  var frac=idx>=0?(items.length>1?idx/(items.length-1):1):
+    (max>2?(ul.scrollTop||0)/max:1);
+  $("epFill").style.width=
+    Math.round(Math.max(0,Math.min(1,frac))*100)+"%";
+}
+$("epList").addEventListener("scroll",updateEpisodeIndicator,{passive:true});
+$("modalSeries").addEventListener("focusin",updateEpisodeIndicator);
+document.addEventListener("keydown",function(ev){
+  if(resumeDialog||menuOpen)return;
+  if(!$("modalSeries").classList.contains("open"))return;
+  if($("player").classList.contains("open"))return;
+  var key=ev.key||"",code=ev.keyCode||ev.which||0;
+  function go(el){
+    ev.preventDefault();ev.stopPropagation();focusEpisodeEl(el);
+  }
+  if(key==="Escape"||key==="BrowserBack"||key==="Backspace"||
+     code===10009||code===461||code===8){
+    ev.preventDefault();ev.stopPropagation();closeModals();return;
+  }
+  var items=episodeItems();
+  var chips=Array.prototype.slice.call($("seasonChips").children||[]);
+  var fav=$("btnSeriesFav"),close=$("btnSeriesClose");
+  var chipOn=chips.filter(function(c){
+    return c.classList&&c.classList.contains("on");})[0]||chips[0]||fav;
+  var ae=document.activeElement;
+  if(key==="Tab"||code===9){
+    /* Ordre naturel au milieu (épisodes + étoiles + Fermer),
+       boucle seulement aux extrémités : pas de fuite hors fiche. */
+    if(!ev.shiftKey&&ae===close){go(fav);return;}
+    if(ev.shiftKey&&ae===fav){go(close);return;}
+    return;
+  }
+  var dir=null;
+  if(key==="ArrowDown"||code===40)dir="down";
+  else if(key==="ArrowUp"||code===38)dir="up";
+  else if(key==="ArrowRight"||code===39)dir="right";
+  else if(key==="ArrowLeft"||code===37)dir="left";
+  else if(key==="Home"||code===36)dir="home";
+  else if(key==="End"||code===35)dir="end";
+  else if(key==="PageDown"||code===34)dir="pagedown";
+  else if(key==="PageUp"||code===33)dir="pageup";
+  if(!dir)return;
+  var idx=items.indexOf(ae);
+  if(idx<0&&ae&&ae.closest)idx=items.indexOf(ae.closest(".epItem"));
+  if(idx>=0){
+    var target=episodeNavTarget(items.length,idx,dir,
+      episodeColumns(items));
+    go(target<0?chipOn:(target>=items.length?close:items[target]));
+    return;
+  }
+  if(ae===close){
+    if(dir==="up"||dir==="left"||dir==="pageup")
+      go(items.length?items[items.length-1]:fav);
+    else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else go(fav); /* bas/droite/Home : boucle, jamais de piège */
+    return;
+  }
+  var ci=chips.indexOf(ae);
+  if(ci>=0){
+    if(dir==="left")go(chips[Math.max(0,ci-1)]);
+    else if(dir==="right")go(chips[Math.min(chips.length-1,ci+1)]);
+    else if(dir==="down"||dir==="pagedown")go(items[0]||close);
+    else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else go(fav); /* haut/Home/PageUp */
+    return;
+  }
+  if(ae===fav){
+    if(dir==="down"||dir==="right"||dir==="pagedown")go(chipOn===fav?(items[0]||close):chipOn);
+    else if(dir==="up"||dir==="left")go(close);
+    else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else go(items[0]||close);
+    return;
+  }
+  /* Focus égaré hors fiche : recadrer sur le premier épisode. */
+  go(items[0]||chipOn);
+},true);
+
+/* --- Listes de choix (1.6.24) : catégorie/tri en dialogue maison,
+   source/saison/menu/aide — focus visible, sélection distincte,
+   défilement suit le focus jusqu'au dernier, Fermer fixe. Le
+   <select> natif reste la source de vérité (valeur + événement
+   change), seul son popup non stylable est remplacé. --- */
+var choiceState=null;
+function choiceLabel(sel){
+  var opts=sel&&sel.options?Array.prototype.slice.call(sel.options):[];
+  var cur=opts.filter(function(o){return o.value===sel.value;})[0];
+  return cur?(cur.text||cur.textContent||cur.value):(sel?sel.value:"");
+}
+function syncChoiceButtons(){
+  [["cat","btnCatChoice","Catégorie"],["sort","btnSortChoice","Tri"]]
+  .forEach(function(p){
+    var sel=$(p[0]),btn=$(p[1]);
+    if(!sel||!btn)return;
+    btn.textContent=p[2]+" : "+choiceLabel(sel)+" ▾";
+    btn.setAttribute("aria-label",p[2]+" : "+choiceLabel(sel)+
+      ". Ouvrir la liste de choix");
+  });
+}
+function choiceItems(){
+  return Array.prototype.slice.call($("choiceList").children||[]);
+}
+function updateChoiceIndicator(){
+  var ul=$("choiceList"),hint=$("choiceHint");
+  if(!ul||!hint)return;
+  var items=choiceItems();
+  if(!items.length){hint.hidden=true;return;}
+  hint.hidden=false;
+  var idx=items.indexOf(document.activeElement);
+  var max=(ul.scrollHeight||0)-(ul.clientHeight||0);
+  var atTop=max<=2||(ul.scrollTop||0)<=2;
+  var atBottom=max<=2||(ul.scrollTop||0)>=max-2;
+  var pos=idx>=0?("Choix "+(idx+1)+" / "+items.length):
+    (items.length+" choix");
+  $("choicePos").textContent=pos+(items.length<2?"":atBottom&&idx>=items.length-1?
+    " · dernier choix":atBottom?" · fin de la liste ↑":
+    atTop?" · ↓ suite":" · ↑↓ suite");
+  var frac=idx>=0?(items.length>1?idx/(items.length-1):1):
+    (max>2?(ul.scrollTop||0)/max:1);
+  $("epFillChoice").style.width=
+    Math.round(Math.max(0,Math.min(1,frac))*100)+"%";
+}
+function focusChoiceEl(el){
+  if(!el)return;
+  try{el.focus({preventScroll:true});}
+  catch(e){try{el.focus();}catch(e2){}}
+  try{el.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}
+  updateChoiceIndicator();
+}
+function openChoice(selectId,title){
+  if(loading)return;
+  var sel=$(selectId);
+  if(!sel)return;
+  var opts=sel.options?Array.prototype.slice.call(sel.options):[];
+  choiceState={selectId:selectId,returnFocus:document.activeElement};
+  $("choiceTitle").textContent=title;
+  var ul=$("choiceList");ul.innerHTML="";
+  opts.forEach(function(o,i){
+    var li=document.createElement("li");
+    var on=o.value===sel.value;
+    li.className="choiceItem"+(on?" on":"");
+    li.tabIndex=0;li.setAttribute("role","option");
+    li.setAttribute("aria-selected",on?"true":"false");
+    li.setAttribute("aria-posinset",String(i+1));
+    li.setAttribute("aria-setsize",String(opts.length));
+    li.dataset.value=o.value;
+    li.textContent=(on?"✓ ":"")+(o.text||o.textContent||o.value);
+    li.addEventListener("click",function(){chooseChoice(o.value);});
+    ul.appendChild(li);
+  });
+  openModal("modalChoice");
+  ul.scrollTop=0;
+  var items=choiceItems();
+  var selIdx=opts.map(function(o){return o.value;}).indexOf(sel.value);
+  updateChoiceIndicator();
+  focusChoiceEl(items[selIdx>=0?selIdx:0]||$("btnChoiceClose"));
+}
+function closeChoice(){
+  var st=choiceState;choiceState=null;
+  $("modalChoice").classList.remove("open");
+  modalReturnFocus=null;
+  if(st&&st.returnFocus&&document.contains(st.returnFocus))
+    try{st.returnFocus.focus();}catch(e){}
+}
+function chooseChoice(value){
+  if(!choiceState)return;
+  var sel=$(choiceState.selectId);
+  var changed=sel&&sel.value!==value;
+  if(sel)sel.value=value;
+  syncChoiceButtons();
+  closeChoice();
+  if(changed&&sel){
+    var dispatched=false;
+    try{
+      if(sel.dispatchEvent&&typeof Event!=="undefined"){
+        sel.dispatchEvent(new Event("change",{bubbles:true}));
+        dispatched=true;
+      }
+    }catch(e){}
+    if(!dispatched)filtersChanged(sel.id==="sort");
+  }
+}
+$("btnCatChoice").onclick=function(){openChoice("cat","Catégorie");};
+$("btnSortChoice").onclick=function(){openChoice("sort","Tri");};
+$("btnChoiceClose").onclick=closeChoice;
+$("choiceList").addEventListener("scroll",updateChoiceIndicator,{passive:true});
+$("modalChoice").addEventListener("focusin",updateChoiceIndicator);
+document.addEventListener("keydown",function(ev){
+  var choiceOpen=choiceState&&$("modalChoice").classList.contains("open");
+  var helpOpen=$("modalHelp").classList.contains("open");
+  var sourcesOpen=$("modalSources").classList.contains("open");
+  if(!choiceOpen&&!helpOpen&&!sourcesOpen)return;
+  if(resumeDialog||menuOpen)return;
+  var key=ev.key||"",code=ev.keyCode||ev.which||0;
+  var ae=document.activeElement;
+  var tag=ae&&ae.tagName?ae.tagName.toLowerCase():"";
+  var typing=tag==="input"||tag==="textarea";
+  if(key==="Escape"||key==="BrowserBack"||code===10009||code===461||
+     ((key==="Backspace"||code===8)&&!typing)){
+    ev.preventDefault();ev.stopPropagation();
+    if(choiceOpen)closeChoice();else closeModals();
+    return;
+  }
+  if(helpOpen&&!choiceOpen){
+    /* Aide longue : flèches/Page/Home/End défilent le texte,
+       Fermer reste visible et focusable en pied. */
+    var sc=$("helpScroll");
+    var page=sc?Math.max(120,(sc.clientHeight||400)*0.8):400;
+    var delta=null;
+    if(key==="ArrowDown"||code===40)delta=page/2;
+    else if(key==="ArrowUp"||code===38)delta=-page/2;
+    else if(key==="PageDown"||code===34)delta=page;
+    else if(key==="PageUp"||code===33)delta=-page;
+    else if(key==="End"||code===35)delta="end";
+    else if(key==="Home"||code===36)delta="home";
+    if(delta!==null&&sc){
+      ev.preventDefault();ev.stopPropagation();
+      sc.scrollTop=delta==="home"?0:delta==="end"?(sc.scrollHeight||0):
+        Math.max(0,(sc.scrollTop||0)+delta);
+      return;
+    }
+    return;
+  }
+  if(!choiceOpen)return; /* sources : Tab/spatial, focus suit */
+  var items=choiceItems(),close=$("btnChoiceClose");
+  function go(el){
+    ev.preventDefault();ev.stopPropagation();focusChoiceEl(el);
+  }
+  if(key==="Tab"||code===9){
+    if(!ev.shiftKey&&ae===close){go(items[0]||close);return;}
+    if(ev.shiftKey&&items.length&&ae===items[0]){go(close);return;}
+    return;
+  }
+  var idx=items.indexOf(ae);
+  if((key==="Enter"||key===" "||code===13)&&idx>=0){
+    ev.preventDefault();ev.stopPropagation();
+    chooseChoice(items[idx].dataset.value);return;
+  }
+  var dir=null;
+  if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39)dir="down";
+  else if(key==="ArrowUp"||key==="ArrowLeft"||code===38||code===37)dir="up";
+  else if(key==="Home"||code===36)dir="home";
+  else if(key==="End"||code===35)dir="end";
+  else if(key==="PageDown"||code===34)dir="pagedown";
+  else if(key==="PageUp"||code===33)dir="pageup";
+  if(!dir)return;
+  if(idx>=0){
+    var target=episodeNavTarget(items.length,idx,dir,1);
+    go(target<0?close:(target>=items.length?close:items[target]));
+    return;
+  }
+  if(ae===close){
+    if(dir==="up"||dir==="pageup"||dir==="end")
+      go(items.length?items[items.length-1]:close);
+    else go(items[0]||close);
+    return;
+  }
+  go(items[0]||close);
+},true);
 
 /* ---------- Sources ---------- */
 function openModal(id){
@@ -4333,8 +4826,11 @@ function closeModals(){
   menuOpen=false;menuReturnFocus=null;
   if(resumeDialog){resumeDialog=null;
     $("modalResume").classList.remove("open");}
-  var wasOpen=!!document.querySelector(".modal.open");
+  var wasOpen=!!document.querySelector(".modal.open")||
+    $("modalSeries").classList.contains("open");
   document.querySelectorAll(".modal").forEach(function(m){m.classList.remove("open");});
+  ["modalSeries","modalSources","modalHelp","modalMenu","modalResume","modalChoice"]
+    .forEach(function(id){$(id).classList.remove("open");});
   if(!wasOpen)return;
   if(modalReturnFocus&&document.contains(modalReturnFocus)){
     try{modalReturnFocus.focus();}catch(e){}
@@ -4348,12 +4844,15 @@ function renderSources(){
   var box=$("srcList");box.innerHTML="";
   if(!sources.length)box.innerHTML='<p style="color:var(--mut)">Aucune source pour le moment.</p>';
   sources.forEach(function(s){
-    var row=document.createElement("div");row.className="srcRow";
+    var row=document.createElement("div");
+    row.className="srcRow"+(s.id===activeId?" active":"");
+    if(s.id===activeId)row.setAttribute("aria-current","true");
     var kind=s.type==="free"?"Gratuit":s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
     row.innerHTML='<div class="grow"><div><b>'+esc(s.name)+'</b> <span style="color:var(--mut)">'+kind+"</span></div>"+
       (s.id===activeId?'<div class="on">● Source active</div>':"")+"</div>";
     var bUse=document.createElement("button");
-    bUse.textContent=s.id===activeId?"Active":"Utiliser";
+    bUse.textContent=s.id===activeId?"✓ Active":"Utiliser";
+    bUse.setAttribute("aria-pressed",s.id===activeId?"true":"false");
     bUse.className=s.id===activeId?"":"primary";
     bUse.onclick=function(){activeId=s.id;saveSources();closeModals();loadActive();};
     if(s.type!=="free"){
@@ -4582,11 +5081,22 @@ $("btnBgCancel").onclick=function(){
 function isMobileLayout(){
   return !!(window.matchMedia&&window.matchMedia("(max-width:599px)").matches);
 }
+function syncTabButtons(name){
+  document.querySelectorAll("#tabs button,#bottomNav button[data-tab]").forEach(function(x){
+    var on=x.dataset.tab===name;
+    x.classList.toggle("on",on);
+    x.setAttribute("aria-pressed",on?"true":"false");});
+  var q=$("q");
+  if(q){
+    q.placeholder=name==="movies"?"Rechercher un film…":
+      name==="series"?"Rechercher une série…":"Rechercher une chaîne…";
+    q.setAttribute("aria-label",q.placeholder.replace("…",""));
+  }
+}
 function setTab(name){
   tab=name;shown=SHOWN_FIRST;
   document.body.classList.remove("heroOpen");
-  document.querySelectorAll("#tabs button,#bottomNav button[data-tab]").forEach(function(x){
-    x.classList.toggle("on",x.dataset.tab===name);});
+  syncTabButtons(name);
   buildCats();render();
 }
 $("tabs").addEventListener("click",function(ev){
@@ -4759,7 +5269,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=23",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=24",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
