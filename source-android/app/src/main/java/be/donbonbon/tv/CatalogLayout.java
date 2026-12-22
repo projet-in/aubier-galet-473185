@@ -11,6 +11,12 @@ package be.donbonbon.tv;
  * compact (paysage, hauteur <= 620 dp), l'interface réduit l'en-tête
  * et borne la grande affiche, et la largeur des cartes vise environ
  * 6 affiches visibles par rangée quelle que soit la densité.
+ *
+ * 1.6.11 / 1.7.8 (retour boîtier) : affiches encore réduites
+ * (~7,5 par rangée) et grande affiche réduite, pour que le titre
+ * de catégorie/rangée et au moins une rangée complète restent
+ * visibles sous l'en-tête Films/Séries sur une seule ligne
+ * (recherche + catégorie + tri + année).
  */
 public final class CatalogLayout {
 
@@ -41,11 +47,12 @@ public final class CatalogLayout {
 
         int card;
         if (wide) {
-            // ~6,5 affiches par rangée, borné aussi par la hauteur
-            // pour qu'une rangée tienne sous la grande affiche.
-            card = (int) Math.round((w - 40) / 6.5);
-            card = Math.min(card, (int) Math.round(h * 0.30));
-            card = clamp(card, 84, 170);
+            // ~7,5 affiches par rangée, borné aussi par la hauteur
+            // pour qu'une rangée complète + le titre de la suivante
+            // tiennent sous l'en-tête une ligne et le hero réduit.
+            card = (int) Math.round((w - 40) / 7.5);
+            card = Math.min(card, (int) Math.round(h * 0.26));
+            card = clamp(card, 80, 150);
         } else {
             // Téléphone portrait : ~3 affiches par rangée.
             card = clamp((int) Math.round((w - 32) / 3.2), 88, 120);
@@ -55,11 +62,11 @@ public final class CatalogLayout {
         int heroW;
         int heroH;
         if (compact) {
-            heroH = clamp((int) Math.round(h * 0.26), 76, 110);
+            heroH = clamp((int) Math.round(h * 0.17), 64, 88);
             heroW = (int) Math.round(heroH * 2.0 / 3.0);
         } else if (wide) {
-            heroW = 120;
-            heroH = 180;
+            heroW = 100;
+            heroH = 150;
         } else {
             heroW = 84;
             heroH = 126;

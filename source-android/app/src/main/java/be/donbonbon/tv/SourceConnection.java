@@ -96,6 +96,52 @@ public final class SourceConnection {
         }
     }
 
+
+    // --------------------------------- Barre de progression étape 1
+
+    /**
+     * Sous-étape affichée pendant la connexion (barre animée
+     * indéterminée, jamais de faux pourcentage) : l'étape réelle
+     * publiée par la requête en cours si elle existe, sinon le
+     * libellé honnête du type de source.
+     */
+    public static String subStepLabel(String type, String stage) {
+        if (stage != null && !stage.trim().isEmpty()) {
+            String s = stage.trim();
+            return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+        }
+        if ("xtream".equals(type)) {
+            return "Authentification auprès du serveur";
+        }
+        if ("gratuit".equals(type)) {
+            return "Première playlist publique accessible";
+        }
+        if ("m3u".equals(type)) {
+            return "Ouverture de la playlist";
+        }
+        return "Vérification de l'accès à la source";
+    }
+
+    /**
+     * Détail honnête de l'étape 1 : sous-étape, essai en cours et
+     * temps écoulé. Aucun pourcentage : la durée d'une connexion
+     * n'est pas mesurable à l'avance.
+     */
+    public static String progressDetail(String type, String stage,
+                                        int attempt, int maxAttempts,
+                                        long elapsedMs) {
+        StringBuilder sb = new StringBuilder(subStepLabel(type, stage));
+        if (maxAttempts > 1 && attempt > 0) {
+            sb.append(" · essai ").append(attempt)
+                    .append("/").append(maxAttempts);
+        }
+        if (elapsedMs >= 0) {
+            sb.append(" · ").append(
+                    CatalogLoadProgress.formatElapsed(elapsedMs));
+        }
+        return sb.toString();
+    }
+
     // ----------------------------------------------------- Séquence
 
     /** Une étape de la séquence (connexion ou catalogue). */

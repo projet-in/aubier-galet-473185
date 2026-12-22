@@ -3,6 +3,8 @@ package be.donbonbon.tv;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -26,6 +28,7 @@ import android.util.LruCache;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -198,6 +201,10 @@ public class MainActivity extends Activity {
     private TextView loadProgressLabel;
     private boolean genericLoading;
     private boolean catalogFromCache;
+    /** Reprise rapide : Films/Séries du cache doivent quand même
+     *  être réactualisés en arrière-plan (pas sautés comme
+     *  « déjà complets »). */
+    private boolean forceSectionRefresh;
     // Écran de chargement bloquant (1.6.8 / 1.7.5) : tant que
     // Direct/Films/Séries ne sont pas terminés, l'interface
     // principale est inaccessible (D-pad et tactile ignorés,
@@ -212,6 +219,12 @@ public class MainActivity extends Activity {
     private TextView loadingDetail;
     private TextView loadingNote;
     private ProgressBar loadingBar;
+    // Deux barres distinctes (1.6.11 / 1.7.8) : connexion
+    // animée indéterminée (sous-étape/essai/temps, pas de faux
+    // pourcentage), puis catalogue en pourcentage réel.
+    private TextView loadingConnectionLabel;
+    private ProgressBar loadingConnectionBar;
+    private TextView loadingCatalogLabel;
     // Progression réelle intra-section (1.6.9 / 1.7.6) : étape,
     // essai, octets reçus, entrées lues, relus chaque seconde par
     // le minuteur d'écran. Un serveur muet ne fige plus l'écran à
@@ -306,6 +319,19 @@ public class MainActivity extends Activity {
     private int directSelectedPos = -1;
     private Boolean lastWideLayout;
     private LinearLayout headerLayout;
+    // Mise en page smartphone (1.6.11 / 1.7.8) : barre basse
+    // fixe, en-tête compact, recherche repliable, pas de grande
+    // affiche fixe. Voir PhoneLayout. Boîtier/TV inchangés.
+    private LinearLayout headerButtonsLayout;
+    private LinearLayout phoneHeaderActions;
+    private Button phoneSearchButton;
+    private LinearLayout bottomNavLayout;
+    private final List<Button> bottomNavButtons = new ArrayList<>();
+    private Button bottomReplayButton;
+    private HorizontalScrollView filtersScroll;
+    private LinearLayout filtersRow;
+    private boolean phoneSearchOpen;
+    private boolean replayAvailable;
     private LinearLayout sideMenu;
     private View sideMenuFirst;
     private LinearLayout searchRowLayout;
@@ -498,6 +524,7 @@ public class MainActivity extends Activity {
             posterPolicy = detected;
         }
         lastWideLayout = null;
+        applyPhoneChrome();
         refreshList();
     }
 
@@ -566,13 +593,20 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         headerLayout = header;
         header.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout headerTop = new LinearLayout(this);
+        headerTop.setOrientation(LinearLayout.HORIZONTAL);
+        headerTop.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headerTexts = new LinearLayout(this);
+        headerTexts.setOrientation(LinearLayout.VERTICAL);
+        headerTexts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         titleView = makeLabel("Donbonbon TV", 22, TEXT);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        header.addView(titleView);
+        headerTexts.addView(titleView);
         sourceView = makeLabel("", 14, MUTED);
         sourceView.setSingleLine(true);
         sourceView.setEllipsize(TextUtils.TruncateAt.END);
@@ -580,8 +614,31 @@ public class MainActivity extends Activity {
         sourceView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        header.addView(sourceView);
+        headerTexts.addView(sourceView);
+        headerTop.addView(headerTexts);
+        // Actions smartphone : icônes seules (recherche repliable,
+        // actualiser, menu Favoris/Récents/Confidentialité…),
+        // masquées hors smartphone où les boutons libellés restent.
+        phoneHeaderActions = new LinearLayout(this);
+        phoneHeaderActions.setOrientation(LinearLayout.HORIZONTAL);
+        phoneHeaderActions.setGravity(Gravity.CENTER_VERTICAL);
+        phoneSearchButton = makePhoneIconButton("\uD83D\uDD0D",
+                "Rechercher");
+        phoneSearchButton.setOnClickListener(v -> togglePhoneSearch());
+        phoneHeaderActions.addView(phoneSearchButton);
+        Button phoneRefreshButton = makePhoneIconButton("\u21BB",
+                "Actualiser");
+        phoneRefreshButton.setOnClickListener(v -> loadActiveSource());
+        phoneHeaderActions.addView(phoneRefreshButton);
+        Button phoneMenuButton = makePhoneIconButton("\u22EE",
+                "Plus d'options");
+        phoneMenuButton.setOnClickListener(v -> showPhoneMenuDialog());
+        phoneHeaderActions.addView(phoneMenuButton);
+        phoneHeaderActions.setVisibility(View.GONE);
+        headerTop.addView(phoneHeaderActions);
+        header.addView(headerTop);
         LinearLayout headerButtons = new LinearLayout(this);
+        headerButtonsLayout = headerButtons;
         headerButtons.setOrientation(LinearLayout.HORIZONTAL);
         Button refreshBtn = makeButton("↻ Actualiser");
         refreshBtn.setOnClickListener(v -> loadActiveSource());
@@ -628,6 +685,7 @@ public class MainActivity extends Activity {
                 searchHandler.postDelayed(() -> {
                     if (loadGate.isBlocking()) return;
                     query = q;
+                    applyPhoneChrome();
                     displayLimit = PAGE_SIZE;
                     // Films/Séries : catalogue complet Xtream, ou
                     // recherche Internet Archive si source gratuite
@@ -645,6 +703,8 @@ public class MainActivity extends Activity {
         clearSearchButton.setOnClickListener(v -> {
             searchField.setText("");
             query = "";
+            phoneSearchOpen = true; // rester ouvert pour ressaisir
+            applyPhoneChrome();
             displayLimit = PAGE_SIZE;
             if (isCatalogTab()) ensureCatalogLoaded();
             refreshList();
@@ -672,6 +732,21 @@ public class MainActivity extends Activity {
         mainLayout.addView(tabs);
         updateTabStyles();
 
+        filtersScroll = new HorizontalScrollView(this);
+        filtersScroll.setFocusable(false);
+        filtersScroll.setFillViewport(true);
+        filtersScroll.setHorizontalScrollBarEnabled(false);
+        filtersScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        filtersRow = new LinearLayout(this);
+        filtersRow.setOrientation(LinearLayout.VERTICAL);
+        filtersRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        filtersScroll.addView(filtersRow);
+        mainLayout.addView(filtersScroll);
+
         categorySpinner = new Spinner(this);
         categorySpinner.setBackgroundColor(PANEL);
         categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
@@ -685,7 +760,7 @@ public class MainActivity extends Activity {
             }
             public void onNothingSelected(AdapterView<?> parent) {}
         });
-        mainLayout.addView(categorySpinner);
+        filtersRow.addView(categorySpinner);
 
         catalogFiltersLayout = new LinearLayout(this);
         catalogFiltersLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -734,7 +809,7 @@ public class MainActivity extends Activity {
         });
         catalogFiltersLayout.addView(yearSpinner);
         catalogFiltersLayout.setVisibility(View.GONE);
-        mainLayout.addView(catalogFiltersLayout);
+        filtersRow.addView(catalogFiltersLayout);
 
         loadProgressLayout = new LinearLayout(this);
         loadProgressLayout.setOrientation(LinearLayout.VERTICAL);
@@ -923,6 +998,8 @@ public class MainActivity extends Activity {
             }
         });
         mainLayout.addView(moreButton);
+        buildBottomNav();
+        mainLayout.addView(bottomNavLayout);
         root.addView(mainLayout);
 
         // Écran d'accueil sans source
@@ -960,6 +1037,7 @@ public class MainActivity extends Activity {
         root.addView(emptyLayout);
         buildSideMenu(root);
         buildLoadingOverlay(root);
+        applyPhoneChrome();
 
         setContentView(root);
     }
@@ -970,12 +1048,15 @@ public class MainActivity extends Activity {
             b.setBackgroundColor(selected ? ACCENT : PANEL);
             b.setTextColor(selected ? 0xFF101418 : TEXT);
         }
+        updateBottomNavStyles();
     }
 
     private void selectTab(String newTab) {
         if (loadGate.isBlocking()) return;
         stopPreview();
         tab = newTab;
+        if (query == null || query.isEmpty()) phoneSearchOpen = false;
+        applyPhoneChrome();
         category = "";
         catalogFocusedKey = "";
         focusCatalogOnNextBuild = isCatalogTab();
@@ -985,6 +1066,393 @@ public class MainActivity extends Activity {
         updateCatalogControls();
         refreshList();
         ensureCatalogLoaded();
+    }
+
+
+    // ------------------- Mise en page smartphone (1.6.11 / 1.7.8)
+
+    /** Smartphone tactile < 600 dp (plus petite largeur), jamais
+     *  boîtier/TV (leanback, mode TV, sans tactile) ni tablette. */
+    private boolean isPhoneLayout() {
+        Configuration c = getResources().getConfiguration();
+        boolean leanback = getPackageManager().hasSystemFeature(
+                PackageManager.FEATURE_LEANBACK);
+        boolean television = (c.uiMode
+                & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
+        boolean notouch = c.touchscreen
+                == Configuration.TOUCHSCREEN_NOTOUCH;
+        return PhoneLayout.isPhone(c.screenWidthDp,
+                c.smallestScreenWidthDp, leanback, television, notouch);
+    }
+
+    private Button makePhoneIconButton(String icon, String description) {
+        Button b = makeButton(icon);
+        b.setContentDescription(description);
+        b.setTextSize(19);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setMinWidth(dp(48));
+        b.setMinHeight(dp(48));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** Barre basse fixe smartphone : icônes + libellés
+     *  Direct/Films/Séries/Replay/Sources. Replay masqué si la
+     *  source ne le propose pas (comme l'ancien onglet). */
+    private void buildBottomNav() {
+        bottomNavLayout = new LinearLayout(this);
+        bottomNavLayout.setOrientation(LinearLayout.HORIZONTAL);
+        bottomNavLayout.setBackgroundColor(PANEL);
+        bottomNavLayout.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bottomNavLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        String[][] defs = {
+                {"direct", "▶", "Direct"},
+                {"films", "🎬", "Films"},
+                {"series", "📺", "Séries"},
+                {"replay", "↺", "Replay"},
+                {"sources", "⚙", "Sources"}};
+        for (String[] def : defs) {
+            Button b = makeButton(def[1] + "\n" + def[2]);
+            b.setTag(def[0]);
+            b.setContentDescription(def[2]);
+            b.setTextSize(12);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(4), dp(6), dp(4), dp(6));
+            b.setMinHeight(dp(56));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            b.setLayoutParams(lp);
+            if ("sources".equals(def[0])) {
+                b.setOnClickListener(v -> showSourcesDialog());
+            } else {
+                b.setOnClickListener(v -> selectTab(def[0]));
+            }
+            if ("replay".equals(def[0])) {
+                bottomReplayButton = b;
+                b.setVisibility(View.GONE);
+            }
+            bottomNavButtons.add(b);
+            bottomNavLayout.addView(b);
+        }
+        bottomNavLayout.setVisibility(View.GONE);
+        updateBottomNavStyles();
+    }
+
+    private void updateBottomNavStyles() {
+        for (Button b : bottomNavButtons) {
+            boolean selected = tab.equals(b.getTag());
+            b.setBackgroundColor(selected ? ACCENT : PANEL);
+            b.setTextColor(selected ? 0xFF101418 : TEXT);
+        }
+        if (bottomReplayButton != null) {
+            bottomReplayButton.setVisibility(replayAvailable
+                    ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Recherche smartphone repliable via l'icône loupe. */
+    private void togglePhoneSearch() {
+        boolean visible = PhoneLayout.searchVisible(true,
+                phoneSearchOpen, query);
+        phoneSearchOpen = !visible;
+        applyPhoneChrome();
+        InputMethodManager imm = (InputMethodManager)
+                getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (phoneSearchOpen && searchField != null) {
+            searchField.requestFocus();
+            if (imm != null) {
+                imm.showSoftInput(searchField,
+                        InputMethodManager.SHOW_IMPLICIT);
+            }
+        } else if (imm != null && searchField != null) {
+            imm.hideSoftInputFromWindow(searchField.getWindowToken(), 0);
+            searchField.clearFocus();
+        }
+    }
+
+    /** Menu smartphone (⋮) : Favoris/Récents (retirés de la barre
+     *  basse), Actualiser, Confidentialité, Paramètres. */
+    private void showPhoneMenuDialog() {
+        String[] items = {"★ Favoris", "◷ Récents", "↻ Actualiser",
+                "Confidentialité", "Paramètres"};
+        new AlertDialog.Builder(this)
+                .setTitle("Donbonbon TV")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0: selectTab("favoris"); break;
+                        case 1: selectTab("recents"); break;
+                        case 2: loadActiveSource(); break;
+                        case 3: showPrivacyDialog(); break;
+                        default: showSettingsDialog(); break;
+                    }
+                })
+                .setNegativeButton("Fermer", null)
+                .show();
+    }
+
+    /**
+     * Applique/retire le chrome smartphone : en-tête compact
+     * (titre + source, icônes recherche/actualiser/menu),
+     * recherche repliée, onglets du haut remplacés par la barre
+     * basse, filtres sur une ligne défilante, grande affiche
+     * fixe masquée. Hors smartphone, tout est restauré comme
+     * avant (boîtier/TV/tablette inchangés).
+     */
+    private void applyPhoneChrome() {
+        if (mainLayout == null || bottomNavLayout == null) return;
+        boolean phone = isPhoneLayout();
+        // Boîtier/TV Films/Séries : recherche + catégorie + tri +
+        // année sur une seule ligne (retour David 2026-12-22),
+        // au lieu de trois rangées qui écrasaient les affiches.
+        boolean tvCatalogLine = !phone && isWideLayout()
+                && isCatalogTab();
+        mainLayout.setPadding(dp(phone ? 8 : 12), dp(phone ? 6 : 10),
+                dp(phone ? 8 : 12), dp(phone ? 4 : 8));
+        if (titleView != null) {
+            titleView.setTextSize(phone ? 18 : 22);
+            titleView.setPadding(0, phone ? dp(2) : dp(6), 0, 0);
+        }
+        if (sourceView != null) {
+            sourceView.setTextSize(phone ? 12 : 14);
+        }
+        if (headerButtonsLayout != null) {
+            headerButtonsLayout.setVisibility(phone
+                    ? View.GONE : View.VISIBLE);
+        }
+        if (phoneHeaderActions != null) {
+            phoneHeaderActions.setVisibility(phone
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (searchRowLayout != null && filtersRow != null) {
+            // La recherche rejoint la ligne des filtres en
+            // catalogue boîtier/TV, et reprend sa rangée sinon.
+            if (tvCatalogLine
+                    && searchRowLayout.getParent() != filtersRow) {
+                mainLayout.removeView(searchRowLayout);
+                filtersRow.addView(searchRowLayout, 0);
+            } else if (!tvCatalogLine
+                    && searchRowLayout.getParent() == filtersRow) {
+                filtersRow.removeView(searchRowLayout);
+                mainLayout.addView(searchRowLayout, 1);
+            }
+            searchRowLayout.setVisibility(tvCatalogLine
+                    || PhoneLayout.searchVisible(
+                            phone, phoneSearchOpen, query)
+                    ? View.VISIBLE : View.GONE);
+            searchRowLayout.setLayoutParams(tvCatalogLine
+                    ? new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, dp(42))
+                    : new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (searchField != null) {
+                int screenW = getResources().getConfiguration()
+                        .screenWidthDp;
+                searchField.setLayoutParams(tvCatalogLine
+                        ? new LinearLayout.LayoutParams(
+                                dp(Math.max(170,
+                                        Math.min(300,
+                                                (int) (screenW * 0.30)))),
+                                dp(42))
+                        : new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT,
+                                1f));
+                searchField.setPadding(dp(12),
+                        tvCatalogLine ? dp(4) : dp(10), dp(12),
+                        tvCatalogLine ? dp(4) : dp(10));
+            }
+            if (clearSearchButton != null) {
+                clearSearchButton.setText(tvCatalogLine
+                        ? "✕" : "Effacer");
+            }
+        }
+        if (phoneSearchButton != null) {
+            boolean activeSearch = phoneSearchOpen
+                    || (query != null && !query.isEmpty());
+            phoneSearchButton.setBackgroundColor(
+                    activeSearch ? ACCENT : PANEL);
+            phoneSearchButton.setTextColor(
+                    activeSearch ? 0xFF101418 : TEXT);
+        }
+        if (tabsLayout != null) {
+            tabsLayout.setVisibility(phone || isWideLayout()
+                    ? View.GONE : View.VISIBLE);
+        }
+        bottomNavLayout.setVisibility(phone
+                ? View.VISIBLE : View.GONE);
+        updateBottomNavStyles();
+        // Filtres : une ligne sur smartphone (catégorie + tri +
+        // année, défilante) et en catalogue boîtier/TV
+        // (recherche + catégorie + tri + année, largeurs
+        // proportionnelles pour tenir dans l'écran), empilés
+        // pleine largeur sinon (Direct, tablette portrait).
+        boolean oneLine = phone || tvCatalogLine;
+        int screenW = getResources().getConfiguration().screenWidthDp;
+        if (filtersRow != null) {
+            filtersRow.setOrientation(oneLine
+                    ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            filtersRow.setLayoutParams(new LinearLayout.LayoutParams(
+                    oneLine ? ViewGroup.LayoutParams.WRAP_CONTENT
+                            : ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (categorySpinner != null) {
+            categorySpinner.setLayoutParams(phone
+                    ? new LinearLayout.LayoutParams(dp(168), dp(42))
+                    : tvCatalogLine
+                    ? new LinearLayout.LayoutParams(dp(Math.max(150,
+                            Math.min(260, (int) (screenW * 0.25)))),
+                            dp(42))
+                    : new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (catalogFiltersLayout != null) {
+            catalogFiltersLayout.setLayoutParams(oneLine
+                    ? new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT)
+                    : new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (sortSpinner != null) {
+            sortSpinner.setLayoutParams(phone
+                    ? new LinearLayout.LayoutParams(dp(168), dp(42))
+                    : tvCatalogLine
+                    ? new LinearLayout.LayoutParams(dp(Math.max(140,
+                            Math.min(230, (int) (screenW * 0.22)))),
+                            dp(42))
+                    : new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        if (yearSpinner != null) {
+            yearSpinner.setLayoutParams(phone
+                    ? new LinearLayout.LayoutParams(dp(132), dp(42))
+                    : tvCatalogLine
+                    ? new LinearLayout.LayoutParams(dp(Math.max(105,
+                            Math.min(170, (int) (screenW * 0.15)))),
+                            dp(42))
+                    : new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        // Grande affiche fixe : jamais sur smartphone, les rangées
+        // remontent ; détail seulement au toucher d'une affiche.
+        if (heroLayout != null) {
+            heroLayout.setVisibility(PhoneLayout.showFixedHero(phone)
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (statusView != null) {
+            statusView.setTextSize(phone ? 12 : 13);
+            statusView.setMaxLines(phone ? 1 : Integer.MAX_VALUE);
+            statusView.setEllipsize(phone
+                    ? TextUtils.TruncateAt.END : null);
+            statusView.setPadding(0, phone ? dp(2) : dp(6), 0,
+                    phone ? 0 : dp(2));
+            if (phone) syncPhoneStatusVisibility();
+        }
+        if (resultCountView != null) {
+            resultCountView.setTextSize(phone ? 12 : 13);
+            resultCountView.setMaxLines(phone ? 1 : Integer.MAX_VALUE);
+            resultCountView.setEllipsize(phone
+                    ? TextUtils.TruncateAt.END : null);
+            resultCountView.setPadding(0, phone ? 0 : dp(6), 0,
+                    phone ? dp(2) : dp(2));
+        }
+    }
+
+    /** Sur smartphone, la ligne de statut vide ne prend pas de
+     *  place ; un message réel reste visible sur une ligne. */
+    private void syncPhoneStatusVisibility() {
+        if (statusView == null || !isPhoneLayout()) return;
+        CharSequence text = statusView.getText();
+        statusView.setVisibility(text == null
+                || text.toString().trim().isEmpty()
+                ? View.GONE : View.VISIBLE);
+    }
+
+    /** Détail smartphone au toucher d'une affiche Films/Séries :
+     *  titre, métadonnées, lecture (ou saisons/épisodes) et
+     *  favori. Remplace la grande affiche fixe ; l'appui long
+     *  favori et la lecture restent inchangés. */
+    private void showPhoneCatalogDetail(Channel channel) {
+        if (channel == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(12), dp(20), dp(4));
+        if (channel.logo != null && channel.logo.startsWith("http")) {
+            ImageView poster = new ImageView(this);
+            poster.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(110), dp(165)));
+            poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            poster.setBackgroundColor(PANEL);
+            box.addView(poster);
+            loadPoster(channel.logo, poster, null);
+        }
+        TextView meta = makeLabel(catalogDetailMeta(channel), 14, MUTED);
+        box.addView(meta);
+        boolean seriesItem = "series".equals(tab)
+                || (channel.series && channel.url.isEmpty());
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(channel.name)
+                .setView(box)
+                .setPositiveButton(seriesItem
+                        ? "Saisons et épisodes" : "▶ Lire",
+                        (d, w) -> {
+                            int pos = displayed.indexOf(channel);
+                            if (pos >= 0) playAt(pos);
+                        })
+                .setNegativeButton("Fermer", null);
+        if (channel.isFavoriteable()) {
+            builder.setNeutralButton(store.isFavorite(channel)
+                    ? "★ Retirer des favoris" : "☆ Ajouter aux favoris",
+                    (d, w) -> {
+                        store.toggleFavorite(channel);
+                        Toast.makeText(this, "Favoris mis à jour",
+                                Toast.LENGTH_SHORT).show();
+                        refreshList();
+                    });
+        }
+        builder.show();
+    }
+
+    private String catalogDetailMeta(Channel channel) {
+        StringBuilder sb = new StringBuilder();
+        if (channel.group != null && !channel.group.isEmpty()) {
+            sb.append(channel.group);
+        }
+        String groupedMeta = SeriesGrouping.containerMeta(channel);
+        if (!groupedMeta.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(groupedMeta);
+        } else if (channel.releaseYear > 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(channel.releaseYear);
+        }
+        if (channel.rating >= 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("Note ").append(String.format(
+                    java.util.Locale.FRANCE, "%.1f/10", channel.rating));
+        }
+        if (channel.addedAtMs > 0) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("Ajouté le ").append(new java.text.SimpleDateFormat(
+                    "dd/MM/yyyy", java.util.Locale.FRANCE)
+                    .format(new java.util.Date(channel.addedAtMs)));
+        }
+        if (channel.isFavoriteable() && store.isFavorite(channel)) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append("★ Favori");
+        }
+        return sb.toString();
     }
 
     /** Menu latéral télécommande (touche Menu Formuler et
@@ -1046,10 +1514,16 @@ public class MainActivity extends Activity {
     }
 
     private void showSettingsDialog() {
+        int freshHours = store.cacheFreshHours();
         String[] items = {
                 previewEnabled()
                         ? "◉ Aperçu des chaînes : activé"
                         : "○ Aperçu des chaînes : désactivé",
+                freshHours > 0
+                        ? "Reprise rapide : cache < " + freshHours
+                                + " h (toucher pour changer)"
+                        : "Reprise rapide : désactivée, toujours "
+                                + "bloquant (toucher pour changer)",
                 "Confidentialité"};
         new AlertDialog.Builder(this)
                 .setTitle("Paramètres")
@@ -1059,6 +1533,22 @@ public class MainActivity extends Activity {
                         stopPreview();
                         lastWideLayout = null;
                         refreshList();
+                    } else if (which == 1) {
+                        // Cycle simple : 6 h -> 12 h -> 24 h
+                        // -> 1 h -> désactivée -> 6 h…
+                        int next = freshHours == 6 ? 12
+                                : freshHours == 12 ? 24
+                                : freshHours == 24 ? 1
+                                : freshHours == 1 ? 0 : 6;
+                        store.setCacheFreshHours(next);
+                        Toast.makeText(this, next > 0
+                                ? "Reprise rapide : cache de moins de "
+                                        + next + " h affiché "
+                                        + "immédiatement"
+                                : "Reprise rapide désactivée : "
+                                        + "chargement bloquant",
+                                Toast.LENGTH_LONG).show();
+                        showSettingsDialog();
                     } else {
                         showPrivacyDialog();
                     }
@@ -1118,6 +1608,11 @@ public class MainActivity extends Activity {
             closeSideMenu();
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_BACK && isPhoneLayout()
+                && phoneSearchOpen) {
+            togglePhoneSearch();
+            return true;
+        }
         return super.onKeyDown(keyCode, event);
     }
 
@@ -1143,13 +1638,42 @@ public class MainActivity extends Activity {
         loadingTitle = makeLabel("Chargement du catalogue…", 24, TEXT);
         loadingTitle.setGravity(Gravity.CENTER);
         box.addView(loadingTitle);
+        loadingConnectionLabel = makeLabel(
+                "Étape 1/2 — Connexion au serveur", 15, TEXT);
+        loadingConnectionLabel.setGravity(Gravity.CENTER);
+        box.addView(loadingConnectionLabel);
+        loadingConnectionBar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        loadingConnectionBar.setMax(100);
+        loadingConnectionBar.setProgress(0);
+        loadingConnectionBar.setIndeterminate(true);
+        loadingConnectionBar.setIndeterminateTintList(
+                ColorStateList.valueOf(ACCENT));
+        loadingConnectionBar.setProgressTintList(
+                ColorStateList.valueOf(ACCENT));
+        loadingConnectionBar.setProgressBackgroundTintList(
+                ColorStateList.valueOf(PANEL));
+        LinearLayout.LayoutParams connBarLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        connBarLp.setMargins(0, dp(6), 0, dp(14));
+        loadingConnectionBar.setLayoutParams(connBarLp);
+        box.addView(loadingConnectionBar);
+        loadingCatalogLabel = makeLabel(
+                "Étape 2/2 — Catalogue", 15, TEXT);
+        loadingCatalogLabel.setGravity(Gravity.CENTER);
+        box.addView(loadingCatalogLabel);
         loadingBar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         loadingBar.setMax(100);
         loadingBar.setProgress(0);
+        loadingBar.setProgressTintList(
+                ColorStateList.valueOf(ACCENT));
+        loadingBar.setProgressBackgroundTintList(
+                ColorStateList.valueOf(PANEL));
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
-        barLp.setMargins(0, dp(18), 0, dp(10));
+        barLp.setMargins(0, dp(6), 0, dp(10));
         loadingBar.setLayoutParams(barLp);
         box.addView(loadingBar);
         loadingSections = makeLabel("", 16, TEXT);
@@ -1185,7 +1709,25 @@ public class MainActivity extends Activity {
             // catalogue n'est pas encore demandé.
             loadingTitle.setText("Étape 1/2 — Connexion à la "
                     + "source…");
-            loadingBar.setIndeterminate(true);
+            // Barre connexion animée (indéterminée, honnête) ;
+            // barre catalogue à 0, en attente de la connexion.
+            if (loadingConnectionLabel != null) {
+                loadingConnectionLabel.setText(
+                        "Étape 1/2 — Connexion au serveur…");
+                loadingConnectionLabel.setTextColor(TEXT);
+            }
+            if (loadingConnectionBar != null) {
+                loadingConnectionBar.setIndeterminate(true);
+                loadingConnectionBar.setAlpha(1f);
+            }
+            if (loadingCatalogLabel != null) {
+                loadingCatalogLabel.setText("Étape 2/2 — Catalogue "
+                        + "(en attente de la connexion)");
+                loadingCatalogLabel.setTextColor(MUTED);
+            }
+            loadingBar.setIndeterminate(false);
+            loadingBar.setProgress(0);
+            loadingBar.setAlpha(0.45f);
             loadingSections.setText("Vérification de l'accès à la "
                     + "source avant tout chargement du catalogue.");
             if (loadingDetail != null) {
@@ -1193,24 +1735,34 @@ public class MainActivity extends Activity {
                 CatalogFetch.LiveProgress live = catalogLive[
                         loading >= 0 ? loading
                                 : CatalogLoadProgress.DIRECT];
-                StringBuilder detail = new StringBuilder(
-                        "Connexion à la source");
-                if (live.maxAttempts() > 1 && live.attempt() > 0) {
-                    detail.append(" · essai ").append(live.attempt())
-                            .append("/").append(live.maxAttempts());
-                }
-                if (connectionStartedMs > 0) {
-                    detail.append(" · ").append(
-                            CatalogLoadProgress.formatElapsed(
-                                    System.currentTimeMillis()
-                                            - connectionStartedMs));
-                }
-                loadingDetail.setText(detail.toString());
+                loadingDetail.setText(SourceConnection.progressDetail(
+                        connectionType, live.stage(), live.attempt(),
+                        live.maxAttempts(),
+                        connectionStartedMs > 0
+                                ? System.currentTimeMillis()
+                                        - connectionStartedMs
+                                : -1));
             }
         } else {
             loadingTitle.setText("Étape 2/2 — Chargement du "
                     + "catalogue…");
+            if (loadingConnectionLabel != null) {
+                loadingConnectionLabel.setText(
+                        "Étape 1/2 — Connexion au serveur ✓");
+                loadingConnectionLabel.setTextColor(MUTED);
+            }
+            if (loadingConnectionBar != null) {
+                loadingConnectionBar.setIndeterminate(false);
+                loadingConnectionBar.setProgress(100);
+                loadingConnectionBar.setAlpha(0.65f);
+            }
+            if (loadingCatalogLabel != null) {
+                loadingCatalogLabel.setText("Étape 2/2 — Catalogue — "
+                        + catalogProgress.percent() + " %");
+                loadingCatalogLabel.setTextColor(TEXT);
+            }
             loadingBar.setIndeterminate(false);
+            loadingBar.setAlpha(1f);
             loadingBar.setProgress(catalogProgress.percent());
             loadingSections.setText(catalogProgress.label()
                     + "   (" + catalogProgress.percent() + " %)");
@@ -1255,7 +1807,9 @@ public class MainActivity extends Activity {
      * l'aperçu deviennent utilisables, avec un seul rendu.
      */
     private void finishCatalogBlocking(int generation) {
+        boolean wasBlocking = loadGate.isBlocking();
         if (!loadGate.finish(generation)) return;
+        forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
         // Échec Films/Séries pendant le chargement initial : le
@@ -1289,7 +1843,9 @@ public class MainActivity extends Activity {
             pendingUpdateCheck = false;
             checkForUpdate(false);
         }
-        if (listView != null && !isCatalogTab()) {
+        // Reprise rapide arrière-plan : ne pas voler le focus à
+        // l'utilisateur déjà en train de naviguer.
+        if (wasBlocking && listView != null && !isCatalogTab()) {
             listView.requestFocus();
         }
     }
@@ -1297,6 +1853,7 @@ public class MainActivity extends Activity {
     /** Retour pendant un chargement avec catalogue de repli. */
     private void cancelCatalogLoading() {
         if (!loadGate.cancel()) return;
+        forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
         loadingSourceId = null;
@@ -1668,8 +2225,19 @@ public class MainActivity extends Activity {
             loadProgressLayout.setVisibility(View.VISIBLE);
             if (connectionPhase) {
                 progress.setIndeterminate(true);
+                int loading = catalogProgress.loadingSection();
+                CatalogFetch.LiveProgress live = catalogLive[
+                        loading >= 0 ? loading
+                                : CatalogLoadProgress.DIRECT];
                 loadProgressLabel.setText("Étape 1/2 — Connexion "
-                        + "à la source…");
+                        + "au serveur — "
+                        + SourceConnection.progressDetail(
+                                connectionType, live.stage(),
+                                live.attempt(), live.maxAttempts(),
+                                connectionStartedMs > 0
+                                        ? System.currentTimeMillis()
+                                                - connectionStartedMs
+                                        : -1));
             } else {
                 progress.setIndeterminate(false);
                 progress.setProgress(catalogProgress.percent());
@@ -2015,10 +2583,19 @@ public class MainActivity extends Activity {
         final Source source = active;
         final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
                 || !series.isEmpty();
-        // Écran bloquant dès le départ : aucune interaction, aucun
-        // aperçu, aucun rendu de liste avant la fin des trois
-        // sections (Direct/Films/Séries), échec terminal compris.
-        final int generation = loadGate.begin(hadCatalog);
+        // Reprise rapide (réouverture/bascule, aucun catalogue en
+        // mémoire) : décision après lecture du cache local
+        // chiffré — récent et complet = affichage immédiat +
+        // reconnexion/actualisation en arrière-plan ; absent,
+        // trop vieux ou incomplet = écran bloquant comme avant.
+        // Actualisation manuelle avec catalogue en mémoire :
+        // bloquant inchangé. Aucune session Xtream n'est
+        // maintenue app fermée : la reconnexion a toujours lieu,
+        // simplement en arrière-plan quand le cache le permet.
+        final int generation = hadCatalog
+                ? loadGate.begin(true)
+                : loadGate.beginBackground(false);
+        forceSectionRefresh = false;
         catalogFromCache = false;
         pendingEpgLoad = null;
         catalogProgress.reset();
@@ -2031,42 +2608,88 @@ public class MainActivity extends Activity {
                 ? "gratuit" : source.type);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, "Connexion à la source…");
+        setLoading(true, hadCatalog ? "Connexion à la source…"
+                : "Lecture du catalogue local…");
         io.execute(() -> {
-            // Cache local : seulement s'il est complet et cohérent
-            // (intégrité vérifiée, Films/Séries complets). Il est
-            // gardé comme repli (échec/annulation) derrière l'écran
-            // bloquant, jamais affiché ni interactif pendant
-            // l'actualisation. Cache partiel/ancien/corrompu :
-            // ignoré, écran de chargement seul.
-            if (!hadCatalog && catalogCache != null) {
+            // Cache local chiffré, lu avant toute requête réseau :
+            // complet + récent (< fraîcheur réglée, 6 h par
+            // défaut) = affiché immédiatement, reconnexion et
+            // actualisation en arrière-plan avec barre discrète.
+            // Complet mais trop vieux = repli derrière l'écran
+            // bloquant. Absent/partiel/corrompu = bloquant seul.
+            // On attend l'application sur le fil principal avant
+            // de lancer le réseau (ordre d'affichage garanti).
+            if (!hadCatalog) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
-                CatalogCacheCodec.Snapshot cached =
-                        catalogCache.read(source.id);
-                if (CatalogCacheCodec.isUsableComplete(
-                        cached, source.id)) {
-                    runOnUiThread(() -> {
+                CatalogCacheCodec.Snapshot cached = catalogCache == null
+                        ? null : catalogCache.read(source.id);
+                long freshMs = store.cacheFreshHours() * 3600_000L;
+                boolean fresh = CatalogCacheCodec.isFresh(cached,
+                        source.id, System.currentTimeMillis(), freshMs);
+                boolean usable = CatalogCacheCodec.isUsableComplete(
+                        cached, source.id);
+                java.util.concurrent.CountDownLatch applied =
+                        new java.util.concurrent.CountDownLatch(1);
+                runOnUiThread(() -> {
+                    try {
                         if (!loadGate.isCurrent(generation)
                                 || active == null
                                 || !source.id.equals(active.id)) {
                             return;
                         }
-                        applyCachedCatalogData(cached, source);
-                        loadGate.markUsableCatalog(generation);
-                        String when = cached.savedAtMs > 0
+                        String when = cached != null
+                                && cached.savedAtMs > 0
                                 ? new java.text.SimpleDateFormat(
                                         "dd/MM HH:mm",
                                         java.util.Locale.FRANCE).format(
                                         new java.util.Date(
                                                 cached.savedAtMs))
                                 : "?";
-                        renderBlockingOverlay(
-                                "Catalogue local complet du " + when
-                                        + " gardé en repli — "
-                                        + "actualisation en cours…");
-                    });
+                        if (fresh) {
+                            applyCachedCatalogData(cached, source);
+                            loadGate.markUsableCatalog(generation);
+                            forceSectionRefresh = true;
+                            refreshCategories();
+                            updateCatalogControls();
+                            refreshList();
+                            statusView.setText("Catalogue local du "
+                                    + when + " — reconnexion et "
+                                    + "actualisation en "
+                                    + "arrière-plan…");
+                            syncPhoneStatusVisibility();
+                            if ("direct".equals(tab)
+                                    && previewEnabled()) {
+                                showPreviewInfo(null, "Aperçu après "
+                                        + "l'actualisation en "
+                                        + "arrière-plan…");
+                            }
+                            renderLoadProgress();
+                        } else {
+                            loadGate.escalateToBlocking(generation);
+                            if (usable) {
+                                applyCachedCatalogData(cached, source);
+                                loadGate.markUsableCatalog(generation);
+                                renderBlockingOverlay(
+                                        "Catalogue local complet du "
+                                                + when + " gardé en "
+                                                + "repli — actualisation "
+                                                + "en cours…");
+                            } else {
+                                renderBlockingOverlay("");
+                            }
+                        }
+                    } finally {
+                        applied.countDown();
+                    }
+                });
+                try {
+                    applied.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
                 }
+                if (!loadGate.isCurrent(generation)) return;
             }
             try {
                 List<Channel> newLive = new ArrayList<>();
@@ -2505,10 +3128,12 @@ public class MainActivity extends Activity {
         for (Channel c : live) {
             if (c.hasReplay()) { any = true; break; }
         }
+        replayAvailable = any;
         if (replayTabButton != null) {
             replayTabButton.setVisibility(any ? View.VISIBLE : View.GONE);
         }
         if (!any && "replay".equals(tab)) tab = "direct";
+        updateBottomNavStyles();
     }
 
     private String categoryIdFor(Map<String, String> cats, String categoryName) {
@@ -2542,7 +3167,8 @@ public class MainActivity extends Activity {
             if (onDone != null) onDone.run();
             return;
         }
-        if (vodCatalogComplete || vodCatalogLoading) {
+        if ((vodCatalogComplete && !forceSectionRefresh)
+                || vodCatalogLoading) {
             if (onDone != null) onDone.run();
             return;
         }
@@ -2580,6 +3206,7 @@ public class MainActivity extends Activity {
                         catalogErrorDetail[CatalogLoadProgress.FILMS] = "";
                         if (background) {
                             renderBlockingOverlay("");
+                            renderLoadProgress();
                         } else {
                             rebuildChannelIndex();
                             genericLoading = false;
@@ -2601,6 +3228,7 @@ public class MainActivity extends Activity {
                         // chargement initial continue (Séries),
                         // puis débloque avec l'échec signalé.
                         renderBlockingOverlay("");
+                        renderLoadProgress();
                         if (onDone != null) onDone.run();
                         return;
                     }
@@ -2672,7 +3300,8 @@ public class MainActivity extends Activity {
             if (onDone != null) onDone.run();
             return;
         }
-        if (seriesCatalogComplete || seriesCatalogLoading) {
+        if ((seriesCatalogComplete && !forceSectionRefresh)
+                || seriesCatalogLoading) {
             if (onDone != null) onDone.run();
             return;
         }
@@ -2710,6 +3339,7 @@ public class MainActivity extends Activity {
                         catalogErrorDetail[CatalogLoadProgress.SERIES] = "";
                         if (background) {
                             renderBlockingOverlay("");
+                            renderLoadProgress();
                         } else {
                             rebuildChannelIndex();
                             genericLoading = false;
@@ -4962,6 +5592,7 @@ public class MainActivity extends Activity {
                 statusView.setText("Aucun élément récent pour l'instant.");
             }
         }
+        syncPhoneStatusVisibility();
     }
 
     // Anti-double-déclenchement : le clic tactile peut arriver par
@@ -5069,7 +5700,10 @@ public class MainActivity extends Activity {
         // en Films/Séries, en-tête masqué et contrôles resserrés,
         // sinon les rangées d'affiches sont écrasées hors écran.
         CatalogLayout metrics = catalogMetrics();
-        boolean compactCatalog = catalog && metrics.compact;
+        // Smartphone : en-tête compact toujours visible (pas le
+        // masquage boîtier), barre basse, pas de hero fixe.
+        boolean compactCatalog = catalog && metrics.compact
+                && !isPhoneLayout();
         if (tabsLayout != null) {
             // Boîtier/TV : menu latéral télécommande, onglets masqués.
             tabsLayout.setVisibility(isWideLayout()
@@ -5152,6 +5786,7 @@ public class MainActivity extends Activity {
             listView.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
+        applyPhoneChrome();
     }
 
     /** Clic tactile sur une ligne : en Direct, premier toucher =
@@ -5660,7 +6295,9 @@ public class MainActivity extends Activity {
         card.addView(poster);
         TextView name = makeLabel(channel.name,
                 metrics.compact ? 12 : 13, TEXT);
-        name.setMaxLines(2);
+        // Boîtier : une ligne (titre complet dans le hero réduit),
+        // rangée plus basse, titre de catégorie visible.
+        name.setMaxLines(metrics.compact ? 1 : 2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setFocusable(false);
         name.setClickable(false);
@@ -5686,6 +6323,19 @@ public class MainActivity extends Activity {
                 }
                 maybeAppendForFocusRow(rowIndex);
                 updateHero(channel);
+                // Boîtier/TV : garder le titre de la rangée
+                // (catégorie) visible quand le focus D-pad descend
+                // dans les rangées, pas seulement les affiches.
+                if (metrics.compact && catalogScroll != null
+                        && scroller != null) {
+                    catalogScroll.post(() -> {
+                        int y = Math.max(0, scroller.getTop() - dp(30));
+                        if (Math.abs(catalogScroll.getScrollY() - y)
+                                > dp(8)) {
+                            catalogScroll.smoothScrollTo(0, y);
+                        }
+                    });
+                }
                 // D-pad : faire défiler la rangée pour garder
                 // l'affiche au focus entièrement visible.
                 if (scroller != null) {
@@ -5695,6 +6345,10 @@ public class MainActivity extends Activity {
             }
         });
         card.setOnClickListener(v -> {
+            if (isPhoneLayout()) {
+                showPhoneCatalogDetail(channel);
+                return;
+            }
             int pos = displayed.indexOf(channel);
             if (pos >= 0) playAt(pos);
         });
@@ -5730,7 +6384,7 @@ public class MainActivity extends Activity {
      *  get_series) ne fournissent pas de synopsis dans les données
      *  chargées ; on affiche les métadonnées disponibles. */
     private void updateHero(Channel channel) {
-        if (heroTitle == null) return;
+        if (heroTitle == null || isPhoneLayout()) return;
         if (channel == null) {
             heroTitle.setText("");
             heroMeta.setText("");

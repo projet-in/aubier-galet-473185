@@ -11,6 +11,7 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/CatalogRows.java \
   app/src/main/java/be/donbonbon/tv/CatalogLayout.java \
   app/src/main/java/be/donbonbon/tv/PreviewPolicy.java \
+  app/src/main/java/be/donbonbon/tv/PhoneLayout.java \
   app/src/main/java/be/donbonbon/tv/PosterPolicy.java \
   app/src/main/java/be/donbonbon/tv/CatalogLoadProgress.java \
   app/src/main/java/be/donbonbon/tv/CatalogFetch.java \

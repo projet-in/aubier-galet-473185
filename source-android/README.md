@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.10 (versionCode 18)
+- Version : 1.6.11 (versionCode 19)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,37 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.11
+
+- Mise en page smartphone (plus petite largeur < 600 dp, tactile,
+  hors leanback/TV) : barre de navigation basse fixe
+  Direct/Films/Séries/Replay/Sources (Replay seulement si la
+  source le propose), en-tête compact titre + source avec icônes
+  recherche/actualiser/menu (Favoris, Récents, Confidentialité,
+  Paramètres), recherche repliable via la loupe, filtres
+  catégorie/tri/année sur une ligne défilante, et suppression de
+  la grande affiche fixe Films/Séries : les rangées remontent,
+  le détail (lecture ou saisons/épisodes, favori) s'ouvre au
+  toucher d'une affiche. Boîtier/TV/tablette inchangés : menu
+  télécommande, aperçu, mode léger et chargement catalogue
+  bloquant (connexion d'abord) conservés. Boîtier/TV
+  Films/Séries : en-tête sur une seule ligne (recherche +
+  catégorie + tri + année), affiches réduites (~7 par rangée),
+  grande affiche réduite, titre de catégorie/rangée gardé
+  visible à la navigation D-pad. Écran de chargement : deux
+  barres distinctes, connexion animée honnête (sous-étape,
+  essai, temps écoulé, aucun faux pourcentage) puis catalogue
+  en pourcentage réel. Reprise rapide à la réouverture : si le
+  catalogue local chiffré complet a moins de 6 h (réglable dans
+  Paramètres : 1/6/12/24 h ou désactivée), il s'affiche
+  immédiatement et la reconnexion + actualisation se font en
+  arrière-plan avec barre discrète ; cache absent, trop vieux
+  ou incomplet = chargement bloquant comme avant. Aucune
+  session Xtream n'est maintenue app fermée (pas de connexion
+  permanente) : la reconnexion a toujours lieu, simplement en
+  arrière-plan quand le cache le permet ; en cas d'échec, le
+  catalogue local reste affiché et utilisable.
 
 ## Nouveauté 1.6.10
 

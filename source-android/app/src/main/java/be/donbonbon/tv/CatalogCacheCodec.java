@@ -89,6 +89,29 @@ public final class CatalogCacheCodec {
                 || !snapshot.series.isEmpty();
     }
 
+    /** Fraîcheur par défaut pour la reprise rapide : 6 heures. */
+    public static final long DEFAULT_FRESH_MAX_AGE_MS =
+            6L * 60 * 60 * 1000;
+
+    /**
+     * Cache assez récent pour être affiché immédiatement à la
+     * réouverture, reconnexion et actualisation en arrière-plan
+     * (reprise rapide) ? Exige un cache complet utilisable et un
+     * âge dans la fenêtre ; maxAgeMs <= 0 = reprise désactivée
+     * (toujours bloquant). Une horloge légèrement en avance
+     * (savedAt futur de quelques minutes) reste acceptée.
+     */
+    public static boolean isFresh(Snapshot snapshot,
+                                  String expectedSourceId,
+                                  long nowMs, long maxAgeMs) {
+        if (maxAgeMs <= 0) return false;
+        if (!isUsableComplete(snapshot, expectedSourceId)) {
+            return false;
+        }
+        long age = nowMs - snapshot.savedAtMs;
+        return age >= -5L * 60 * 1000 && age <= maxAgeMs;
+    }
+
     private CatalogCacheCodec() {}
 
     public static String encode(Snapshot snapshot) {

@@ -41,6 +41,7 @@ public final class CatalogLoadGate {
     }
 
     private boolean blocking;
+    private boolean background;
     private boolean hasUsableCatalog;
     private int generation;
 
@@ -48,15 +49,47 @@ public final class CatalogLoadGate {
     public int begin(boolean hasUsableCatalog) {
         generation++;
         blocking = true;
+        background = false;
         this.hasUsableCatalog = hasUsableCatalog;
         return generation;
+    }
+
+    /**
+     * Démarre une actualisation en arrière-plan (reprise rapide
+     * 1.6.11 / 1.7.8) : catalogue local complet et récent déjà
+     * affiché et utilisable, reconnexion + actualisation sans
+     * écran bloquant (barre discrète). L'aperçu vidéo reste en
+     * pause pendant l'actualisation (boîtier faible), la lecture
+     * plein écran reste possible.
+     */
+    public int beginBackground(boolean hasUsableCatalog) {
+        generation++;
+        blocking = false;
+        background = true;
+        this.hasUsableCatalog = hasUsableCatalog;
+        return generation;
+    }
+
+    /** Cache absent/trop vieux/incomplet : l'actualisation
+     *  arrière-plan devient bloquante avant toute requête réseau. */
+    public boolean escalateToBlocking(int gen) {
+        if (gen != generation || !background) return false;
+        background = false;
+        blocking = true;
+        return true;
+    }
+
+    public boolean isBackground() {
+        return background;
     }
 
     /** Un catalogue de repli complet devient disponible pendant
      *  le chargement (cache local vérifié) : Retour y reviendra
      *  au lieu de quitter. */
     public void markUsableCatalog(int gen) {
-        if (gen == generation && blocking) hasUsableCatalog = true;
+        if (gen == generation && (blocking || background)) {
+            hasUsableCatalog = true;
+        }
     }
 
     public boolean isBlocking() {
@@ -81,22 +114,27 @@ public final class CatalogLoadGate {
         return !blocking;
     }
 
-    /** Aperçu vidéo autorisé ? Jamais avant la fin complète. */
+    /** Aperçu vidéo autorisé ? Jamais pendant un chargement,
+     *  bloquant ou arrière-plan (concurrence flux/catalogue). */
     public boolean previewAllowed() {
-        return !blocking;
+        return !blocking && !background;
     }
 
     /** Fin normale du chargement de cette génération. */
     public boolean finish(int gen) {
-        if (gen != generation || !blocking) return false;
+        if (gen != generation || (!blocking && !background)) {
+            return false;
+        }
         blocking = false;
+        background = false;
         return true;
     }
 
     /** Annulation : débloque et invalide les réponses tardives. */
     public boolean cancel() {
-        if (!blocking) return false;
+        if (!blocking && !background) return false;
         blocking = false;
+        background = false;
         generation++;
         return true;
     }

@@ -87,6 +87,19 @@ public final class Store {
         plain.edit().putBoolean("preview_enabled", enabled).apply();
     }
 
+    // ---- Reprise rapide (1.6.11 / 1.7.8, non sensible) ----
+
+    /** Âge maximal (heures) du cache catalogue pour l'affichage
+     *  immédiat à la réouverture ; 0 = toujours bloquant. */
+    public int cacheFreshHours() {
+        return plain.getInt("cache_fresh_hours", 6);
+    }
+
+    public void setCacheFreshHours(int hours) {
+        plain.edit().putInt("cache_fresh_hours",
+                Math.max(0, hours)).apply();
+    }
+
     // ---- Vérificateur de mise à jour (1.6.1, non sensible) ----
 
     /** Dernière vérification automatique (epoch ms, 0 = jamais). */

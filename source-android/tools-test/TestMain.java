@@ -1,6 +1,7 @@
 import be.donbonbon.tv.AudioTrackChoice;
 import be.donbonbon.tv.CatalogFilter;
 import be.donbonbon.tv.CatalogLayout;
+import be.donbonbon.tv.PhoneLayout;
 import be.donbonbon.tv.PreviewPolicy;
 import be.donbonbon.tv.PosterPolicy;
 import be.donbonbon.tv.CatalogFetch;
@@ -65,6 +66,7 @@ public class TestMain {
         testCatalogRows();
         testCatalogLayout();
         testPreviewPolicy();
+        testPhoneLayout();
         testPosterPolicy();
         testCatalogLoadProgress();
         testCatalogLoadGate();
@@ -1627,6 +1629,24 @@ public class TestMain {
                         && CatalogLayout.forScreen(960, 540).compact);
         check("Catalogue : 1920x1080 dp = pas compact",
                 !CatalogLayout.forScreen(1920, 1080).compact);
+        // Boîtier 1.6.11 : affiches réduites, hero réduit, titre
+        // de catégorie + rangée complète visibles (960x540 dp).
+        CatalogLayout box = CatalogLayout.forScreen(960, 540);
+        check("Catalogue boîtier: ~7 affiches par rangée, carte <= 125 dp",
+                box.visibleCards >= 7 && box.cardWidthDp <= 125);
+        check("Catalogue boîtier: hero réduit <= 88 dp de haut",
+                box.heroPosterHeightDp <= 88);
+        check("Catalogue boîtier: en-tête 42 + hero + rangée + titre suivant tiennent",
+                42 + box.heroPosterHeightDp + 12
+                        + (box.posterHeightDp + 48) + 30 <= 540);
+        CatalogLayout box720 = CatalogLayout.forScreen(640, 360);
+        check("Catalogue boîtier 720p: carte <= 90 dp, hero <= 70 dp",
+                box720.cardWidthDp <= 90
+                        && box720.heroPosterHeightDp <= 70);
+        check("Catalogue TV 1080p densité 1: carte <= 150, hero 150",
+                CatalogLayout.forScreen(1920, 1080).cardWidthDp <= 150
+                        && CatalogLayout.forScreen(1920, 1080)
+                                .heroPosterHeightDp == 150);
         CatalogLayout phone = CatalogLayout.forScreen(360, 800);
         check("Catalogue téléphone 360x800 : ~3 affiches, pas compact",
                 !phone.compact && phone.visibleCards >= 2.8
@@ -1652,6 +1672,93 @@ public class TestMain {
             check("Gros catalogue: rangée <= 30", r.items.size() <= 30);
         }
         check("Gros catalogue: total rangées borné", total <= 40 * 30 + 20);
+    }
+
+
+    // ---------------- Mise en page smartphone (1.6.11)
+    // Barre basse, en-tête compact, recherche repliable, pas de
+    // hero fixe, filtres une ligne ; boîtier/TV/tablette inchangés.
+    private static void testPhoneLayout() throws IOException {
+        // Détection : smartphone portrait/paysage tactile < 600 dp.
+        check("Smartphone: 360x800 tactile = smartphone",
+                PhoneLayout.isPhone(360, 360, false, false, false));
+        check("Smartphone: paysage 800x360 tactile = smartphone",
+                PhoneLayout.isPhone(800, 360, false, false, false));
+        check("Smartphone: Formuler 960x540 leanback = boîtier",
+                !PhoneLayout.isPhone(960, 540, true, false, true));
+        check("Smartphone: boîtier 960x540 sans tactile = boîtier",
+                !PhoneLayout.isPhone(960, 540, false, false, true));
+        check("Smartphone: mode TV = pas smartphone",
+                !PhoneLayout.isPhone(960, 540, false, true, false));
+        check("Smartphone: tablette 800x1280 = pas smartphone",
+                !PhoneLayout.isPhone(800, 800, false, false, false));
+        check("Smartphone: 600 dp pile = pas smartphone",
+                !PhoneLayout.isPhone(600, 600, false, false, false));
+        check("Smartphone: plus petite largeur inconnue -> largeur",
+                PhoneLayout.isPhone(360, 0, false, false, false)
+                        && !PhoneLayout.isPhone(960, 0, false, false, false));
+
+        // Barre basse : Replay seulement si disponible.
+        check("Smartphone: barre basse sans Replay",
+                PhoneLayout.bottomNavItems(false).equals(
+                        java.util.Arrays.asList("direct", "films",
+                                "series", "sources")));
+        check("Smartphone: barre basse avec Replay",
+                PhoneLayout.bottomNavItems(true).equals(
+                        java.util.Arrays.asList("direct", "films",
+                                "series", "replay", "sources")));
+
+        // Hero fixe et recherche repliable.
+        check("Smartphone: pas de hero fixe, boîtier inchangé",
+                !PhoneLayout.showFixedHero(true)
+                        && PhoneLayout.showFixedHero(false));
+        check("Smartphone: recherche repliée par défaut",
+                !PhoneLayout.searchVisible(true, false, "")
+                        && PhoneLayout.searchVisible(true, true, "")
+                        && PhoneLayout.searchVisible(true, false, "film")
+                        && PhoneLayout.searchVisible(false, false, ""));
+
+        // Structure MainActivity.
+        String main = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("Smartphone: barre basse icônes+libellés construite",
+                main.contains("buildBottomNav()")
+                        && main.contains("{\"direct\", \"▶\", \"Direct\"}")
+                        && main.contains("{\"sources\", \"⚙\", \"Sources\"}")
+                        && main.contains("bottomNavLayout.setVisibility(phone"));
+        check("Smartphone: Replay basse masqué si indisponible",
+                main.contains("replayAvailable = any;")
+                        && main.contains("bottomReplayButton.setVisibility(replayAvailable"));
+        check("Smartphone: en-tête compact, gros boutons masqués",
+                main.contains("headerButtonsLayout.setVisibility(phone")
+                        && main.contains("phoneHeaderActions.setVisibility(phone")
+                        && main.contains("showPhoneMenuDialog()"));
+        check("Smartphone: recherche repliable via loupe",
+                main.contains("togglePhoneSearch()")
+                        && main.contains("PhoneLayout.searchVisible("));
+        check("Smartphone: filtres une ligne défilante",
+                main.contains("filtersRow.setOrientation(oneLine")
+                        && main.contains("LinearLayout.HORIZONTAL : LinearLayout.VERTICAL"));
+        check("Smartphone: hero masqué et non rempli",
+                main.contains("PhoneLayout.showFixedHero(phone)")
+                        && main.contains("heroTitle == null || isPhoneLayout()"));
+        check("Smartphone: détail au toucher d'une affiche",
+                main.contains("showPhoneCatalogDetail(channel)")
+                        && main.contains("Saisons et épisodes"));
+        check("Smartphone: Favoris/Récents/Confidentialité au menu",
+                main.contains("selectTab(\"favoris\")")
+                        && main.contains("selectTab(\"recents\")")
+                        && main.contains("showPrivacyDialog()"));
+        check("Boîtier: en-tête catalogue une ligne recherche+catégorie+tri+année",
+                main.contains("boolean tvCatalogLine")
+                        && main.contains("filtersRow.addView(searchRowLayout, 0)")
+                        && main.contains("mainLayout.addView(searchRowLayout, 1)"));
+        check("Boîtier: titre de rangée gardé visible au focus D-pad",
+                main.contains("scroller.getTop() - dp(30)")
+                        && main.contains("metrics.compact && catalogScroll != null"));
+        check("Boîtier: menu télécommande et hero conservés",
+                main.contains("buildSideMenu(root)")
+                        && main.contains("updateHero(channel)"));
     }
 
     // ---------------- Affiches boîtier faible (1.6.7)
@@ -2331,6 +2438,28 @@ public class TestMain {
                 main.contains("loadGate.previewAllowed()")
                         && main.contains("buildLoadingOverlay(root)")
                         && main.contains("finishCatalogBlocking(generation)"));
+        // Reprise rapide : arrière-plan utilisable sans aperçu,
+        // escalade bloquante si cache absent/trop vieux.
+        CatalogLoadGate bg = new CatalogLoadGate();
+        int bgGen = bg.beginBackground(true);
+        check("Reprise rapide: interaction oui, aperçu en pause, tactile oui",
+                bg.isBackground() && !bg.isBlocking()
+                        && bg.interactionAllowed() && bg.touchAllowed()
+                        && !bg.previewAllowed()
+                        && bg.onKey(23) == CatalogLoadGate.KeyAction.PASS);
+        check("Reprise rapide: fin arrière-plan débloque l'aperçu",
+                bg.finish(bgGen) && bg.previewAllowed()
+                        && !bg.isBackground());
+        int escGen = bg.beginBackground(false);
+        check("Reprise rapide: cache trop vieux -> bloquant",
+                bg.escalateToBlocking(escGen) && bg.isBlocking()
+                        && !bg.isBackground() && bg.finish(escGen));
+        check("Reprise rapide UI: cache frais affiché, barre discrète",
+                main.contains("CatalogCacheCodec.isFresh(")
+                        && main.contains("loadGate.beginBackground(false)")
+                        && main.contains("loadGate.escalateToBlocking(generation)")
+                        && main.contains("forceSectionRefresh = true")
+                        && main.contains("cacheFreshHours()"));
         check("Bloquant UI: aucun rendu liste/affiches pendant",
                 main.contains("adapter == null || loadGate.isBlocking()")
                         && main.contains("requestVisiblePosters()")
@@ -2370,6 +2499,23 @@ public class TestMain {
                 java.util.Arrays.asList(episode));
         snapshot.vodCategories.put("5", "Action");
 
+        snapshot.integrityVerified = true;
+        long saved = snapshot.savedAtMs;
+        check("Cache frais: 1 h < 6 h = reprise rapide",
+                CatalogCacheCodec.isFresh(snapshot, "source-1",
+                        saved + 3600_000L,
+                        CatalogCacheCodec.DEFAULT_FRESH_MAX_AGE_MS));
+        check("Cache frais: 7 h > 6 h = bloquant",
+                !CatalogCacheCodec.isFresh(snapshot, "source-1",
+                        saved + 7 * 3600_000L,
+                        CatalogCacheCodec.DEFAULT_FRESH_MAX_AGE_MS));
+        check("Cache frais: désactivée (0) ou autre source = bloquant",
+                !CatalogCacheCodec.isFresh(snapshot, "source-1",
+                        saved + 60_000L, 0)
+                        && !CatalogCacheCodec.isFresh(snapshot,
+                                "autre", saved + 60_000L,
+                                CatalogCacheCodec
+                                        .DEFAULT_FRESH_MAX_AGE_MS));
         String encoded = CatalogCacheCodec.encode(snapshot);
         CatalogCacheCodec.Snapshot decoded =
                 CatalogCacheCodec.decode(encoded, "source-1");
@@ -3020,6 +3166,26 @@ public class TestMain {
                         && main.contains("\"Réessayer\"")
                         && main.contains("\"Mes sources\"")
                         && main.contains("SourceConnection.logLine("));
+        // Barre connexion honnête : sous-étape/essai/temps, aucun %.
+        check("Connexion barre: sous-étape Xtream par défaut",
+                SourceConnection.progressDetail("xtream", "", 1, 3, 4000)
+                        .equals("Authentification auprès du serveur"
+                                + " · essai 1/3 · 4 s"));
+        check("Connexion barre: sous-étape réelle publiée",
+                SourceConnection.progressDetail("xtream",
+                        "vérification du compte", 2, 3, 65000)
+                        .equals("Vérification du compte"
+                                + " · essai 2/3 · 1 min 05 s"));
+        check("Connexion barre: M3U/gratuite, sans faux pourcentage",
+                SourceConnection.progressDetail("m3u", "", 0, 0, -1)
+                        .equals("Ouverture de la playlist")
+                        && !SourceConnection.progressDetail(
+                                "gratuit", "", 1, 1, 2000).contains("%"));
+        check("Structure deux barres connexion animée + catalogue %",
+                main.contains("loadingConnectionBar.setIndeterminate(true)")
+                        && main.contains("Étape 1/2 — Connexion au serveur")
+                        && main.contains("Étape 2/2 — Catalogue ")
+                        && main.contains("SourceConnection.progressDetail("));
         check("Structure Films/Séries autonomes ré-authentifiés",
                 main.contains("authenticateBeforeCatalog(source,"));
     }
