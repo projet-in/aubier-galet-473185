@@ -533,12 +533,19 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
 }
 /* 1.6.28 : sentinelles pagination, aucun changement visuel */
 .sentinel{height:1px}
+/* 1.6.29 : rangées Films/Séries complètes — hauteur réservée pour
+   les rangées non encore chargées (défilement stable), compteur
+   par catégorie, espaceurs de pagination horizontale. */
+.rowTrack{min-height:232px}
+.rowSpacer{flex:0 0 auto;height:1px;list-style:none}
+.rowCount{opacity:.65;font-weight:600;font-size:.82em;white-space:nowrap}
+@media(max-width:599px){.rowTrack{min-height:202px}}
 </style>
 </head>
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.28</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.29</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -695,6 +702,15 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <p style="color:var(--mut);font-size:13px">Case décochée : l’URL est utilisée telle quelle (playlist directe ou serveur sans identifiants), aucun identifiant n’est demandé ni enregistré.</p>
   <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source</button>
   <button id="btnCancelEditXt" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
+  <h2 style="margin-top:22px" id="stFormTitle">Ajouter Stalker / Ministra (MAC)</h2>
+  <p style="color:var(--mut);font-size:13px">Activation par adresse MAC, sans identifiant ni mot de passe : donne l’adresse MAC ci-dessous à ton fournisseur pour qu’il l’active sur le portail. Le navigateur ne peut pas lire l’adresse MAC de cet appareil : elle est affichée ici et modifiable (mets celle déjà activée si tu en as une). Portail en http, cookie MAC ou CORS : passe par le relais PC Donbonbon, qui envoie le cookie MAC au portail.</p>
+  <label>Nom</label><input id="stName" placeholder="Mon portail Stalker">
+  <label>URL du portail</label><input id="stPortal" placeholder="http://serveur.exemple/stalker_portal/c/" inputmode="url">
+  <label>Adresse MAC (à activer chez le fournisseur)</label><input id="stMac" placeholder="00:1A:79:XX:XX:XX" autocomplete="off" autocapitalize="characters">
+  <button id="btnGenMac" class="ghost" style="width:100%;padding:10px;margin-top:8px">Générer une autre adresse MAC</button>
+  <button id="btnAddSt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source Stalker / Ministra</button>
+  <button id="btnCancelEditSt" class="ghost hidden" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
+
   </div><button id="btnSourcesClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
@@ -768,7 +784,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <h2>Importer une source</h2>
   <p>Dans <b>Mes sources</b>, le bouton d’import (aussi présent dans les formulaires M3U et Xtream) lit un fichier <b>donbonbon-source.txt</b> ou <b>.json</b> choisi sur l’appareil, ajoute ou met à jour la source, puis lance la connexion vérifiée avant le catalogue. Aucun fichier n’est envoyé à Donbonbon ; un fichier rempli avec identifiants reste privé.</p>
   <h2>Direct et rangées</h2>
-  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
+  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : toutes les catégories en rangées horizontales d’affiches (français d’abord, puis italien, arabe et autres langues), compteur de titres par catégorie, grande affiche et détail de la sélection au-dessus. Défile vers le bas pour les catégories suivantes, vers la droite dans une rangée pour la suite de la catégorie.</p>
   <h2>Favoris, récents et reprise</h2>
   <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> ou <b>Annuler</b> ; pour une série commencée : <b>Reprendre S..E.. à mm:ss</b>, <b>Reprendre S..E.. depuis le début</b>, <b>Depuis le début de la série (S1E1)</b>, <b>Choisir une saison / un épisode</b> (fiche, sans lecture) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil. Le bouton <b>☰ Menu</b> (ou la touche Menu) ouvre Chaînes/Films/Séries/Favoris/Récents/Sources/Paramètres : flèches + OK, Retour/Échap ferme le menu et rend le focus.</p>
   <h2>Reprise rapide</h2>
@@ -1428,7 +1444,7 @@ function pickArchiveFile(files){
 function isSafariBlockedUrl(u){return /^http:\/\//i.test(u||"");}
 /* Refonte affichage : aperçu Direct anti-rebond + rangées Films/Séries. */
 var PREVIEW_DELAY_MS=900;
-function isPreviewable(it){return !!(it&&it.kind==="live"&&(it.url||it.archiveId));}
+function isPreviewable(it){return !!(it&&it.kind==="live"&&(it.url||it.archiveId||it.stalkerCmd));}
 /* Regroupe en rangées par catégorie, ordre de première apparition
    (la liste reçue est déjà filtrée/triée/paginée par l'appelant). */
 /* Catégories Films/Séries par langue (1.6.24) : « Français »/FR
@@ -1523,16 +1539,64 @@ function sortCategories(names){
 }
 function buildRows(items){
   var rows=[],by={};
-  (items||[]).forEach(function(it){
+  (items||[]).forEach(function(it,idx){
     var title=(it.group||"").toString().trim()||"Autres";
-    if(!by[title]){by[title]={title:title,items:[]};rows.push(by[title]);}
-    by[title].items.push(it);
+    if(!by[title]){by[title]={title:title,items:[],idxs:[]};rows.push(by[title]);}
+    by[title].items.push(it);by[title].idxs.push(idx);
   });
   /* Rangées Films/Séries : catégories regroupées par langue. */
   return rows.map(function(row,i){return{row:row,i:i};})
     .sort(function(a,b){
       return compareCategories(a.row.title,b.row.title)||a.i-b.i;})
     .map(function(x){return x.row;});
+}
+
+/* --- Rangées Films/Séries complètes (1.6.29) ---
+   Cause des catégories incomplètes en 1.6.28 : les rangées
+   n'étaient créées qu'à partir de la fenêtre plate matérialisée
+   (120/180 premières affiches du tri courant) ; toute catégorie
+   dont les titres arrivaient après cette fenêtre n'avait aucune
+   rangée, et chaque rangée visible était tronquée à la fenêtre.
+   1.6.29 : le modèle de rangées est construit sur TOUT le
+   catalogue filtré/trié (ordre FR > IT > AR > autres, compteur
+   par catégorie), seules les cartes des rangées visibles et
+   préchargées sont matérialisées, pagination horizontale par
+   rangée, DOM borné par déchargement des rangées lointaines. */
+function formatCount(n){
+  return String(Math.max(0,n|0)).replace(/\B(?=(\d{3})+(?!\d))/g," ");
+}
+function rowCounterLabel(total){
+  return "\u00b7 "+formatCount(total);
+}
+/* Fenêtre horizontale d'une rangée : extension à droite, la
+   fenêtre glisse (décharge à gauche) au-delà de max cartes. */
+function rowRangeNext(total,start,end,page,max){
+  total=Math.max(0,total|0);start=Math.max(0,start|0);
+  end=Math.max(start,Math.min(total,end|0));
+  page=Math.max(1,page|0);max=Math.max(page,max|0);
+  if(end>=total)return{start:start,end:end,changed:false};
+  end=Math.min(total,end+page);
+  if(end-start>max)start=end-max;
+  return{start:start,end:end,changed:true};
+}
+function rowRangePrev(total,start,end,page,max){
+  total=Math.max(0,total|0);start=Math.max(0,Math.min(total,start|0));
+  end=Math.max(start,Math.min(total,end|0));
+  page=Math.max(1,page|0);max=Math.max(page,max|0);
+  if(start<=0)return{start:start,end:end,changed:false};
+  start=Math.max(0,start-page);
+  if(end-start>max)end=start+max;
+  return{start:start,end:end,changed:true};
+}
+/* Fenêtre bornée contenant pos (saut focus/reprise dans une
+   rangée jamais chargée ou déchargée). */
+function rowRangeAround(total,pos,page,max){
+  total=Math.max(0,total|0);page=Math.max(1,page|0);
+  max=Math.max(page,max|0);
+  var size=Math.min(total,max);
+  pos=Math.max(0,Math.min(total-1,pos|0));
+  var start=Math.max(0,Math.min(pos-Math.floor(page/2),total-size));
+  return{start:start,end:start+size,changed:true};
 }
 /* Porte de stabilité : le rappel ne part que si la sélection n'a pas
    changé pendant tout le délai. Chaque schedule/cancel invalide le
@@ -1556,6 +1620,67 @@ function makeStableGate(delay,setT,clearT){
     pending:function(){return pendingKey;}
   };
 }
+
+/* --- Performance connexion/catalogue (1.6.29) ---
+   Cache d'abord (affiché immédiatement, actualisation arrière-
+   plan), parallélisme borné par priorités (catégories et Direct
+   d'abord, pages VOD/séries ensuite, EPG en dernier), requêtes
+   identiques dédoublonnées, items dédoublonnés, parsing/mapping
+   par tranches hors chemin critique, réessais avec jitter. */
+function makePriorityGate(limit){
+  limit=Math.max(1,limit|0);
+  var active=0,queue=[],seq=0,maxActive=0,acquired=0;
+  function pump(){
+    while(active<limit&&queue.length){
+      queue.sort(function(a,b){
+        return a.priority-b.priority||a.seq-b.seq;});
+      var job=queue.shift();
+      active++;acquired++;
+      if(active>maxActive)maxActive=active;
+      (function(job){
+        var released=false;
+        job.resolve(function(){
+          if(released)return;released=true;
+          active--;pump();
+        });
+      })(job);
+    }
+  }
+  return{
+    acquire:function(priority){
+      return new Promise(function(resolve){
+        queue.push({priority:priority==null?2:priority,
+          seq:seq++,resolve:resolve});
+        pump();
+      });
+    },
+    stats:function(){
+      return{limit:limit,active:active,queued:queue.length,
+        maxActive:maxActive,acquired:acquired};
+    }
+  };
+}
+function retryDelayMs(attempt,base,rand){
+  attempt=Math.max(1,attempt|0);base=base||700;
+  rand=rand||Math.random;
+  return Math.min(4000,base*Math.pow(2,attempt-1))+
+    Math.floor(rand()*300);
+}
+function dedupeById(items){
+  var seen={},out=[];
+  (items||[]).forEach(function(it){
+    if(!it)return;
+    var k=it.id||it.url;
+    if(k){if(seen[k])return;seen[k]=1;}
+    out.push(it);
+  });
+  return out;
+}
+function castOrNull(v){
+  var c=parseCast(v);
+  return c.length?c:null;
+}
+
 /* Identifiants optionnels des sources : nom + URL toujours, case
    « Utiliser des identifiants ». Compatibilité ascendante : une source
    déjà enregistrée sans le champ useCredentials utilise ses identifiants
@@ -1598,6 +1723,242 @@ function buildXtStreamUrl(server,user,pass,kind,id,ext){
     (ext?"."+ext:(kind==="live"?".m3u8":""));
 }
 
+
+/* --- Stalker / Ministra par adresse MAC (1.6.29) ---
+   Activation boîtier/MAC, sans identifiant ni mot de passe : le
+   fournisseur active l'adresse MAC affichée dans l'app (le web ne
+   peut pas lire la MAC de l'appareil, elle est saisie/modifiable).
+   Protocole portail standard : handshake -> token, get_profile,
+   itv get_all_channels/get_genres (+ EPG get_epg_info si fourni),
+   vod/series get_categories + get_ordered_list paginé, lecture
+   par create_link. Le cookie mac= et l'UA MAG sont des en-têtes
+   interdits au navigateur : en direct web, seuls les portails
+   CORS-compatibles répondent ; via le relais PC, l'en-tête
+   X-DB-Mac est transformé en cookie MAC + UA boîtier. */
+function normalizeMac(input){
+  var hex=String(input||"").trim().toUpperCase().replace(/[^0-9A-F]/g,"");
+  if(!/^[0-9A-F]{12}$/.test(hex))return null;
+  return hex.match(/.{2}/g).join(":");
+}
+function generateMac(rand){
+  rand=rand||Math.random;
+  function b(){var v=Math.floor(rand()*256)%256;
+    return (v<16?"0":"")+v.toString(16).toUpperCase();}
+  return "00:1A:79:"+b()+":"+b()+":"+b();
+}
+function validateStalkerForm(f){
+  f=f||{};
+  if(!f.url)return "URL du portail Stalker/Ministra nécessaire.";
+  if(!normalizeMac(f.mac))
+    return "Adresse MAC invalide (format attendu 00:1A:79:XX:XX:XX).";
+  return null;
+}
+/* Adresses load.php candidates selon la forme d'URL portail donnée
+   (…/stalker_portal/c/, …/c/, …/stalker_portal/, racine, load.php
+   direct). Le handshake essaie chaque candidate : un portail non
+   standard est signalé clairement au lieu d'un catalogue vide. */
+function stalkerLoadCandidates(portal){
+  var raw=String(portal||"").trim();
+  if(!raw)return[];
+  if(!/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(raw))
+    raw="http://"+raw;
+  var u;
+  try{u=new URL(raw);}catch(e){return[];}
+  if(!/^https?:$/i.test(u.protocol)||!u.hostname)return[];
+  var path=u.pathname.replace(/\/+$/,"");
+  var origin=u.origin,out=[];
+  function add(p){var v=origin+p;if(out.indexOf(v)<0)out.push(v);}
+  if(/\/server\/load\.php$/i.test(path))add(path);
+  else if(/\/load\.php$/i.test(path))add(path);
+  else{
+    var base=path.replace(/\/(?:c|index\.html?)$/i,"");
+    if(base)add(base+"/server/load.php");
+    else add("/server/load.php");
+    add("/stalker_portal/server/load.php");
+    add("/server/load.php");
+  }
+  return out;
+}
+function buildStalkerUrl(loadPhp,type,action,params){
+  var q=["type="+encodeURIComponent(type),
+         "action="+encodeURIComponent(action)];
+  params=params||{};
+  Object.keys(params).forEach(function(k){
+    if(params[k]==null)return;
+    q.push(encodeURIComponent(k)+"="+encodeURIComponent(params[k]));
+  });
+  q.push("JsHttpRequest=1-xml");
+  return loadPhp+"?"+q.join("&");
+}
+function stalkerHeaders(mac,token){
+  var h={"X-DB-Mac":normalizeMac(mac)||String(mac||"")};
+  if(token)h.Authorization="Bearer "+token;
+  return h;
+}
+function stalkerJs(data){
+  if(!data||typeof data!=="object")return null;
+  return data.js&&typeof data.js==="object"?data.js:data;
+}
+function stalkerToken(data){
+  var js=stalkerJs(data);
+  if(!js)return null;
+  if(js.error||js.status==="error")return null;
+  var t=js.token||js.access_token||null;
+  return typeof t==="string"&&t?t:null;
+}
+function stalkerProfileVerdict(data){
+  var js=stalkerJs(data);
+  if(!js)return{ok:false,code:"nonstandard"};
+  var err=js.error||js.msg||js.message||"";
+  if(js.error)return{ok:false,code:"refused",message:String(err)};
+  if(js.status!=null&&(+js.status===0||String(js.status).toLowerCase()==="blocked"))
+    return{ok:false,code:"blocked",message:String(err||"")};
+  if(js.id==null&&!js.name&&!js.tariff_plan_name&&!js.end_date&&
+     js.status==null)
+    return{ok:false,code:"nonstandard"};
+  return{ok:true,name:js.name||"",endDate:js.end_date||"",
+    tariff:js.tariff_plan_name||""};
+}
+function stalkerList(data){
+  var js=stalkerJs(data);
+  if(Array.isArray(js))return js;
+  if(js&&Array.isArray(js.data))return js.data;
+  return[];
+}
+function stalkerCategories(data){
+  var map={};
+  stalkerList(data).forEach(function(c){
+    if(c&&c.id!=null)map[c.id]=c.title||c.name||c.alias||"";
+  });
+  return map;
+}
+function stalkerAbsUrl(origin,url){
+  url=String(url||"").trim();
+  if(!url)return"";
+  if(/^https?:\/\//i.test(url))return url;
+  if(!origin)return url;
+  return origin+(url.charAt(0)==="/"?"":"/")+url;
+}
+function stalkerAdded(v){
+  if(v==null)return 0;
+  var n=+v;
+  if(isFinite(n)&&n>0)return n>1e12?Math.floor(n/1000):n;
+  var t=Date.parse(String(v));
+  return isNaN(t)?0:Math.floor(t/1000);
+}
+function mapStalkerChannels(data,cats,origin){
+  cats=cats||{};
+  return stalkerList(data).filter(function(c){return c&&c.cmd;})
+    .map(function(c){
+      return{id:"st-live-"+c.id,name:c.name||"Chaîne",url:null,
+        stalkerCmd:c.cmd,stalkerType:"itv",stalkerId:c.id,
+        logo:stalkerAbsUrl(origin,c.logo||c.logo_uri||""),
+        group:cats[c.tv_genre_id]||cats[c.genre_id]||"Direct",
+        kind:"live",year:null,added:0,rating:null,archiveId:null,
+        xtreamId:null,number:c.number!=null?+c.number:null};
+    });
+}
+function mapStalkerVod(data,cats,origin){
+  cats=cats||{};
+  return stalkerList(data).filter(function(m){return m&&m.cmd;})
+    .map(function(m){
+      return{id:"st-movie-"+m.id,name:m.name||"Film",url:null,
+        stalkerCmd:m.cmd,stalkerType:"vod",stalkerId:m.id,
+        logo:stalkerAbsUrl(origin,m.screenshot_uri||m.logo||m.poster||""),
+        group:cats[m.category_id]||"Films",kind:"movies",
+        year:validYear(+m.year)||yearOf(m.name),
+        added:stalkerAdded(m.added||m.time),
+        rating:+(m.rating_imdb||m.rating_kinopoisk||m.rating)||null,
+        cast:parseCast(m.actors||m.cast).length?parseCast(m.actors||m.cast):null,
+        director:m.director||null,plot:m.description||m.plot||null,
+        archiveId:null,xtreamId:null};
+    });
+}
+function mapStalkerSeries(data,cats,origin){
+  cats=cats||{};
+  return stalkerList(data).filter(function(s){return s&&(s.cmd||s.id!=null);})
+    .map(function(s){
+      var eps=Array.isArray(s.series)?s.series.filter(function(n){
+        return isFinite(+n);}).map(function(n){return+n;}):[];
+      var group={id:"st-serie-"+s.id,name:s.name||"Série",
+        kind:"seriesGroup",
+        logo:stalkerAbsUrl(origin,s.screenshot_uri||s.logo||s.poster||""),
+        group:cats[s.category_id]||"Séries",
+        year:validYear(+s.year)||yearOf(s.name),
+        years:validYear(+s.year)?[+s.year]:[],
+        added:stalkerAdded(s.added||s.time),
+        rating:+(s.rating_imdb||s.rating_kinopoisk||s.rating)||null,
+        cast:parseCast(s.actors||s.cast).length?parseCast(s.actors||s.cast):null,
+        director:s.director||null,plot:s.description||s.plot||null,
+        archiveId:null,xtreamId:null,
+        stalkerCmd:s.cmd||null,stalkerType:"series",stalkerId:s.id,
+        stalkerEps:eps,seasonCount:1,episodes:[]};
+      group.episodes=stalkerEpisodes(group);
+      return group;
+    });
+}
+function stalkerEpisodes(group){
+  var eps=(group.stalkerEps&&group.stalkerEps.length)?
+    group.stalkerEps:[1];
+  return eps.map(function(n){
+    return{item:{id:"st-ep-"+group.stalkerId+"-"+n,
+      name:(group.name||"Série")+" S01E"+(n<10?"0":"")+n,url:null,
+      stalkerCmd:group.stalkerCmd,stalkerType:"series",
+      stalkerId:group.stalkerId,stalkerEp:n,
+      logo:group.logo||"",group:group.group||"Séries",kind:"series",
+      year:group.year||null,added:group.added||0,rating:null,
+      archiveId:null,xtreamId:null,season:1,episode:n},
+      season:1,episode:n,epTitle:""};
+  });
+}
+/* EPG portail si fourni : programme en cours + suivant par chaîne. */
+function stalkerEpgNow(data,nowMs){
+  var js=stalkerJs(data),out={};
+  var src=js&&js.data&&typeof js.data==="object"&&!Array.isArray(js.data)?
+    js.data:null;
+  if(!src)return out;
+  var now=nowMs||Date.now();
+  Object.keys(src).forEach(function(chId){
+    var list=Array.isArray(src[chId])?src[chId]:[];
+    var cur=null,next=null;
+    list.forEach(function(p){
+      if(!p)return;
+      var start=stalkerEpgTime(p.time||p.start||p.start_time);
+      var end=stalkerEpgTime(p.time_to||p.end||p.end_time);
+      if(start==null)return;
+      if(start<=now&&(end==null||now<end))cur=p;
+      else if(start>now&&(!next||
+        start<stalkerEpgTime(next.time||next.start)))next=p;
+    });
+    if(cur||next)out[chId]={now:cur?(cur.name||""):"",
+      next:next?(next.name||""):""};
+  });
+  return out;
+}
+function stalkerEpgTime(v){
+  if(v==null||v==="")return null;
+  var n=+v;
+  if(isFinite(n)&&n>0)return n>1e12?n:n*1000;
+  var t=Date.parse(String(v).replace(" ","T"));
+  return isNaN(t)?null:t;
+}
+/* cmd portail : « ffmpeg http://… », « ffrt http://… » ou URL. */
+function parseStalkerCmd(cmd){
+  var s=String(cmd||"").trim();
+  var m=s.match(/https?:\/\/[^\s"']+/i);
+  return m?m[0]:null;
+}
+function stalkerCreateLinkUrl(loadPhp,type,cmd,seriesEp){
+  return buildStalkerUrl(loadPhp,type||"itv","create_link",{
+    cmd:cmd,series:seriesEp==null?0:seriesEp,
+    forced_storage:"",disable_ad:0,download:0});
+}
+function stalkerLinkFromData(data){
+  var js=stalkerJs(data);
+  if(!js||js.error)return null;
+  return parseStalkerCmd(js.cmd||js.url||"");
+}
+
 /* Import d'une source préprogrammée (1.6.19) : fichier
    donbonbon-source.txt au modèle exact
    nom=/url=/utiliser_identifiants=oui|non/identifiant=/mot_de_passe=
@@ -1637,7 +1998,9 @@ function importFieldBool(obj,keys,position){
   return null;
 }
 function inferImportedType(url,preferredType){
-  if(preferredType==="m3u"||preferredType==="xtream")return preferredType;
+  if(preferredType==="m3u"||preferredType==="xtream"||
+     preferredType==="stalker")return preferredType;
+  if(/stalker_portal|\/server\/load\.php/i.test(url))return "stalker";
   if(/\/player_api\.php(\?|#|$)/i.test(url))return "xtream";
   if(isPlaylistUrl(url))return "m3u";
   return "xtream";
@@ -1659,9 +2022,14 @@ function convertImportedSource(raw,position,preferredType){
     importSourceError("Source n°"+position+
       " : identifiant ou mot de passe trop long dans le fichier.");
   var type=(raw.type||"").trim().toLowerCase();
-  if(type&&type!=="m3u"&&type!=="xtream")
+  if(type&&type!=="m3u"&&type!=="xtream"&&type!=="stalker")
     importSourceError("Source n°"+position+
-      " : type inconnu dans le fichier (attendu m3u ou xtream).");
+      " : type inconnu dans le fichier (attendu m3u, xtream ou stalker).");
+  var mac=normalizeMac(raw.mac||"");
+  if(type==="stalker"&&!mac)
+    importSourceError("Source n°"+position+
+      " : adresse MAC Stalker manquante ou invalide dans le fichier "+
+      "(champ mac=00:1A:79:XX:XX:XX).");
   /* Hôte:port sans schéma (serveur.exemple:8080) != schéma d'URL. */
   if(!/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(url))
     url="https://"+url;
@@ -1676,7 +2044,11 @@ function convertImportedSource(raw,position,preferredType){
   if(!parsed.hostname)
     importSourceError("Source n°"+position+
       " : adresse (url) invalide dans le fichier.");
-  type=type||inferImportedType(url,preferredType);
+  type=type||(mac?"stalker":inferImportedType(url,preferredType));
+  if(type==="stalker"&&!mac)
+    importSourceError("Source n°"+position+
+      " : adresse MAC Stalker manquante ou invalide dans le fichier "+
+      "(champ mac=00:1A:79:XX:XX:XX).");
   /* Identifiants intégrés à l'URL (http://user:pass@serveur) :
      extraits vers les champs, jamais laissés dans l'URL stockée
      (fetch refuse ces URL). */
@@ -1723,14 +2095,16 @@ function convertImportedSource(raw,position,preferredType){
     url+=(url.indexOf("?")>=0?"&":"?")+"username="+
       encodeURIComponent(user)+"&password="+encodeURIComponent(pass);
   }
+  if(type==="stalker"){useCredentials=false;user="";pass="";}
   if(!name)name=type==="m3u"?"Playlist M3U":
+    type==="stalker"?"Stalker / Ministra":
     (useCredentials?"Xtream Codes":"URL directe");
   return{name:name,type:type,url:url,useCredentials:useCredentials,
-    user:user,pass:pass};
+    user:user,pass:pass,mac:type==="stalker"?mac:null};
 }
 function parseImportedSourceTxt(text,preferredType){
   var fields={},seen={},allowed={nom:1,url:1,utiliser_identifiants:1,
-    identifiant:1,mot_de_passe:1};
+    identifiant:1,mot_de_passe:1,type:1,mac:1};
   text.split(/\r\n|\r|\n/).forEach(function(rawLine,index){
     var line=rawLine.trim();
     if(!line||line.charAt(0)==="#")return;
@@ -1761,8 +2135,8 @@ function parseImportedSourceTxt(text,preferredType){
       "exactement oui ou non.");
   }
   return[convertImportedSource({
-    name:fields.nom||"",url:fields.url||"",type:"",
-    useCredentials:useCredentials,
+    name:fields.nom||"",url:fields.url||"",type:fields.type||"",
+    useCredentials:useCredentials,mac:fields.mac||"",
     user:fields.identifiant||"",pass:fields.mot_de_passe||""
   },1,preferredType)];
 }
@@ -1813,7 +2187,9 @@ function parseImportedSources(text,preferredType){
       user:importFieldString(entry,
         ["username","identifiant","user"],"identifiant",position),
       pass:importFieldString(entry,
-        ["password","mot_de_passe","pass"],"mot_de_passe",position)
+        ["password","mot_de_passe","pass"],"mot_de_passe",position),
+      mac:importFieldString(entry,
+        ["mac","macAddress","adresse_mac"],"mac",position)
     },position,preferredType);
   });
 }
@@ -1868,7 +2244,7 @@ function catalogCacheAgeLabel(savedAt,now){
 function sourceFingerprint(src){
   if(!src)return "";
   var text=typeof src.text==="string"?src.text:"";
-  var identity=[src.type||"",src.server||src.url||"",
+  var identity=[src.type||"",src.server||src.url||"",src.mac||"",
     src.useCredentials?src.user||"":"",
     text?("texte:"+text.length+":"+text.slice(0,64)+text.slice(-64)):""
   ].join("|");
@@ -1919,10 +2295,14 @@ function encodeCatalogCache(catalog,src,now,iaState){
     if(id&&id===it.url)id=null;
     else if(id)id=scrubCacheSecrets(id,src);
     var extra=null;
-    if(it.kind==="seriesGroup"||it.cast||it.director)
+    if(it.kind==="seriesGroup"||it.cast||it.director||it.stalkerCmd)
       extra={key:it.key||null,seasonCount:it.seasonCount||null,
              years:it.years||null,cast:it.cast||null,
-             director:it.director||null};
+             director:it.director||null,
+             stalkerCmd:it.stalkerCmd||null,
+             stalkerType:it.stalkerType||null,
+             stalkerId:it.stalkerId==null?null:it.stalkerId,
+             stalkerEps:it.stalkerEps||null};
     return [id,it.name||"",url,scrubCacheSecrets(it.logo||"",src),gi(it.group),
       it.kind||null,it.year||null,it.added||0,
       it.rating==null?null:it.rating,it.archiveId||null,
@@ -1962,9 +2342,15 @@ function decodeCatalogCache(entry,src,buildUrl){
     if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
       if(Array.isArray(t[12].cast))it.cast=t[12].cast;
       if(typeof t[12].director==="string")it.director=t[12].director;
+      if(typeof t[12].stalkerCmd==="string"&&t[12].stalkerCmd){
+        it.stalkerCmd=t[12].stalkerCmd;
+        it.stalkerType=t[12].stalkerType||null;
+        it.stalkerId=t[12].stalkerId==null?null:t[12].stalkerId;
+        it.stalkerEps=Array.isArray(t[12].stalkerEps)?t[12].stalkerEps:null;
+      }
     }
     if(kind==="seriesGroup"){
-      it.episodes=null;
+      it.episodes=it.stalkerCmd?stalkerEpisodes(it):null;
       if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
         it.key=(typeof t[12].key==="string"||typeof t[12].key==="number")?
           t[12].key:null;
@@ -2455,10 +2841,23 @@ if(typeof module!=="undefined"&&module.exports){
     iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
     PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate,
     sourceUsesCredentials:sourceUsesCredentials,validateSourceForm:validateSourceForm,
+    makePriorityGate:makePriorityGate,retryDelayMs:retryDelayMs,
+    dedupeById:dedupeById,castOrNull:castOrNull,
     parseImportedSources:parseImportedSources,
     IMPORT_SOURCE_MAX_CHARS:IMPORT_SOURCE_MAX_CHARS,
     isPlaylistUrl:isPlaylistUrl,buildXtApiUrl:buildXtApiUrl,
     buildXtStreamUrl:buildXtStreamUrl,basicAuthHeader:basicAuthHeader,
+    normalizeMac:normalizeMac,generateMac:generateMac,
+    validateStalkerForm:validateStalkerForm,
+    stalkerLoadCandidates:stalkerLoadCandidates,
+    buildStalkerUrl:buildStalkerUrl,stalkerHeaders:stalkerHeaders,
+    stalkerToken:stalkerToken,stalkerProfileVerdict:stalkerProfileVerdict,
+    stalkerList:stalkerList,stalkerCategories:stalkerCategories,
+    mapStalkerChannels:mapStalkerChannels,mapStalkerVod:mapStalkerVod,
+    mapStalkerSeries:mapStalkerSeries,stalkerEpisodes:stalkerEpisodes,
+    stalkerEpgNow:stalkerEpgNow,parseStalkerCmd:parseStalkerCmd,
+    stalkerCreateLinkUrl:stalkerCreateLinkUrl,
+    stalkerLinkFromData:stalkerLinkFromData,
     createM3UParser:createM3UParser,createSeriesGrouper:createSeriesGrouper,
     loadStepPercent:loadStepPercent,xtAuthVerdict:xtAuthVerdict,
     connectErrorKind:connectErrorKind,connectProgressLabel:connectProgressLabel,
@@ -2498,7 +2897,10 @@ if(typeof module!=="undefined"&&module.exports){
     pageStart:pageStart,windowStartFor:windowStartFor,
     shouldPrefetch:shouldPrefetch,
     shouldPrefetchPrev:shouldPrefetchPrev,
-    counterLabel:counterLabel,sortAsync:sortAsync,
+    counterLabel:counterLabel,formatCount:formatCount,
+    rowCounterLabel:rowCounterLabel,rowRangeNext:rowRangeNext,
+    rowRangePrev:rowRangePrev,rowRangeAround:rowRangeAround,
+    sortAsync:sortAsync,
     sortCatalogAsync:sortCatalogAsync};
 }
 </script>
@@ -2523,7 +2925,7 @@ function storedStr(v){return typeof v==="string"?v:"";}
   sources.forEach(function(s){
     if(!s||typeof s!=="object"||Array.isArray(s)||
        typeof s.id!=="string"||!s.id||seenIds[s.id]||
-       (s.type!=="m3u"&&s.type!=="xtream"&&s.type!=="free")){
+       (s.type!=="m3u"&&s.type!=="xtream"&&s.type!=="free"&&s.type!=="stalker")){
       storedStateRecovered=true;return;
     }
     seenIds[s.id]=1;
@@ -2531,6 +2933,7 @@ function storedStr(v){return typeof v==="string"?v:"";}
     s.server=storedStr(s.server);s.url=storedStr(s.url);
     s.text=storedStr(s.text);s.user=storedStr(s.user);
     s.pass=storedStr(s.pass);
+    s.mac=s.type==="stalker"?(normalizeMac(s.mac)||""):"";
     if(typeof s.useCredentials!=="boolean")
       s.useCredentials=!!(s.user||s.pass);
     cleanSources.push(s);
@@ -2573,6 +2976,7 @@ function storedStr(v){return typeof v==="string"?v:"";}
 var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=[];
 var SHOWN_FIRST=180;
 var PAGE_SIZE=120,DOM_CAP=600,PREFETCH_MARGIN=36;
+var ROW_PAGE=30,ROW_DOM_MAX=120,ROW_PRELOAD=2,ROW_PREFETCH_CARDS=8;
 var shown=SHOWN_FIRST, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
 var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
 var displayedSourceId=null, loading=false;
@@ -2603,6 +3007,12 @@ var connectInfo=null;
    plafonné plus court, sans réessai si le serveur reste muet.
    retries = tentatives supplémentaires (donc 2 essais au total). */
 var LOAD_CFG={firstByteMs:15000,stallMs:10000,totalMs:75000,retries:1,retryDelayMs:700};
+/* 1.6.29 perf : parallélisme catalogue borné (5 requêtes max,
+   priorités catégories/Direct d'abord), requêtes JSON identiques
+   dédoublonnées pendant un même chargement, mesures par étape. */
+var catalogGate=makePriorityGate(5);
+var inflightJson={};
+var perfMarks={};
 
 var FREE_PLAYLISTS=[
  {prefix:"Belgique",forceKind:"live",url:"https://iptv-org.github.io/iptv/countries/be.m3u"},
@@ -2673,6 +3083,17 @@ function fetchText(url,headers,onProgress,opts){
   var section=opts.section||"Catalogue";
   var maxAttempts=1+(opts.retries!=null?opts.retries:LOAD_CFG.retries);
   function attempt(n){
+    if(opts.gatePriority==null)return attemptInner(n);
+    return catalogGate.acquire(opts.gatePriority).then(function(release){
+      if(opts.cancelled&&opts.cancelled()){
+        release();
+        var ce=new Error("cancelled");ce.code="cancelled";throw ce;
+      }
+      return attemptInner(n).then(function(v){release();return v;},
+        function(e){release();throw e;});
+    });
+  }
+  function attemptInner(n){
     var start=Date.now(),lastByte=start,gotHeaders=false,got=0,total=0;
     var ctrl=null,timedOut=null,userAbort=false;
     var o={cache:"no-store"};
@@ -2759,7 +3180,7 @@ function fetchText(url,headers,onProgress,opts){
       if(e&&typeof e==="object")e.attempts=n;
       var retryable=!userAbort&&shouldRetryLoad(e,n,maxAttempts,opts);
       if(retryable&&n<maxAttempts){
-        var delay=(opts.retryDelayMs||LOAD_CFG.retryDelayMs)*n;
+        var delay=retryDelayMs(n,opts.retryDelayMs||LOAD_CFG.retryDelayMs);
         loadLog(section,"échec ("+shortLoadError(e)+"), nouvel essai dans "+
           Math.round(delay/100)/10+" s");
         if(opts.onRetry)opts.onRetry(n+1,maxAttempts,e,delay);
@@ -2768,7 +3189,7 @@ function fetchText(url,headers,onProgress,opts){
             if(opts.cancelled&&opts.cancelled()){
               var ce=new Error("cancelled");ce.code="cancelled";ce.attempts=n;throw ce;
             }
-            return attempt(n+1);
+            return attemptInner(n+1); /* même slot gate, pas de ré-acquisition (deadlock) */
           });
       }
       loadLog(section,"échec définitif : "+shortLoadError(e));
@@ -2778,13 +3199,36 @@ function fetchText(url,headers,onProgress,opts){
   return attempt(1);
 }
 function fetchJson(url,onProgress,opts){
-  return fetchText(url,null,onProgress,opts).then(function(t){
+  opts=opts||{};
+  var dedupeKey=null;
+  if(opts.dedupe){
+    dedupeKey=generation+"|"+url+"|"+
+      JSON.stringify(opts.headers||{});
+    if(inflightJson[dedupeKey])return inflightJson[dedupeKey];
+  }
+  var promise=fetchText(url,opts.headers?opts.headers:null,
+    onProgress,opts).then(function(t){
     /* Laisser l'écran de chargement se repeindre avant l'analyse JSON
        (potentiellement lourde sur les très gros catalogues). */
-    if(opts&&opts.section)loadLog(opts.section,"analyse JSON ("+fmtBytes(t.length)+")…");
-    if(opts&&opts.onPhase)opts.onPhase("verify");
-    return yieldUi().then(function(){return JSON.parse(t);});
+    if(opts.section)loadLog(opts.section,"analyse JSON ("+fmtBytes(t.length)+")…");
+    if(opts.onPhase)opts.onPhase("verify");
+    return yieldUi().then(function(){
+      var t0=Date.now(),data=JSON.parse(t);
+      if(t.length>200000)
+        loadLog(opts.section||"Catalogue","JSON analysé en "+
+          (Date.now()-t0)+" ms ("+fmtBytes(t.length)+")");
+      return data;
+    });
   });
+  if(dedupeKey){
+    inflightJson[dedupeKey]=promise;
+    var clear=function(){
+      if(inflightJson[dedupeKey]===promise)
+        delete inflightJson[dedupeKey];
+    };
+    promise.then(clear,clear);
+  }
+  return promise;
 }
 function blockedMsg(url,what){
   var http=isSafariBlockedUrl(url);
@@ -3033,6 +3477,8 @@ function beginCatalogLoad(src,mode){
   bgLoading=(loadMode==="background");
   loadCommittedGen=-1;
   loadStartedAt=Date.now();loadLogEntries=[];connectInfo=null;
+  perfMarks={cacheMs:perfMarks.cacheMs||null,connectMs:null,
+    catalogMs:null,totalMs:null};
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
   loadLog("Catalogue","début ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+")");
   if(loadHeartbeat)clearInterval(loadHeartbeat);
@@ -3168,6 +3614,15 @@ function finishLoad(gen,msg,complete){
       setLoadStep(x[0],partial?"partial":"done",x[1],x[1],
         (partial?"Partiel : ":"Terminé : ")+fmtCount(x[1])+" "+x[2]);
     });
+    perfMarks.totalMs=Date.now()-loadStartedAt;
+    perfMarks.catalogMs=perfMarks.connectMs==null?perfMarks.totalMs:
+      Math.max(0,perfMarks.totalMs-perfMarks.connectMs);
+    loadLog("Mesures","cache "+(perfMarks.cacheMs==null?"—":
+      perfMarks.cacheMs+" ms")+" • connexion "+
+      (perfMarks.connectMs==null?"—":perfMarks.connectMs+" ms")+
+      " • catalogue "+perfMarks.catalogMs+" ms • total "+
+      perfMarks.totalMs+" ms • max "+
+      catalogGate.stats().maxActive+" requête(s) en parallèle");
     loadLog("Catalogue","terminé en "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
     displayedSourceId=activeId;
     bgFailedSourceId=null;
@@ -3319,6 +3774,7 @@ function beginConnectStep(label){
   renderLoadSteps(true);
 }
 function connectOkStep(detail){
+  perfMarks.connectMs=Date.now()-loadStartedAt;
   if(connectInfo)connectInfo.phase="done";
   renderConnectSubSteps();
   setLoadStep("connect","done",1,1,detail||"Connexion vérifiée");
@@ -3443,7 +3899,8 @@ function loadFree(gen){
         label:p.prefix+" — "+(phase==="response"?"réponse reçue, lecture":
           "requête envoyée, attente de la réponse"),
         detail:playlistsOk+"/"+FREE_PLAYLISTS.length+" playlists accessibles"});
-    },{section:p.prefix,cancelled:function(){return gen!==generation;},
+    },{section:p.prefix,gatePriority:2,
+       cancelled:function(){return gen!==generation;},
        onPhase:function(phase,att,atts){
          if(gen!==generation||connectDone||phase!=="verify")return;
          setConnectProgress("verify",{attempt:att,attempts:atts,
@@ -3692,22 +4149,22 @@ function loadXtreamCatalog(src,gen){
     {kind:"live",label:"Direct",action:"get_live_streams",catAction:"get_live_categories",map:function(s,map){
       return{id:"xt-live-"+s.stream_id,name:s.name||"Chaîne",
         url:livePrefix+s.stream_id+".m3u8",logo:s.stream_icon||"",
-        group:map[s.category_id]||"Direct",kind:"live",year:null,
+        group:map[s.category_id]||"Direct",_catId:s.category_id,kind:"live",year:null,
         added:+s.added||0,rating:null,archiveId:null,xtreamId:s.stream_id};}},
     {kind:"movies",label:"Films",action:"get_vod_streams",catAction:"get_vod_categories",map:function(s,map){
       return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
         url:moviePrefix+s.stream_id+"."+(s.container_extension||"mp4"),logo:s.stream_icon||"",
-        group:map[s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
+        group:map[s.category_id]||"Films",_catId:s.category_id,kind:"movies",year:yearOf(s.name),
         added:+s.added||0,rating:s.rating?+s.rating:null,
-        cast:parseCast(s.cast||s.actors).length?parseCast(s.cast||s.actors):null,
+        cast:castOrNull(s.cast||s.actors),
         director:s.director||null,plot:s.plot||null,
         archiveId:null,xtreamId:s.stream_id};}},
     {kind:"series",label:"Séries",action:"get_series",catAction:"get_series_categories",map:function(s,map){
       return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
-        url:null,logo:s.cover||"",group:map[s.category_id]||"Séries",kind:"seriesGroup",
+        url:null,logo:s.cover||"",group:map[s.category_id]||"Séries",_catId:s.category_id,kind:"seriesGroup",
         year:yearOf(s.releaseDate||s.name),added:+s.last_modified||0,
         rating:s.rating?+s.rating:null,
-        cast:parseCast(s.cast||s.actors).length?parseCast(s.cast||s.actors):null,
+        cast:castOrNull(s.cast||s.actors),
         director:s.director||null,plot:s.plot||null,
         archiveId:null,xtreamId:s.series_id,episodes:null};}}
   ];
@@ -3747,35 +4204,55 @@ function loadXtreamCatalog(src,gen){
   }
   var jobs=defs.map(function(d){
     setLoadStep(d.kind,"active",0,0,"Téléchargement…");
+    /* Catégories d'abord, en parallèle du catalogue : si les
+       données arrivent avant les catégories, la section s'affiche
+       en groupes génériques puis les vrais noms sont appliqués
+       dès réception (progressif, jamais d'attente bloquante). */
+    var catsReady=null;
     var catsP=fetchJson(xtApi(src,d.catAction),null,
-      {section:d.label+" catégories",cancelled:cancelled,retries:0,
-       firstByteCapMs:8000,totalCapMs:15000,priority:"high"})
+      {section:d.label+" catégories",cancelled:cancelled,retries:1,
+       firstByteCapMs:8000,totalCapMs:15000,priority:"high",
+       gatePriority:0,dedupe:true})
       .then(function(list){
         var m={};
         (Array.isArray(list)?list:[]).forEach(function(c){m[c.category_id]=c.category_name;});
+        catsReady=m;
+        if(next[d.kind].length&&!cancelled()){
+          next[d.kind].forEach(function(it){
+            if(m[it._catId])it.group=m[it._catId];
+          });
+          if(committedKinds[d.kind]&&tab===d.kind){
+            buildCats();render();
+          }
+        }
         return m;
       }).catch(function(e){
         loadLog(d.label+" catégories","indisponibles ("+shortLoadError(e)+"), groupes génériques");
-        return {};
+        catsReady={};
+        return catsReady;
       });
     var dataP=fetchJson(xtApi(src,d.action),function(gotBytes,total,att,atts){
       if(cancelled())return;
       setLoadStep(d.kind,"active",gotBytes,total,
         "Téléchargement : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
         (atts>1?" • tentative "+att+"/"+atts:""));
-    },{section:d.label,cancelled:cancelled,
+    },{section:d.label,cancelled:cancelled,dedupe:true,
+       gatePriority:d.kind==="live"?1:(d.kind==="movies"?2:3),
        priority:d.kind==="live"?"high":"low",
        onRetry:function(att,atts,e){
          if(!cancelled())setLoadStep(d.kind,"active",0,0,
            shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
        }});
-    return Promise.all([dataP,catsP]).then(function(both){
+    return dataP.then(function(data){
       if(cancelled())return;
-      var list=Array.isArray(both[0])?both[0]:[],map=both[1];
+      var list=Array.isArray(data)?data:[],map=catsReady||{};
       setLoadPhase("Analyse du catalogue…");
       loadLog(d.label,"analyse de "+fmtCount(list.length)+" élément(s)…");
+      var seenIds={};
       return processChunks(list.length,3000,gen,function(i){
-        next[d.kind].push(d.map(list[i],map));
+        var item=d.map(list[i],map);
+        if(item.id){if(seenIds[item.id])return;seenIds[item.id]=1;}
+        next[d.kind].push(item);
       },function(done,total){
         setLoadStep(d.kind,"active",done,total,
           "Analyse : "+fmtCount(done)+" / "+fmtCount(total)+
@@ -3787,6 +4264,7 @@ function loadXtreamCatalog(src,gen){
           "Terminé : "+fmtCount(next[d.kind].length));
         commitSection(d);
       }
+      return catsP;
     }).catch(function(e){
       if(cancelled())return;
       failed.push(d.label+" ("+shortLoadError(e)+")");
@@ -3814,11 +4292,353 @@ function loadXtreamCatalog(src,gen){
     if(!cancelled())loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
+
+/* --- Source Stalker / Ministra MAC (1.6.29) ---
+   Étape 1 : handshake (token) + get_profile vérifiés avant tout
+   catalogue, comme Xtream. Étape 2 : chaînes/films/séries en
+   parallèle, affichage progressif, EPG best-effort. Lecture :
+   create_link au moment de jouer (URL jamais stockée). */
+var stalkerSessions={};
+function stalkerOrigin(src){
+  var c=stalkerLoadCandidates(src&&src.server);
+  if(!c.length)return"";
+  try{return new URL(c[0]).origin;}catch(e){return"";}
+}
+function stalkerErrorMsg(e,src){
+  var viaRelay=typeof window!=="undefined"&&!!window.__dbProxy;
+  if(e&&e.code==="stalker-nonstandard")
+    return "Portail Stalker/Ministra non standard ou adresse "+
+      "incorrecte : la réponse du serveur ne contient pas de token "+
+      "de session reconnaissable.\nVérifie l’URL du portail "+
+      "(forme habituelle : http://serveur/stalker_portal/c/ ou "+
+      "http://serveur/c/), puis réessaie. Si ton fournisseur donne "+
+      "une autre forme d’adresse, mets-la telle quelle.";
+  if(e&&e.code==="stalker-blocked")
+    return "Portail joint, mais cette adresse MAC n’est pas "+
+      "activée (ou l’abonnement est bloqué/expiré).\nDonne au "+
+      "fournisseur l’adresse MAC exacte affichée dans Modifier, "+
+      "ou corrige-la si tu en as une déjà activée.";
+  if(!viaRelay)
+    return "Impossible de joindre le portail Stalker depuis le "+
+      "navigateur : ces portails exigent un cookie MAC et refusent "+
+      "en général les requêtes web (CORS), et un portail http est "+
+      "bloqué dans une page https.\nUtilise le relais PC Donbonbon "+
+      "(il envoie le cookie MAC et l’identifiant boîtier au "+
+      "portail), ou vérifie l’URL du portail.";
+  return "Portail Stalker injoignable via le relais ("+
+    shortLoadError(e)+"). Vérifie l’URL du portail et que le "+
+    "relais PC tourne toujours.";
+}
+function stalkerFetch(src,session,type,action,params,opts){
+  opts=opts||{};
+  return fetchJson(buildStalkerUrl(session.loadPhp,type,action,params),
+    opts.onProgress||null,{
+      section:opts.section||"Stalker",
+      headers:stalkerHeaders(src.mac,session.token),
+      gatePriority:opts.gatePriority==null?2:opts.gatePriority,
+      dedupe:true,
+      cancelled:opts.cancelled,retries:opts.retries,
+      firstByteCapMs:opts.firstByteCapMs||12000,
+      totalCapMs:opts.totalCapMs||30000,
+      noRetryTimeoutFirst:opts.noRetryTimeoutFirst,
+      priority:opts.priority});
+}
+function stalkerHandshake(src,gen){
+  var candidates=stalkerLoadCandidates(src.server);
+  var mac=normalizeMac(src.mac);
+  if(!candidates.length||!mac){
+    var bad=new Error("stalker-nonstandard");
+    bad.code="stalker-nonstandard";return Promise.reject(bad);
+  }
+  var lastErr=null,i=0;
+  function tryNext(){
+    if(i>=candidates.length){
+      if(lastErr&&(lastErr.code==="http"||lastErr.name==="SyntaxError"||
+         lastErr.code==="stalker-nonstandard")){
+        var e=new Error("stalker-nonstandard");
+        e.code="stalker-nonstandard";throw e;
+      }
+      throw lastErr||new Error("stalker-nonstandard");
+    }
+    var loadPhp=candidates[i++];
+    return fetchJson(buildStalkerUrl(loadPhp,"stb","handshake",
+      {token:""}),null,{
+        section:"Connexion Stalker",
+        headers:stalkerHeaders(mac,null),retries:0,
+        firstByteCapMs:10000,totalCapMs:15000,
+        noRetryTimeoutFirst:true,priority:"high",
+        cancelled:gen==null?null:function(){return gen!==generation;}
+      }).then(function(data){
+        var token=stalkerToken(data);
+        if(!token){
+          var e=new Error("stalker-nonstandard");
+          e.code="stalker-nonstandard";throw e;
+        }
+        return{loadPhp:loadPhp,token:token,mac:mac};
+      }).catch(function(e){
+        if(e&&e.code==="cancelled")throw e;
+        lastErr=e;
+        loadLog("Connexion Stalker","candidate refusée ("+
+          shortLoadError(e)+")");
+        return tryNext();
+      });
+  }
+  return tryNext();
+}
+function stalkerSession(src,gen,force){
+  var cur=stalkerSessions[src.id];
+  if(!force&&cur&&cur.mac===normalizeMac(src.mac)&&
+     cur.portal===src.server)return Promise.resolve(cur);
+  return stalkerHandshake(src,gen).then(function(session){
+    session.portal=src.server;
+    stalkerSessions[src.id]=session;
+    return session;
+  });
+}
+function connectStalker(src,gen){
+  beginConnectStep("Handshake portail Stalker/Ministra (MAC "+
+    (normalizeMac(src.mac)||"")+")…");
+  return stalkerSession(src,gen,true).then(function(session){
+    if(gen!==generation)return null;
+    setConnectProgress("verify",{
+      label:"Token reçu — vérification du profil MAC"});
+    var devId="";
+    var macHex=(session.mac||"").replace(/:/g,"");
+    for(var i=0;i<4;i++)devId+=macHex;
+    return stalkerFetch(src,session,"stb","get_profile",{
+      hd:1,ver:"ImageDescription: 0.2.18-r23-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.6.1; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566",
+      num_banks:2,sn:macHex,stb_type:"MAG250",image_version:218,
+      video_out:"hdmi",device_id:devId.slice(0,32),
+      device_id2:devId.slice(0,32),signature:"",
+      auth_second_step:1,hw_version:"1.7-BD-00",not_valid_token:0,
+      metrics:JSON.stringify({mac:session.mac,sn:macHex,
+        model:"MAG250",type:"STB",uid:"",random:""}),
+      hw_version_2:"1.7-BD-00",api_signature:262
+    },{section:"Connexion Stalker",retries:0,firstByteCapMs:10000,
+       totalCapMs:15000,noRetryTimeoutFirst:true,priority:"high",
+       cancelled:function(){return gen!==generation;}})
+    .then(function(data){
+      if(gen!==generation)return null;
+      var v=stalkerProfileVerdict(data);
+      if(!v.ok){
+        var err=new Error("stalker-"+v.code);
+        err.code=v.code==="nonstandard"?"stalker-nonstandard":
+          "stalker-blocked";
+        throw err;
+      }
+      var detail="Portail Stalker vérifié • MAC "+session.mac;
+      if(v.tariff)detail+=" • "+sanitizeLogText(v.tariff);
+      if(v.endDate)detail+=" • fin "+sanitizeLogText(String(v.endDate));
+      connectOkStep(detail);
+      return session;
+    });
+  });
+}
+function stalkerPaged(src,session,gen,d,catsP){
+  var cancelled=function(){return gen!==generation;};
+  var seenIds={};
+  function dedupePage(items){
+    return items.filter(function(it){
+      if(!it.id)return true;
+      if(seenIds[it.id])return false;
+      seenIds[it.id]=1;return true;
+    });
+  }
+  function page(p){
+    return stalkerFetch(src,session,d.type,"get_ordered_list",{
+      category:"*",fav:0,sortby:"added",hd:0,p:p},
+      {section:d.label,cancelled:cancelled,priority:"low",
+       gatePriority:d.kind==="movies"?2:3,totalCapMs:60000});
+  }
+  var firstP=page(1);
+  return Promise.all([firstP,catsP]).then(function(both){
+    var first=both[0],cats=both[1]||{};
+    if(cancelled())return[];
+    var js=stalkerJs(first)||{};
+    var total=+js.total_items||stalkerList(first).length;
+    var per=+js.max_page_items||stalkerList(first).length||1;
+    var pages=Math.max(1,Math.min(400,Math.ceil(total/per)));
+    var out=dedupePage(d.map(first,cats));
+    setLoadStep(d.kind,"active",out.length,total,
+      "Téléchargement : "+fmtCount(out.length)+" / "+fmtCount(total));
+    var nextPage=2;
+    function batch(){
+      if(cancelled()||nextPage>pages)return Promise.resolve(out);
+      var jobs=[];
+      for(var i=0;i<6&&nextPage<=pages;i++,nextPage++)
+        jobs.push(page(nextPage).then(function(data){
+          return dedupePage(d.map(data,cats));
+        }));
+      return Promise.all(jobs).then(function(parts){
+        parts.forEach(function(part){out=out.concat(part);});
+        if(!cancelled())setLoadStep(d.kind,"active",out.length,total,
+          "Téléchargement : "+fmtCount(out.length)+" / "+
+          fmtCount(total));
+        return batch();
+      });
+    }
+    return batch();
+  });
+}
+function loadStalker(src,gen){
+  connectStalker(src,gen).then(function(session){
+    if(!session||gen!==generation)return;
+    loadStalkerCatalog(src,session,gen);
+  }).catch(function(e){
+    if(gen===generation&&(!e||e.code!=="cancelled"))
+      connectFailed(gen,stalkerErrorMsg(e,src));
+  });
+}
+function loadStalkerCatalog(src,session,gen){
+  setAllLoadSteps("active",0,0,"Téléchargement…");
+  renderLoadSteps(true);
+  var origin=stalkerOrigin(src);
+  var defs=[
+    {kind:"live",label:"Direct",type:"itv"},
+    {kind:"movies",label:"Films",type:"vod"},
+    {kind:"series",label:"Séries",type:"series"}
+  ];
+  var next={live:[],movies:[],series:[]},failed=[],errors={};
+  function cancelled(){return gen!==generation;}
+  function commitSection(d){
+    if(cancelled()||committedKinds[d.kind]||!next[d.kind].length)return;
+    if(!loading&&!progressiveShown)return;
+    committedKinds[d.kind]=true;
+    catalog[d.kind]=next[d.kind];
+    if(d.kind==="series")seriesGroups=catalog.series.slice();
+    displayedSourceId=activeId;
+    var first=loading;
+    if(first){
+      loading=false;bgLoading=true;loadMode="background";
+      progressiveShown=true;
+      $("loadOverlay").hidden=true;
+      document.body.classList.remove("catalogLoading");
+      $("bgBar").hidden=false;$("bgBar").className="";
+      $("btnBgCancel").textContent="Annuler";
+    }
+    if(tab===d.kind)buildCats();
+    scheduleIndexPrecompute();
+    if(first||tab===d.kind)render();
+    setStatus(d.label+" prêt ("+fmtCount(next[d.kind].length)+
+      ") — le reste du catalogue charge en arrière-plan…");
+    renderBgBar();updateReloadBtn();
+  }
+  var jobs=defs.map(function(d){
+    setLoadStep(d.kind,"active",0,0,"Téléchargement…");
+    var catsP=stalkerFetch(src,session,d.type,
+      d.kind==="live"?"get_genres":"get_categories",{},
+      {section:d.label+" catégories",cancelled:cancelled,retries:1,
+       gatePriority:0,totalCapMs:20000,priority:"high"})
+      .then(function(data){return stalkerCategories(data);})
+      .catch(function(e){
+        loadLog(d.label+" catégories","indisponibles ("+
+          shortLoadError(e)+"), groupes génériques");
+        return{};
+      });
+    var dataP;
+    if(d.kind==="live"){
+      dataP=Promise.all([
+        stalkerFetch(src,session,"itv","get_all_channels",{},
+          {section:"Direct",cancelled:cancelled,priority:"high",
+           gatePriority:1,totalCapMs:60000}),
+        catsP]).then(function(both){
+            var items=mapStalkerChannels(both[0],both[1],origin);
+            /* EPG si le portail le fournit : best-effort, jamais
+               bloquant pour les chaînes. */
+            return stalkerFetch(src,session,"itv","get_epg_info",
+              {period:12},{section:"EPG",cancelled:cancelled,
+               retries:0,gatePriority:4,totalCapMs:20000})
+              .then(function(epgData){
+                var epg=stalkerEpgNow(epgData,Date.now());
+                items.forEach(function(it){
+                  var e=epg[it.stalkerId];
+                  if(e){it.epgNow=e.now;it.epgNext=e.next;}
+                });
+                loadLog("EPG",Object.keys(epg).length+
+                  " chaîne(s) avec programme");
+                return items;
+              }).catch(function(e){
+                loadLog("EPG","non fourni ("+shortLoadError(e)+")");
+                return items;
+              });
+      });
+    }else{
+      var dd={kind:d.kind,label:d.label,type:d.type,
+        map:d.kind==="movies"?
+          function(data,c){return mapStalkerVod(data,c,origin);}:
+          function(data,c){return mapStalkerSeries(data,c,origin);}};
+      dataP=stalkerPaged(src,session,gen,dd,catsP);
+    }
+    return dataP.then(function(items){
+      if(cancelled())return;
+      next[d.kind]=items;
+      setLoadStep(d.kind,"done",items.length,items.length,
+        "Terminé : "+fmtCount(items.length));
+      commitSection(d);
+    }).catch(function(e){
+      if(cancelled())return;
+      failed.push(d.label+" ("+shortLoadError(e)+")");
+      errors[d.kind]=e;
+      setLoadStep(d.kind,"error",0,0,"Indisponible : "+shortLoadError(e));
+    });
+  });
+  renderLoadSteps(true);
+  Promise.all(jobs).then(function(){
+    if(cancelled())return;
+    if(!next.live.length&&!next.movies.length&&!next.series.length){
+      loadFailed(gen,failed.length===defs.length?
+        stalkerErrorMsg(errors.live||errors.movies||errors.series,src):
+        "Portail Stalker vérifié, mais aucun catalogue n’est "+
+        "visible pour cette MAC (abonnement sans contenu, ou MAC "+
+        "pas encore activée).");
+      return;
+    }
+    if(!progressiveShown)
+      catalog=displayedSourceId===activeId?
+        mergeRefreshCatalog(catalog,next,Object.keys(errors)):next;
+    finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+
+      failed.join(", ")+" — le reste du catalogue est affiché.":"",
+      failed.length===0);
+  }).catch(function(e){
+    if(!cancelled())loadFailed(gen,"Chargement interrompu ("+
+      shortLoadError(e)+"). Réessaie avec Actualiser.");
+  });
+}
+function resolveStalkerUrl(it){
+  var src=activeSource();
+  if(!src||src.type!=="stalker")
+    return Promise.reject(new Error(
+      "Source Stalker inactive : rouvre la source Stalker/Ministra "+
+      "pour lire ce contenu."));
+  function attempt(session){
+    return fetchJson(stalkerCreateLinkUrl(session.loadPhp,
+      it.stalkerType,it.stalkerCmd,it.stalkerEp),null,{
+        section:"Lecture Stalker",
+        headers:stalkerHeaders(src.mac,session.token),
+        retries:0,totalCapMs:20000})
+      .then(function(data){
+        var url=stalkerLinkFromData(data);
+        if(!url)throw new Error("create_link vide");
+        return url;
+      });
+  }
+  return stalkerSession(src,null,false).then(attempt)
+    .catch(function(e){
+      /* Token expiré : un re-handshake, puis nouvel essai. */
+      return stalkerSession(src,null,true).then(attempt)
+        .catch(function(e2){
+          var direct=parseStalkerCmd(it.stalkerCmd);
+          if(direct)return direct;
+          throw new Error(stalkerErrorMsg(e2,src));
+        });
+    });
+}
 function sourceIsUsable(src){
   if(!src||typeof src!=="object")return false;
   if(src.type==="free")return true;
   if(src.type==="m3u")return !!(src.url||src.text);
   if(src.type==="xtream")return !!src.server;
+  if(src.type==="stalker")return !!src.server&&!!normalizeMac(src.mac);
   return false;
 }
 /* Repli démarrage (1.6.13) : toute erreur inattendue ou source
@@ -3859,6 +4679,7 @@ function startSourceLoad(src,gen,mode){
         loadM3u({url:src.server,text:""},gen);
       else loadXtream(src,gen);
     }
+    else if(src.type==="stalker")loadStalker(src,gen);
   }catch(e){
     if(gen===generation)
       showSourcesFallback("Chargement impossible à démarrer : "+
@@ -3904,6 +4725,7 @@ function loadActive(opts){
     return;
   }
   setStatus("Restauration du catalogue en cache…");
+  var cacheT0=Date.now();
   ensurePreconnect(src);
   return readCatalogCache(src).then(function(entry){
     if(gen!==generation)return;
@@ -3930,6 +4752,7 @@ function loadActive(opts){
         buildCats();
         render();
         scheduleIndexPrecompute();
+        perfMarks.cacheMs=Date.now()-cacheT0;
         setStatus("Catalogue en cache"+
           (catalogSavedAt?" ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
           " affiché — reconnexion et actualisation en arrière-plan…");
@@ -4086,7 +4909,11 @@ function snapshot(it){
     seriesId:it.seriesId||null,seriesName:it.seriesName||null,
     season:it.season==null?null:it.season,
     episode:it.episode==null?null:it.episode,
-    cast:it.cast||null,director:it.director||null};
+    cast:it.cast||null,director:it.director||null,
+    stalkerCmd:it.stalkerCmd||null,stalkerType:it.stalkerType||null,
+    stalkerId:it.stalkerId==null?null:it.stalkerId,
+    stalkerEp:it.stalkerEp==null?null:it.stalkerEp,
+    stalkerEps:it.stalkerEps||null};
 }
 /* Marque un épisode de son identité série (persistée dans les
    récents) pour retrouver la reprise depuis la fiche série. */
@@ -4463,6 +5290,7 @@ function subLine(it){
     parts.push(it.episodes.length+" épisode"+(it.episodes.length>1?"s":"")+iaNote);
     if(it.seasonCount)parts.push(it.seasonCount+" saison"+(it.seasonCount>1?"s":"")+(iaNote?" connues":""));
   }else{
+    if(it.epgNow)parts.push("▶ "+it.epgNow);
     var yv=validYear(it.year);
     if(yv!=null)parts.push(yv);
     if(it.group)parts.push(it.group);
@@ -4603,8 +5431,9 @@ function makeItemNode(kind){
     }});
   return li;
 }
-function fillItemNode(li,it,idx){
+function fillItemNode(li,it,idx,row,pos){
   li._item=it;li._idx=idx;
+  li._row=row||null;li._rowPos=pos==null?-1:pos;
   li.setAttribute("data-key",itemKey(it));
   li.setAttribute("data-idx",idx);
   li.classList.remove("selected");
@@ -4639,8 +5468,8 @@ function fillItemNode(li,it,idx){
 }
 function chanLi(it,idx){
   return fillItemNode(chanPool.pop()||makeItemNode("chan"),it,idx);}
-function cardLi(it,idx){
-  return fillItemNode(cardPool.pop()||makeItemNode("card"),it,idx);}
+function cardLi(it,idx,row,pos){
+  return fillItemNode(cardPool.pop()||makeItemNode("card"),it,idx,row,pos);}
 function markSelectedLive(){
   var el=selectedLive?domByKey[itemKey(selectedLive)]:null;
   if(el&&el._kind!=="chan")el=null;
@@ -4663,7 +5492,7 @@ function poolNode(li){
   if(selectedLiveEl===li)selectedLiveEl=null;
   li.classList.remove("selected");
   li._img.removeAttribute("src");
-  li._item=null;li._idx=-1;
+  li._item=null;li._idx=-1;li._row=null;li._rowPos=-1;
   var pool=li._kind==="card"?cardPool:chanPool;
   if(cardPool.length+chanPool.length<DOM_CAP)pool.push(li);
 }
@@ -4671,12 +5500,15 @@ function releaseWindowDom(){
   var nodes=[];
   for(var k in domByIdx)nodes.push(domByIdx[k]);
   domByIdx={};domByKey={};rowTracks={};
+  vodRows=[];rowDomCount=0;
+  if(rowsObserver){try{rowsObserver.disconnect();}catch(e){}rowsObserver=null;}
   var rows=$("rows"),chan=$("chanList");
   if(rows)rows.innerHTML="";
   if(chan)chan.innerHTML="";
   nodes.forEach(poolNode);
 }
 function removeDomNode(li){
+  if(li._kind==="card"&&rowDomCount>0)rowDomCount--;
   if(domByIdx[li._idx]===li)delete domByIdx[li._idx];
   if(li._item&&domByKey[itemKey(li._item)]===li)
     delete domByKey[itemKey(li._item)];
@@ -4716,6 +5548,10 @@ function insertOrdered(parent,li,idx,prepend){
    Retourne les décalages horizontaux à appliquer (prepend). */
 function appendItems(from,to,prepend){
   var live=tab==="live",inserted=[];
+  /* 1.6.29 : Films/Séries ne passent plus par la fenêtre plate
+     (cause des catégories incomplètes) mais par les rangées
+     complètes buildVodRows/loadRow. Direct inchangé. */
+  if(!live)return inserted;
   var frags={},fragList=[];
   for(var idx=from;idx<to;idx++){
     if(domByIdx[idx])continue;
@@ -4806,10 +5642,288 @@ function pruneWindow(fromStart){
   shifts.forEach(function(s){
     s.track.scrollLeft=Math.max(0,s.track.scrollLeft-s.px);});
 }
+
+/* --- Rangées Films/Séries complètes, cartes paresseuses (1.6.29) ---
+   Toutes les catégories du catalogue filtré ont leur section
+   (titre + compteur) dans l'ordre FR > IT > AR > autres ; les
+   cartes ne sont matérialisées que pour les rangées visibles +
+   ROW_PRELOAD rangées préchargées, par pages horizontales de
+   ROW_PAGE, au plus ROW_DOM_MAX cartes par rangée et DOM_CAP
+   cartes au total (rangées lointaines déchargées, géométrie de
+   défilement conservée par les espaceurs). Recherche, filtres,
+   tri et cache catalogue inchangés : currentList reste la liste
+   plate filtrée/triée complète. */
+var vodRows=[],rowDomCount=0,rowsObserver=null,rowClock=0;
+function rowTitleText(row){return row.title+" "+rowCounterLabel(row.items.length);}
+function makeRowSection(row,idx){
+  var sec=document.createElement("section");
+  sec.className="rowSection";sec._row=row;
+  sec.setAttribute("data-loaded","0");
+  var h=document.createElement("h3");
+  h.className="rowTitle";
+  h.textContent=row.title+" ";
+  var cnt=document.createElement("span");
+  cnt.className="rowCount";cnt.textContent=rowCounterLabel(row.items.length);
+  h.appendChild(cnt);
+  h.setAttribute("aria-label",row.title+" : "+
+    formatCount(row.items.length)+" titre(s)");
+  var track=document.createElement("ul");
+  track.className="rowTrack";track._title=row.title;track._row=row;
+  var spL=document.createElement("li");
+  spL.className="rowSpacer";spL.setAttribute("aria-hidden","true");
+  var spR=document.createElement("li");
+  spR.className="rowSpacer";spR.setAttribute("aria-hidden","true");
+  track.appendChild(spL);track.appendChild(spR);
+  sec.appendChild(h);sec.appendChild(track);
+  row.idx=idx;row.section=sec;row.track=track;
+  row.spL=spL;row.spR=spR;row.start=0;row.end=0;
+  row.loaded=false;row.step=0;row.lastSeen=0;
+  return sec;
+}
+function buildVodRows(items){
+  var built=buildRows(items);
+  vodRows=built;
+  var box=$("rows"),frag=document.createDocumentFragment();
+  built.forEach(function(row,idx){
+    row.items.forEach(function(it,pos){it._rIdx=idx;it._rPos=pos;});
+    frag.appendChild(makeRowSection(row,idx));
+  });
+  box.appendChild(frag);
+  if(window.IntersectionObserver){
+    rowsObserver=new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        var row=e.target._row;
+        if(!row||!e.isIntersecting)return;
+        row.lastSeen=++rowClock;
+        ensureRowVisible(row.idx);
+      });
+    },{rootMargin:"1000px 0px"});
+    built.forEach(function(row){rowsObserver.observe(row.section);});
+  }
+  /* Premier affichage synchrone : premières rangées (visible +
+     préchargement), borné en cartes, le reste suit au défilement. */
+  var budget=ROW_PAGE*(ROW_PRELOAD+1);
+  for(var i=0;i<built.length&&i<=ROW_PRELOAD;i++){
+    if(i>0&&rowDomCount>=budget)break;
+    loadRow(built[i]);
+  }
+  return built;
+}
+function measureRowStep(row){
+  if(row.step>0)return row.step;
+  var cards=[];
+  for(var i=0;i<row.track.children.length&&cards.length<2;i++){
+    var c=row.track.children[i];
+    if(c.classList&&c.classList.contains("cardItem"))cards.push(c);
+  }
+  if(cards.length>1&&cards[1].offsetLeft>cards[0].offsetLeft)
+    row.step=cards[1].offsetLeft-cards[0].offsetLeft;
+  else if(cards.length&&cards[0].offsetWidth>0)
+    row.step=cards[0].offsetWidth+12;
+  return row.step;
+}
+function syncRowSpacers(row){
+  var step=row.step||0;
+  row.spL.style.width=step?Math.round(row.start*step)+"px":"0px";
+  row.spL.style.flexBasis=row.spL.style.width;
+  var right=Math.max(0,row.items.length-row.end);
+  row.spR.style.width=step?Math.round(right*step)+"px":"0px";
+  row.spR.style.flexBasis=row.spR.style.width;
+  row.section.setAttribute("data-loaded",row.loaded?"1":"0");
+}
+function pruneRowOutside(row,start,end){
+  var kids=Array.prototype.slice.call(row.track.children);
+  kids.forEach(function(li){
+    if(!li.classList||!li.classList.contains("cardItem"))return;
+    if(li._rowPos>=start&&li._rowPos<end)return;
+    if(li===document.activeElement)return;
+    removeDomNode(li);
+  });
+}
+function materializeRowRange(row,start,end){
+  start=Math.max(0,start);end=Math.min(row.items.length,end);
+  var ref=row.spR,kids=row.track.children;
+  for(var i=0;i<kids.length;i++){
+    var c=kids[i];
+    if(c.classList&&c.classList.contains("cardItem")&&c._rowPos>=end){
+      ref=c;break;}
+  }
+  var frag=document.createDocumentFragment(),added=0;
+  for(var pos=start;pos<end;pos++){
+    var gidx=row.idxs[pos];
+    if(domByIdx[gidx])continue;
+    var li=cardLi(row.items[pos],gidx,row,pos);
+    if(selectedVod&&itemKey(selectedVod)===itemKey(row.items[pos])){
+      li.classList.add("selected");selectedVodEl=li;
+    }
+    frag.appendChild(li);added++;
+  }
+  if(added)row.track.insertBefore(frag,ref);
+  rowDomCount+=added;
+  row.start=start;row.end=end;row.loaded=true;
+  row.lastSeen=++rowClock;
+  measureRowStep(row);
+  syncRowSpacers(row);
+  return added;
+}
+function unloadRow(row){
+  if(!row.loaded)return false;
+  var kids=Array.prototype.slice.call(row.track.children);
+  for(var i=0;i<kids.length;i++)
+    if(kids[i]===document.activeElement)return false;
+  kids.forEach(function(li){
+    if(li.classList&&li.classList.contains("cardItem"))
+      removeDomNode(li);
+  });
+  row.loaded=false;
+  syncRowSpacers(row);
+  return true;
+}
+function enforceRowDomCap(anchor){
+  var guard=0;
+  while(rowDomCount>DOM_CAP&&guard++<1000){
+    var best=null,bestScore=-1;
+    vodRows.forEach(function(row){
+      if(!row.loaded||row===anchor)return;
+      var dist=anchor?Math.abs(row.idx-anchor.idx):row.idx;
+      var score=dist*1000000+(rowClock-row.lastSeen);
+      if(score>bestScore){bestScore=score;best=row;}
+    });
+    if(!best||!unloadRow(best))break;
+  }
+}
+function loadRow(row,aroundPos){
+  if(!row||!row.items.length)return false;
+  if(row.loaded){
+    if(aroundPos==null||(aroundPos>=row.start&&aroundPos<row.end)){
+      row.lastSeen=++rowClock;return true;
+    }
+    var r=rowRangeAround(row.items.length,aroundPos,ROW_PAGE,ROW_DOM_MAX);
+    pruneRowOutside(row,r.start,r.end);
+    materializeRowRange(row,r.start,r.end);
+  }else if(aroundPos!=null){
+    var r2=rowRangeAround(row.items.length,aroundPos,ROW_PAGE,ROW_DOM_MAX);
+    materializeRowRange(row,r2.start,r2.end);
+  }else if(row.end>row.start){
+    materializeRowRange(row,row.start,row.end);
+  }else{
+    materializeRowRange(row,0,Math.min(ROW_PAGE,row.items.length));
+  }
+  enforceRowDomCap(row);
+  return true;
+}
+function extendRow(row,dir){
+  if(!row)return false;
+  if(!row.loaded)return loadRow(row);
+  var r=dir>0?
+    rowRangeNext(row.items.length,row.start,row.end,ROW_PAGE,ROW_DOM_MAX):
+    rowRangePrev(row.items.length,row.start,row.end,ROW_PAGE,ROW_DOM_MAX);
+  if(!r.changed)return false;
+  pruneRowOutside(row,r.start,r.end);
+  materializeRowRange(row,r.start,r.end);
+  enforceRowDomCap(row);
+  return true;
+}
+/* Rangée visible + préchargement borné : les rangées préchargées
+   ne délogent jamais une rangée visible (budget DOM vérifié). */
+function ensureRowVisible(idx){
+  var row=vodRows[idx];
+  if(!row)return;
+  loadRow(row);
+  for(var i=1;i<=ROW_PRELOAD;i++){
+    var nxt=vodRows[idx+i];
+    if(!nxt||nxt.loaded)continue;
+    if(rowDomCount+ROW_PAGE>DOM_CAP)break;
+    loadRow(nxt);
+  }
+}
+function loadRowsNearViewport(){
+  var vh=window.innerHeight||800;
+  vodRows.forEach(function(row){
+    if(row.loaded)return;
+    var r=row.section.getBoundingClientRect();
+    if(r.bottom>-1000&&r.top<vh+1000)ensureRowVisible(row.idx);
+  });
+}
+function focusRowCard(el){
+  if(!el)return;
+  try{el.focus({preventScroll:true});}
+  catch(e){try{el.focus();}catch(e2){}}
+  try{el.scrollIntoView({block:"nearest",inline:"nearest"});}
+  catch(e3){try{el.scrollIntoView(false);}catch(e4){}}
+}
+function focusCardAt(rowIdx,pos){
+  var row=vodRows[rowIdx];
+  if(!row||!row.items.length)return false;
+  pos=Math.max(0,Math.min(row.items.length-1,pos|0));
+  loadRow(row,pos);
+  var el=domByIdx[row.idxs[pos]];
+  if(!el)return false;
+  focusRowCard(el);
+  return true;
+}
+/* Flèches/télécommande dans les rangées : gauche/droite dans la
+   catégorie (pagination horizontale au bord), haut/bas rangée à
+   rangée même colonne bornée, chargement paresseux de la rangée
+   cible seulement — aucun scan DOM, aucun lag de catalogue. */
+function moveCardFocus(dir){
+  var ae=document.activeElement;
+  if(!ae||!ae.classList||!ae.classList.contains("cardItem"))return false;
+  var row=ae._row;
+  if(!row)return false;
+  row.lastSeen=++rowClock;
+  if(dir==="left"||dir==="right"){
+    var pos=ae._rowPos+(dir==="right"?1:-1);
+    if(pos<0||pos>=row.items.length)return true;
+    return focusCardAt(row.idx,pos);
+  }
+  if(dir==="up"||dir==="down"){
+    var target=vodRows[row.idx+(dir==="down"?1:-1)];
+    if(!target)return false;
+    return focusCardAt(target.idx,
+      Math.min(ae._rowPos,target.items.length-1));
+  }
+  return false;
+}
+function onRowTrackScroll(track){
+  var row=track._row;
+  if(!row||track._scrollQueued)return;
+  track._scrollQueued=true;
+  var run=function(){
+    track._scrollQueued=false;
+    row.lastSeen=++rowClock;
+    var step=measureRowStep(row);
+    if(!row.loaded){
+      if(step>0)loadRow(row,Math.floor(track.scrollLeft/step));
+      else loadRow(row);
+      return;
+    }
+    if(step>0){
+      var viewEnd=track.scrollLeft+(track.clientWidth||0);
+      if(viewEnd>=(row.end-ROW_PREFETCH_CARDS)*step&&
+         row.end<row.items.length)extendRow(row,1);
+      else if(track.scrollLeft<=(row.start+ROW_PREFETCH_CARDS)*step&&
+         row.start>0)extendRow(row,-1);
+    }else if(track.scrollLeft+track.clientWidth>=track.scrollWidth-500){
+      extendRow(row,1);
+    }
+  };
+  if(window.requestAnimationFrame)requestAnimationFrame(run);
+  else setTimeout(run,16);
+}
 function counterText(){
   var total=currentList.length;
   var label=tab==="live"?"chaîne(s)":
     tab==="movies"?"film(s)":"série(s)";
+  if(tab!=="live"){
+    var extraV="",srcV=activeSource();
+    if(srcV&&srcV.type==="free"&&ia[tab].total)
+      extraV=" \u2022 Internet Archive : "+ia[tab].items.length+" / "+
+        ia[tab].total+" chargé(s)";
+    return formatCount(total)+" "+label+" \u2022 "+
+      vodRows.length+" catégorie(s) — toutes en rangées ci-dessous, "+
+      "défile pour les parcourir"+extraV;
+  }
   var extra="",src=activeSource();
   if(src&&src.type==="free"&&(tab==="movies"||tab==="series")&&
      ia[tab].total)
@@ -4819,7 +5933,7 @@ function counterText(){
 }
 function syncCounter(updateStatus){
   var total=currentList.length,btn=$("btnMoreLocal");
-  btn.hidden=shown>=total;
+  btn.hidden=tab!=="live"||shown>=total;
   btn.textContent="Afficher plus — "+
     Math.min(shown,total)+" / "+total;
   var src=activeSource(),btnIA=$("btnMoreIA");
@@ -4847,6 +5961,10 @@ function maybeLoadMoreIA(){
     loadIA(tab,ia[tab].page+1,generation);
 }
 function loadMoreLocal(){
+  /* Films/Séries : les rangées se chargent à la visibilité
+     (IntersectionObserver) ; ici seulement la suite Internet
+     Archive quand on atteint le bas. */
+  if(tab!=="live"){maybeLoadMoreIA();return false;}
   if(pagingBlocked())return false;
   var total=currentList.length;
   if(shown>=total){maybeLoadMoreIA();return false;}
@@ -4865,6 +5983,7 @@ function loadMoreLocal(){
   return true;
 }
 function loadPrevLocal(){
+  if(tab!=="live")return false;
   if(pagingBlocked()||winStart<=0)return false;
   pagingBusy=true;
   var anchor=captureAnchor(),to=winStart;
@@ -4885,6 +6004,11 @@ function scheduleFillViewport(){
   /* Budget borné : si la hauteur ne grandit pas (une seule rangée,
      cartes ajoutées horizontalement), ne pas paginer tout le
      catalogue tout seul ; défilement/focus/bouton reprennent. */
+  if(tab!=="live"){
+    if(!rowsObserver&&window.requestAnimationFrame)
+      requestAnimationFrame(loadRowsNearViewport);
+    return;
+  }
   if(fillQueued||fillChain>=3)return;
   fillQueued=true;
   var run=function(){
@@ -4934,7 +6058,11 @@ function setupCatalogPaging(){
       var y=window.scrollY||doc.scrollTop||0;
       var h=Math.max(doc.scrollHeight,
         document.body?document.body.scrollHeight:0);
-      if(y+window.innerHeight>=h-800)loadMoreLocal();
+      if(tab!=="live"){
+        if(!rowsObserver)loadRowsNearViewport();
+        if(y+window.innerHeight>=h-800)maybeLoadMoreIA();
+      }
+      else if(y+window.innerHeight>=h-800)loadMoreLocal();
       else if(y<=400&&winStart>0)loadPrevLocal();
     };
     if(window.requestAnimationFrame)requestAnimationFrame(run);
@@ -4943,17 +6071,23 @@ function setupCatalogPaging(){
   document.addEventListener("scroll",function(ev){
     var t=ev.target;
     if(!t||!t.classList||!t.classList.contains("rowTrack"))return;
-    if(t.scrollLeft+t.clientWidth>=t.scrollWidth-500){
-      fillChain=0;loadMoreLocal();}
-    else if(t.scrollLeft<=80&&winStart>0)
-      loadPrevLocal();
+    onRowTrackScroll(t);
   },{capture:true,passive:true});
   document.addEventListener("focusin",function(ev){
     var el=ev.target;
     if(!el||!el.classList||el._idx==null)return;
     if(!el.classList.contains("cardItem")&&
        !el.classList.contains("chan"))return;
-    if(shouldPrefetch(el._idx,shown,currentList.length,
+    if(el.classList.contains("cardItem")&&el._row){
+      var row=el._row;
+      row.lastSeen=++rowClock;
+      if(el._rowPos>=row.end-ROW_PREFETCH_CARDS)extendRow(row,1);
+      else if(el._rowPos<=row.start+ROW_PREFETCH_CARDS&&row.start>0)
+        extendRow(row,-1);
+      var nxt=vodRows[row.idx+1];
+      if(nxt&&!nxt.loaded&&rowDomCount+ROW_PAGE<=DOM_CAP)loadRow(nxt);
+    }
+    else if(shouldPrefetch(el._idx,shown,currentList.length,
        PREFETCH_MARGIN)){fillChain=0;loadMoreLocal();}
     else if(shouldPrefetchPrev(el._idx,winStart,PREFETCH_MARGIN))
       loadPrevLocal();
@@ -5097,7 +6231,7 @@ function fillHero(it){
       wrap.innerHTML='<img class="heroPoster" decoding="async" '+
         'fetchpriority="high" alt="">';
       img=wrap.querySelector("img.heroPoster");
-      img.onerror=function(){
+      if(img)img.onerror=function(){
         heroBrokenLogo=img.getAttribute("src");
         wrap.innerHTML='<div class="heroPh">▶</div>';
       };
@@ -5202,19 +6336,26 @@ function finishRender(items,gen,tabAt,viewAt,shownAt,
     var live=tabAt==="live";
     $("liveLayout").hidden=!live;
     $("vodLayout").hidden=live;
-    var end=Math.min(shownAt,items.length);
-    if(winStart>Math.max(0,end-1))winStart=Math.max(0,end-1);
-    if(end-winStart>DOM_CAP)winStart=windowStartFor(end,DOM_CAP);
-    var visible=items.slice(winStart,end);
     releaseWindowDom();
-    appendItems(winStart,end,false);
     if(live){
+      var end=Math.min(shownAt,items.length);
+      if(winStart>Math.max(0,end-1))winStart=Math.max(0,end-1);
+      if(end-winStart>DOM_CAP)winStart=windowStartFor(end,DOM_CAP);
+      appendItems(winStart,end,false);
       selectedVod=null;
     }else{
+      /* 1.6.29 : rangées de TOUTES les catégories du catalogue
+         filtré (cause 1.6.28 corrigée : plus de fenêtre plate),
+         cartes paresseuses par rangée visible/préchargée. */
+      shown=items.length;winStart=0;
+      buildVodRows(items);
       selectedVod=null;
-      if(prevVodKey)visible.forEach(function(it){
-        if(itemKey(it)===prevVodKey)selectedVod=it;});
-      if(!selectedVod&&visible.length)selectedVod=visible[0];
+      if(prevVodKey){
+        for(var vi=0;vi<items.length;vi++)
+          if(itemKey(items[vi])===prevVodKey){selectedVod=items[vi];break;}
+      }
+      if(!selectedVod&&vodRows.length&&vodRows[0].items.length)
+        selectedVod=vodRows[0].items[0];
       markSelectedVod();
       fillHero(selectedVod);
     }
@@ -5235,6 +6376,15 @@ function finishRender(items,gen,tabAt,viewAt,shownAt,
       if(target&&target._kind!==(focusCls==="cardItem"?"card":"chan"))
         target=null;
       if(target)try{target.focus();}catch(e){}
+      else if(!live&&focusCls==="cardItem"){
+        var fItem=null;
+        for(var fi=0;fi<items.length;fi++)
+          if(itemKey(items[fi])===focusKey){fItem=items[fi];break;}
+        if(!fItem||!focusCardAt(fItem._rIdx,fItem._rPos)){
+          var firstCard=document.querySelector("#rows .cardItem");
+          if(firstCard)try{firstCard.focus();}catch(e){}
+        }
+      }
       else{
         var first=domByIdx[winStart]||
           document.querySelector('#viewChips button[data-view="fav"]');
@@ -5260,6 +6410,7 @@ function renderWelcome(){
 
 /* ---------- Lecture ---------- */
 function resolveUrl(it){
+  if(it.stalkerCmd)return resolveStalkerUrl(it);
   if(it.url)return Promise.resolve(it.url);
   if(it.archiveId){
     return fetchJson("https://archive.org/metadata/"+encodeURIComponent(it.archiveId),null,{section:"Internet Archive"})
@@ -6664,7 +7815,7 @@ function renderSources(){
     var row=document.createElement("div");
     row.className="srcRow"+(s.id===activeId?" active":"");
     if(s.id===activeId)row.setAttribute("aria-current","true");
-    var kind=s.type==="free"?"Gratuit":s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
+    var kind=s.type==="free"?"Gratuit":s.type==="stalker"?"Stalker/Ministra MAC "+(s.mac||""):s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
     row.innerHTML='<div class="grow"><div><b>'+esc(s.name)+'</b> <span style="color:var(--mut)">'+kind+"</span></div>"+
       (s.id===activeId?'<div class="on">● Source active</div>':"")+"</div>";
     var bUse=document.createElement("button");
@@ -6716,8 +7867,9 @@ function syncCredForm(prefix){
 function cancelEdit(){
   editingId=null;
   ["m3uName","m3uUrl","m3uText","m3uUser","m3uPass",
-   "xtName","xtServer","xtUser","xtPass"]
+   "xtName","xtServer","xtUser","xtPass","stName","stPortal"]
     .forEach(function(id){$(id).value="";});
+  $("stMac").value=generateMac();
   $("m3uUseCred").checked=false;
   $("xtUseCred").checked=true;
   syncCredForm("m3u");syncCredForm("xt");
@@ -6727,6 +7879,9 @@ function cancelEdit(){
   $("xtFormTitle").textContent="Ajouter Xtream / URL directe";
   $("btnAddXt").textContent="Ajouter la source";
   $("btnCancelEditXt").hidden=true;
+  $("stFormTitle").textContent="Ajouter Stalker / Ministra (MAC)";
+  $("btnAddSt").textContent="Ajouter la source Stalker / Ministra";
+  $("btnCancelEditSt").hidden=true;
 }
 function startEditSource(s){
   if(!s||s.type==="free")return;
@@ -6744,6 +7899,14 @@ function startEditSource(s){
     $("btnAddM3u").textContent="Enregistrer la modification";
     $("btnCancelEditM3u").hidden=false;
     $("m3uName").focus();
+  }else if(s.type==="stalker"){
+    $("stName").value=s.name||"";
+    $("stPortal").value=s.server||"";
+    $("stMac").value=s.mac||generateMac();
+    $("stFormTitle").textContent="Modifier Stalker / Ministra (MAC)";
+    $("btnAddSt").textContent="Enregistrer la modification";
+    $("btnCancelEditSt").hidden=false;
+    $("stName").focus();
   }else{
     $("xtName").value=s.name||"";
     $("xtServer").value=s.server||"";
@@ -6784,12 +7947,12 @@ function importedSourceKey(type,url,user){
 function applyImportedSources(imported){
   var byKey={},added=0,updated=0,first=null;
   sources.forEach(function(s){
-    if(s.type!=="m3u"&&s.type!=="xtream")return;
-    byKey[importedSourceKey(s.type,s.type==="xtream"?s.server:s.url,
-      sourceUsesCredentials(s)?s.user:"")]=s;
+    if(s.type!=="m3u"&&s.type!=="xtream"&&s.type!=="stalker")return;
+    byKey[importedSourceKey(s.type,s.type==="m3u"?s.url:s.server,
+      s.type==="stalker"?s.mac:sourceUsesCredentials(s)?s.user:"")]=s;
   });
   imported.forEach(function(imp){
-    var key=importedSourceKey(imp.type,imp.url,imp.user);
+    var key=importedSourceKey(imp.type,imp.url,imp.type==="stalker"?imp.mac:imp.user);
     var s=byKey[key];
     if(s)updated++;
     else{s={id:uid(),type:imp.type};sources.push(s);byKey[key]=s;added++;}
@@ -6797,8 +7960,11 @@ function applyImportedSources(imported){
     s.useCredentials=imp.useCredentials;
     s.user=imp.useCredentials?imp.user:"";
     s.pass=imp.useCredentials?imp.pass:"";
-    if(imp.type==="xtream"){s.server=imp.url;delete s.url;delete s.text;}
-    else{s.url=imp.url;s.text="";delete s.server;}
+    if(imp.type==="xtream"){s.server=imp.url;delete s.url;delete s.text;delete s.mac;}
+    else if(imp.type==="stalker"){s.server=imp.url;s.mac=imp.mac;
+      s.useCredentials=false;s.user="";s.pass="";
+      delete s.url;delete s.text;delete stalkerSessions[s.id];}
+    else{s.url=imp.url;s.text="";delete s.server;delete s.mac;}
     if(!first)first=s;
   });
   return{first:first,added:added,updated:updated};
@@ -7030,6 +8196,28 @@ $("btnAddXt").onclick=function(){
 $("m3uUseCred").addEventListener("change",function(){syncCredForm("m3u");});
 $("xtUseCred").addEventListener("change",function(){syncCredForm("xt");});
 $("btnCancelEditXt").onclick=cancelEdit;
+$("btnGenMac").onclick=function(){$("stMac").value=generateMac();};
+$("btnAddSt").onclick=function(){
+  var portal=$("stPortal").value.trim();
+  var mac=normalizeMac($("stMac").value);
+  var err=validateStalkerForm({url:portal,mac:$("stMac").value});
+  if(err){alert(err);return;}
+  if(!stalkerLoadCandidates(portal).length){
+    alert("URL du portail Stalker illisible (exemple : "+
+      "http://serveur/stalker_portal/c/).");return;
+  }
+  if(!/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(portal))
+    portal="http://"+portal;
+  var s=editingSource("stalker"),wasEditing=!!s;
+  if(!s){s={id:uid(),type:"stalker"};sources.push(s);}
+  s.name=$("stName").value.trim()||"Stalker / Ministra";
+  s.server=portal;s.mac=mac;
+  s.useCredentials=false;s.user="";s.pass="";
+  delete s.url;delete s.text;delete stalkerSessions[s.id];
+  afterSourceSaved(s,wasEditing);
+};
+$("btnCancelEditSt").onclick=cancelEdit;
+if(!$("stMac").value)$("stMac").value=generateMac();
 bindSourceImport("btnImportSource","fileImportSource",null);
 bindSourceImport("btnImportM3u","fileImportM3u","m3u");
 bindSourceImport("btnImportXt","fileImportXt","xtream");
@@ -7123,13 +8311,30 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=28",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=29",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
     });
   }).catch(function(){});
 }
+/* 1.6.29 : flèches clavier dans les rangées Films/Séries
+   (desktop/relais) — même navigation déterministe que la
+   télécommande Samsung, chargement paresseux borné. */
+document.addEventListener("keydown",function(ev){
+  var ae=document.activeElement;
+  if(!ae||!ae.classList||!ae.classList.contains("cardItem"))return;
+  if(resumeDialog||menuOpen||loading)return;
+  if(document.querySelector(".modal.open"))return;
+  if($("player").classList.contains("open"))return;
+  var key=ev.key||"",code=ev.keyCode||ev.which||0,dir=null;
+  if(key==="ArrowLeft"||code===37)dir="left";
+  else if(key==="ArrowRight"||code===39)dir="right";
+  else if(key==="ArrowUp"||code===38)dir="up";
+  else if(key==="ArrowDown"||code===40)dir="down";
+  if(!dir)return;
+  if(moveCardFocus(dir)){ev.preventDefault();ev.stopPropagation();}
+},true);
 setupCatalogPaging();
 bootApp();
 </script>
