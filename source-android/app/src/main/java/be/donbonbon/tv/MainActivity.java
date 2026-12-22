@@ -411,12 +411,54 @@ public class MainActivity extends Activity {
         sortSeries = store.catalogSort("series");
         yearFilms = store.catalogYear("films");
         yearSeries = store.catalogYear("series");
-        buildUi();
+        try {
+            buildUi();
+        } catch (Throwable e) {
+            // 1.6.13 : jamais de fermeture immédiate smartphone.
+            journalStartup("build-ui", e);
+            buildMinimalUi();
+        }
         showCrashJournalIfAny();
-        reloadSourcesAndLoad();
-        // Vérification de mise à jour discrète (1.6.1) : au plus une
-        // fois par jour, échec silencieux, jamais de harcèlement.
-        checkForUpdate(false);
+        try {
+            reloadSourcesAndLoad();
+        } catch (Throwable e) {
+            journalStartup("demarrage-sources", e);
+            try {
+                emptyLayout.setVisibility(View.VISIBLE);
+                mainLayout.setVisibility(View.GONE);
+            } catch (Throwable ignored) {}
+        }
+        // Vérification de mise à jour différée (1.6.13) : jamais
+        // en concurrence avec le démarrage/connexion catalogue.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try { checkForUpdate(false); }
+            catch (Throwable e) { journalStartup("maj-differee", e); }
+        }, 5000);
+    }
+
+    /** Écran minimal de secours si la construction UI échoue. */
+    private void buildMinimalUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setPadding(dp(24), dp(24), dp(24), dp(24));
+        root.setBackgroundColor(BG);
+        TextView title = makeLabel("Donbonbon TV", 26, TEXT);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+        TextView msg = makeLabel("Démarrage simplifié. "
+                + "Ouvre Mes sources ou vérifie les mises à jour.", 15, MUTED);
+        msg.setGravity(Gravity.CENTER);
+        root.addView(msg);
+        Button sources = makeButton("Mes sources");
+        sources.setOnClickListener(v -> showSourcesDialog());
+        root.addView(sources);
+        Button update = makeButton("Vérifier les mises à jour");
+        update.setOnClickListener(v -> checkForUpdate(true));
+        root.addView(update);
+        mainLayout = root;
+        emptyLayout = root;
+        setContentView(root);
     }
 
     @Override
@@ -2717,7 +2759,14 @@ public class MainActivity extends Activity {
         // bloquant inchangé. Aucune session Xtream n'est
         // maintenue app fermée : la reconnexion a toujours lieu,
         // simplement en arrière-plan quand le cache le permet.
-        final int generation = hadCatalog
+        // 1.6.13 smartphone : retour au démarrage 1.6.10 qui
+        // fonctionnait (bloquant, aucune reprise cache affichée,
+        // catalogue séquentiel). La reprise rapide 1.6.11 et le
+        // parallélisme 1.6.12 sont les régressions suspectées du
+        // crash immédiat (pic mémoire cache + 2e catalogue).
+        // Boîtier/TV : reprise rapide et parallèle conservés.
+        final boolean phoneSafeStartup = isPhoneLayout();
+        final int generation = hadCatalog || phoneSafeStartup
                 ? loadGate.begin(true)
                 : loadGate.beginBackground(false);
         forceSectionRefresh = false;
@@ -2733,7 +2782,7 @@ public class MainActivity extends Activity {
                 ? "gratuit" : source.type);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, hadCatalog ? "Connexion à la source…"
+        setLoading(true, hadCatalog || phoneSafeStartup ? "Connexion à la source…"
                 : "Lecture du catalogue local…");
         io.execute(() -> {
             // Cache local chiffré, lu avant toute requête réseau :
@@ -2745,7 +2794,7 @@ public class MainActivity extends Activity {
             // On attend l'application sur le fil principal avant
             // de lancer le réseau (ordre d'affichage garanti).
             try {
-            if (!hadCatalog) {
+            if (!hadCatalog && !phoneSafeStartup) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
                 CatalogCacheCodec.Snapshot cached = catalogCache == null
@@ -2907,7 +2956,10 @@ public class MainActivity extends Activity {
                                                             .SERIES],
                                             () -> !loadGate.isCurrent(
                                                     generation),
-                                            catalogFetchListener));
+                                            catalogFetchListener,
+                                            phoneSafeStartup ? 1
+                                                    : XtreamClient
+                                                            .PARALLEL_REQUESTS));
                     newLive = r.live;
                     // Échec Films/Séries : repli (cache/ancien)
                     // conservé, réessai à l'ouverture de l'onglet.
@@ -5647,6 +5699,14 @@ public class MainActivity extends Activity {
     }
 
     private void refreshList() {
+        try {
+            refreshListInternal();
+        } catch (Throwable e) {
+            journalStartup("refresh-list", e);
+        }
+    }
+
+    private void refreshListInternal() {
         // Aucun filtrage/tri/rendu de liste pendant le chargement
         // bloquant : un seul rendu à la fin (finishCatalogBlocking).
         if (adapter == null || loadGate.isBlocking()) return;

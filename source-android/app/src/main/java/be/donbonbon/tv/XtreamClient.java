@@ -204,8 +204,24 @@ public final class XtreamClient {
                               BooleanSupplier cancelled,
                               CatalogFetch.Listener listener)
             throws Exception {
+        return loadCatalog(s, liveProgress, filmsProgress,
+                seriesProgress, cancelled, listener,
+                PARALLEL_REQUESTS);
+    }
+
+    /** parallelism=1 : séquentiel strict (smartphone 1.6.13,
+     *  comportement 1.6.10, pic mémoire minimal). */
+    public static Result loadCatalog(Source s,
+                              CatalogFetch.LiveProgress liveProgress,
+                              CatalogFetch.LiveProgress filmsProgress,
+                              CatalogFetch.LiveProgress seriesProgress,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener,
+                              int parallelism)
+            throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(
-                PARALLEL_REQUESTS, runnable -> {
+                Math.max(1, Math.min(PARALLEL_REQUESTS, parallelism)),
+                runnable -> {
                     Thread thread = new Thread(runnable,
                             "donbonbon-catalogue");
                     thread.setDaemon(true);
