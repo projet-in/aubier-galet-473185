@@ -223,6 +223,13 @@ public class MainActivity extends Activity {
             new CatalogFetch.LiveProgress()};
     /** Dernier échec sanitisé par section (message utilisateur). */
     private final String[] catalogErrorDetail = {"", "", ""};
+    // Séquence stricte (1.6.10 / 1.7.7) : étape 1 « Connexion à
+    // la source… » vérifiée, étape 2 catalogue seulement si elle
+    // réussit. Aucune requête catalogue, aucun aperçu avant.
+    private volatile boolean connectionPhase;
+    private volatile String connectionType = "";
+    private volatile long connectionStartedMs;
+    private volatile String connectionDetail = "";
     private final Handler catalogTickerHandler =
             new Handler(Looper.getMainLooper());
     private final Runnable catalogTicker = new Runnable() {
@@ -1173,15 +1180,55 @@ public class MainActivity extends Activity {
         loadingOverlay.setVisibility(View.VISIBLE);
         loadingOverlay.bringToFront();
         syncLiveProgress();
-        loadingBar.setIndeterminate(false);
-        loadingBar.setProgress(catalogProgress.percent());
-        loadingSections.setText(catalogProgress.label()
-                + "   (" + catalogProgress.percent() + " %)");
-        if (loadingDetail != null) {
-            loadingDetail.setText(catalogProgress.detailLabel(
-                    System.currentTimeMillis()));
+        if (connectionPhase) {
+            // Étape 1/2 : aucun pourcentage catalogue inventé, le
+            // catalogue n'est pas encore demandé.
+            loadingTitle.setText("Étape 1/2 — Connexion à la "
+                    + "source…");
+            loadingBar.setIndeterminate(true);
+            loadingSections.setText("Vérification de l'accès à la "
+                    + "source avant tout chargement du catalogue.");
+            if (loadingDetail != null) {
+                int loading = catalogProgress.loadingSection();
+                CatalogFetch.LiveProgress live = catalogLive[
+                        loading >= 0 ? loading
+                                : CatalogLoadProgress.DIRECT];
+                StringBuilder detail = new StringBuilder(
+                        "Connexion à la source");
+                if (live.maxAttempts() > 1 && live.attempt() > 0) {
+                    detail.append(" · essai ").append(live.attempt())
+                            .append("/").append(live.maxAttempts());
+                }
+                if (connectionStartedMs > 0) {
+                    detail.append(" · ").append(
+                            CatalogLoadProgress.formatElapsed(
+                                    System.currentTimeMillis()
+                                            - connectionStartedMs));
+                }
+                loadingDetail.setText(detail.toString());
+            }
+        } else {
+            loadingTitle.setText("Étape 2/2 — Chargement du "
+                    + "catalogue…");
+            loadingBar.setIndeterminate(false);
+            loadingBar.setProgress(catalogProgress.percent());
+            loadingSections.setText(catalogProgress.label()
+                    + "   (" + catalogProgress.percent() + " %)");
+            if (loadingDetail != null) {
+                String detail = catalogProgress.detailLabel(
+                        System.currentTimeMillis());
+                loadingDetail.setText(connectionDetail.isEmpty()
+                        ? detail
+                        : "Connexion réussie (" + connectionDetail
+                                + ")" + (detail.isEmpty() ? ""
+                                        : "\n" + detail));
+            }
         }
-        String base = loadGate.hasUsableCatalog()
+        String base = connectionPhase
+                ? "Si la connexion échoue, un message précis "
+                        + "s'affichera et aucun catalogue ne sera "
+                        + "demandé. Retour annule."
+                : loadGate.hasUsableCatalog()
                 ? "Patiente la fin du chargement : l'application "
                         + "reste inactive pendant ce temps. "
                         + "Retour : utiliser tout de suite le "
@@ -1209,6 +1256,7 @@ public class MainActivity extends Activity {
      */
     private void finishCatalogBlocking(int generation) {
         if (!loadGate.finish(generation)) return;
+        connectionPhase = false;
         stopCatalogTicker();
         // Échec Films/Séries pendant le chargement initial : le
         // détail sanitisé reste visible dans le statut, pas
@@ -1249,6 +1297,7 @@ public class MainActivity extends Activity {
     /** Retour pendant un chargement avec catalogue de repli. */
     private void cancelCatalogLoading() {
         if (!loadGate.cancel()) return;
+        connectionPhase = false;
         stopCatalogTicker();
         loadingSourceId = null;
         vodCatalogLoading = false;
@@ -1276,6 +1325,7 @@ public class MainActivity extends Activity {
 
     /** Retour pendant le premier chargement : sortie propre. */
     private void cancelCatalogLoadingAndExit() {
+        connectionPhase = false;
         loadGate.cancel();
         stopCatalogTicker();
         loadingSourceId = null;
@@ -1616,11 +1666,18 @@ public class MainActivity extends Activity {
         if (catalogActive) {
             syncLiveProgress();
             loadProgressLayout.setVisibility(View.VISIBLE);
-            progress.setIndeterminate(false);
-            progress.setProgress(catalogProgress.percent());
-            loadProgressLabel.setText("Chargement du catalogue — "
-                    + catalogProgress.label(
-                            System.currentTimeMillis()));
+            if (connectionPhase) {
+                progress.setIndeterminate(true);
+                loadProgressLabel.setText("Étape 1/2 — Connexion "
+                        + "à la source…");
+            } else {
+                progress.setIndeterminate(false);
+                progress.setProgress(catalogProgress.percent());
+                loadProgressLabel.setText("Étape 2/2 — Chargement "
+                        + "du catalogue — "
+                        + catalogProgress.label(
+                                System.currentTimeMillis()));
+            }
         } else if (genericLoading) {
             loadProgressLayout.setVisibility(View.VISIBLE);
             progress.setIndeterminate(true);
@@ -1713,6 +1770,72 @@ public class MainActivity extends Activity {
                 // Le journal ne doit jamais gêner le chargement.
             }
         }
+    }
+
+    // --------------------------------- Étape 1 : connexion source
+
+    /** Début visible de l'étape 1 (fil principal ou réseau). */
+    private void beginConnectionPhase(String type) {
+        connectionPhase = true;
+        connectionType = type;
+        connectionStartedMs = System.currentTimeMillis();
+        connectionDetail = "";
+        runOnUiThread(() -> {
+            startCatalogTicker();
+            renderBlockingOverlay("");
+            renderLoadProgress();
+        });
+    }
+
+    /** Connexion vérifiée : journal sanitisé + bascule étape 2. */
+    private void endConnectionPhase(SourceConnection.Info info) {
+        long duration = connectionStartedMs > 0
+                ? System.currentTimeMillis() - connectionStartedMs : 0;
+        journalCatalog(SourceConnection.logLine(true,
+                connectionType, duration, 200, null));
+        connectionDetail = info == null ? "" : info.detail;
+        connectionPhase = false;
+        runOnUiThread(() -> renderBlockingOverlay(""));
+    }
+
+    /** Échec de connexion : journal sanitisé, aucun catalogue. */
+    private void failConnectionPhase(
+            SourceConnection.Failure failure) {
+        long duration = failure.durationMs > 0 ? failure.durationMs
+                : connectionStartedMs > 0
+                        ? System.currentTimeMillis()
+                                - connectionStartedMs : 0;
+        journalCatalog(SourceConnection.logLine(false,
+                connectionType, duration, failure.httpCode,
+                failure.category));
+        connectionPhase = false;
+    }
+
+    /**
+     * Dialogue d'échec de connexion, distinct d'un échec
+     * catalogue : cause précise, Réessayer, retour aux sources.
+     * L'ancien catalogue éventuel reste conservé et utilisable.
+     */
+    private void showConnectionFailureDialog(
+            SourceConnection.Failure failure, boolean oldKept,
+            Runnable retry) {
+        String message = failure.getMessage()
+                + "\n\nAucune requête catalogue (Direct/Films/"
+                + "Séries) n'a été lancée."
+                + (oldKept
+                        ? "\nL'ancien catalogue est conservé et "
+                                + "reste utilisable."
+                        : "");
+        new AlertDialog.Builder(this)
+                .setTitle("Connexion à la source impossible")
+                .setMessage(message)
+                .setPositiveButton("Réessayer", (d, w) -> {
+                    if (retry != null) retry.run();
+                })
+                .setNeutralButton("Mes sources",
+                        (d, w) -> showSourcesDialog())
+                .setNegativeButton("Fermer", null)
+                .show();
     }
 
     /** Applique les données du cache local complet comme repli,
@@ -1904,10 +2027,11 @@ public class MainActivity extends Activity {
             catalogLive[i].reset();
             catalogErrorDetail[i] = "";
         }
+        beginConnectionPhase(FreeSource.isFreeType(source.type)
+                ? "gratuit" : source.type);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, hadCatalog ? "Actualisation de la source…"
-                : "Chargement de la source…");
+        setLoading(true, "Connexion à la source…");
         io.execute(() -> {
             // Cache local : seulement s'il est complet et cohérent
             // (intégrité vérifiée, Films/Séries complets). Il est
@@ -1957,6 +2081,8 @@ public class MainActivity extends Activity {
                 if (FreeSource.isFreeType(source.type)) {
                     // Source gratuite fusionnée, relue à chaque chargement
                     // (auto-mise à jour amont), échec partiel non fatal.
+                    // Étape 1 = première playlist publique accessible
+                    // (contenu réutilisé) ; étape 2 = les autres.
                     FreeSource.MergeResult merged =
                             loadFreeSourceParts(generation);
                     discoveredEpgUrl = merged.epgUrl;
@@ -1971,10 +2097,27 @@ public class MainActivity extends Activity {
                                 : warning + " " + partial;
                     }
                 } else if ("xtream".equals(source.type)) {
-                    XtreamClient.Result r = XtreamClient.load(source,
-                            catalogLive[CatalogLoadProgress.DIRECT],
-                            () -> !loadGate.isCurrent(generation),
-                            catalogFetchListener);
+                    // Séquence stricte : connexion vérifiée d'abord,
+                    // catalogue seulement si elle réussit.
+                    XtreamClient.Result r =
+                            SourceConnection.connectThenLoad(
+                                    () -> XtreamClient.authenticate(
+                                            source,
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .DIRECT],
+                                            () -> !loadGate.isCurrent(
+                                                    generation),
+                                            catalogFetchListener),
+                                    info -> endConnectionPhase(info),
+                                    () -> XtreamClient.loadCatalog(
+                                            source,
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .DIRECT],
+                                            () -> !loadGate.isCurrent(
+                                                    generation),
+                                            catalogFetchListener));
                     newLive = r.live;
                     newLiveCats = r.liveCategories;
                     newVodCats = r.vodCategories;
@@ -1983,7 +2126,16 @@ public class MainActivity extends Activity {
                 } else if (source.m3uContent != null
                         && !source.m3uContent.trim().isEmpty()) {
                     // Contenu collé/fichier déjà sur l'appareil (borné à la
-                    // saisie) : parsing ligne par ligne, plafonné.
+                    // saisie). Étape 1 : contenu présent et
+                    // reconnaissable ; étape 2 : parsing plafonné.
+                    String head = source.m3uContent.substring(0,
+                            Math.min(512,
+                                    source.m3uContent.length()));
+                    if (!SourceConnection.looksLikePlaylist(head)) {
+                        throw SourceConnection.invalidPlaylist(0, 1);
+                    }
+                    endConnectionPhase(new SourceConnection.Info(
+                            "playlist locale lisible", 0));
                     catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                             "lecture de la playlist locale", 0, 0);
                     M3uParser.Result r = M3uParser.parse(
@@ -2004,39 +2156,8 @@ public class MainActivity extends Activity {
                     String fetchAuth = SourceCredentials.basicAuthHeaderFor(
                             source.m3uUrl, source.useCredentials,
                             source.username, source.password);
-                    // Délais courts + réessais bornés (1.6.9) : un
-                    // serveur de playlist muet ne fige plus l'écran.
-                    M3uParser.Result r = CatalogFetch.withRetry(
-                            "Direct", "réception de la playlist",
-                            CatalogFetch.MAX_ATTEMPTS,
-                            catalogLive[CatalogLoadProgress.DIRECT],
-                            () -> !loadGate.isCurrent(generation),
-                            catalogFetchListener, (attempt, max) -> {
-                                CatalogFetch.LiveProgress live =
-                                        catalogLive[
-                                                CatalogLoadProgress
-                                                        .DIRECT];
-                                live.beginStage(
-                                        "réception de la playlist",
-                                        attempt, max);
-                                try (Net.Response response = Net.open(
-                                        fetchUrl, fetchAuth,
-                                        CatalogFetch.CONNECT_TIMEOUT_MS,
-                                        CatalogFetch.READ_TIMEOUT_MS)) {
-                                    live.attachStream(
-                                            response.contentLength,
-                                            response::bytesRead);
-                                    return M3uParser.parse(
-                                            Net.bounded(
-                                                    CatalogFetch
-                                                            .deadlineStream(
-                                                                    response.stream,
-                                                                    System.currentTimeMillis()
-                                                                            + CatalogFetch.DEADLINE_LARGE_MS),
-                                                    512L * 1024 * 1024),
-                                            live::setItems);
-                                }
-                            });
+                    M3uParser.Result r = loadRemoteM3u(fetchUrl,
+                            fetchAuth, generation);
                     discoveredEpgUrl = r.epgUrl;
                     catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                             "organisation du catalogue", 0, 0);
@@ -2143,6 +2264,31 @@ public class MainActivity extends Activity {
                 // Retour pendant le chargement : génération déjà
                 // invalidée, rien à afficher, aucun réessai lancé.
                 return;
+            } catch (SourceConnection.Failure e) {
+                // Étape 1 échouée : aucune requête catalogue n'a
+                // été lancée, ancien catalogue conservé, message
+                // distinct immédiat avec Réessayer / Mes sources.
+                failConnectionPhase(e);
+                runOnUiThread(() -> {
+                    if (!loadGate.isCurrent(generation)) return;
+                    if (source.id.equals(loadingSourceId)) {
+                        loadingSourceId = null;
+                    }
+                    boolean keepShown = hadCatalog || catalogFromCache
+                            || !live.isEmpty() || !vod.isEmpty()
+                            || !series.isEmpty();
+                    catalogProgress.error(CatalogLoadProgress.DIRECT);
+                    catalogProgress.error(CatalogLoadProgress.FILMS);
+                    catalogProgress.error(CatalogLoadProgress.SERIES);
+                    genericLoading = false;
+                    statusView.setText(keepShown
+                            ? "Connexion impossible — catalogue "
+                                    + "local/ancien conservé."
+                            : "Connexion à la source impossible.");
+                    finishCatalogBlocking(generation);
+                    showConnectionFailureDialog(e, keepShown,
+                            this::loadActiveSource);
+                });
             } catch (OutOfMemoryError e) {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(generation)) return;
@@ -2190,6 +2336,108 @@ public class MainActivity extends Activity {
         });
     }
 
+
+    /**
+     * Playlist M3U distante en séquence stricte, en un seul
+     * téléchargement : étape 1 = ouverture (en-têtes HTTP) +
+     * premiers octets reconnaissables, étape 2 = parsing du
+     * <b>même flux</b> (les octets de contrôle sont réinjectés).
+     * Pas de HEAD (souvent refusé/mensonger) ni de second
+     * téléchargement du gros fichier. Échec avant connexion
+     * vérifiée = {@link SourceConnection.Failure} distincte ;
+     * échec pendant le parsing = échec catalogue classique.
+     * Réessais bornés (1.6.9) : chaque nouvel essai repasse
+     * visiblement par l'étape 1.
+     */
+    private M3uParser.Result loadRemoteM3u(String fetchUrl,
+                                           String fetchAuth,
+                                           int generation)
+            throws Exception {
+        boolean[] connected = {false};
+        long started = System.currentTimeMillis();
+        try {
+            return CatalogFetch.withRetry("Direct",
+                    "réception de la playlist",
+                    CatalogFetch.MAX_ATTEMPTS,
+                    catalogLive[CatalogLoadProgress.DIRECT],
+                    () -> !loadGate.isCurrent(generation),
+                    catalogFetchListener, (attempt, max) -> {
+                        CatalogFetch.LiveProgress live = catalogLive[
+                                CatalogLoadProgress.DIRECT];
+                        connected[0] = false;
+                        if (attempt > 1) {
+                            beginConnectionPhase("m3u");
+                        }
+                        live.beginStage("connexion à la source",
+                                attempt, max);
+                        try (Net.Response response = Net.open(
+                                fetchUrl, fetchAuth,
+                                CatalogFetch.CONNECT_TIMEOUT_MS,
+                                CatalogFetch.READ_TIMEOUT_MS)) {
+                            live.attachStream(response.contentLength,
+                                    response::bytesRead);
+                            java.io.PushbackInputStream peek =
+                                    new java.io.PushbackInputStream(
+                                            response.stream, 512);
+                            byte[] head = new byte[512];
+                            int read = 0;
+                            while (read < head.length) {
+                                int n = peek.read(head, read,
+                                        head.length - read);
+                                if (n < 0) break;
+                                read += n;
+                                if (SourceConnection
+                                        .looksLikePlaylist(head,
+                                                read)) {
+                                    break;
+                                }
+                            }
+                            if (!SourceConnection.looksLikePlaylist(
+                                    head, read)) {
+                                throw SourceConnection
+                                        .invalidPlaylist(
+                                                System
+                                                        .currentTimeMillis()
+                                                        - started,
+                                                attempt);
+                            }
+                            if (read > 0) peek.unread(head, 0, read);
+                            connected[0] = true;
+                            endConnectionPhase(
+                                    new SourceConnection.Info(
+                                            "playlist accessible",
+                                            0));
+                            live.beginStage(
+                                    "réception de la playlist",
+                                    attempt, max);
+                            live.attachStream(response.contentLength,
+                                    response::bytesRead);
+                            return M3uParser.parse(
+                                    Net.bounded(
+                                            CatalogFetch
+                                                    .deadlineStream(
+                                                            peek,
+                                                            System
+                                                                    .currentTimeMillis()
+                                                                    + CatalogFetch.DEADLINE_LARGE_MS),
+                                            512L * 1024 * 1024),
+                                    live::setItems);
+                        }
+                    });
+        } catch (CatalogFetch.CancelledException
+                | SourceConnection.Failure e) {
+            throw e;
+        } catch (CatalogFetch.FailureException e) {
+            if (!connected[0]) {
+                throw SourceConnection.fromThrowable(
+                        "la playlist M3U",
+                        e.getCause() == null ? e : e.getCause(),
+                        System.currentTimeMillis() - started,
+                        e.attempts);
+            }
+            throw e;
+        }
+    }
 
     /**
      * Répartit une playlist M3U parsée en direct / films / séries.
@@ -2310,6 +2558,10 @@ public class MainActivity extends Activity {
         catalogSectionBegin(CatalogLoadProgress.FILMS);
         setLoading(true, "Chargement Films…");
         io.execute(() -> {
+            if (!background && !authenticateBeforeCatalog(source,
+                    gen, () -> maybeLoadVod(categoryId))) {
+                return;
+            }
             try {
                 List<Channel> films = XtreamClient.loadVod(
                         source, vodCategories, "",
@@ -2370,6 +2622,44 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * Étape 1 avant un catalogue Films/Séries relancé depuis un
+     * onglet (hors préchargement initial, déjà authentifié dans
+     * la même séquence) : connexion revérifiée, catalogue
+     * seulement si elle réussit. Rend false si échec/annulation
+     * (dialogue déjà affiché, ancien catalogue conservé).
+     */
+    private boolean authenticateBeforeCatalog(Source source, int gen,
+                                              Runnable retry) {
+        beginConnectionPhase("xtream");
+        try {
+            SourceConnection.Info info = XtreamClient.authenticate(
+                    source,
+                    catalogLive[CatalogLoadProgress.DIRECT],
+                    () -> !loadGate.isCurrent(gen),
+                    catalogFetchListener);
+            endConnectionPhase(info);
+            return true;
+        } catch (CatalogFetch.CancelledException e) {
+            connectionPhase = false;
+            return false;
+        } catch (SourceConnection.Failure e) {
+            failConnectionPhase(e);
+            runOnUiThread(() -> {
+                if (!loadGate.isCurrent(gen)) return;
+                vodCatalogLoading = false;
+                seriesCatalogLoading = false;
+                genericLoading = false;
+                finishCatalogBlocking(gen);
+                showConnectionFailureDialog(e, true, retry);
+            });
+            return false;
+        } catch (Exception e) {
+            connectionPhase = false;
+            return false;
+        }
+    }
+
     /** Catalogue séries complet borné, même principe que les films. */
     private void maybeLoadSeries(String categoryId) {
         maybeLoadSeries(categoryId, false, -1, null);
@@ -2398,6 +2688,10 @@ public class MainActivity extends Activity {
         catalogSectionBegin(CatalogLoadProgress.SERIES);
         setLoading(true, "Chargement Séries…");
         io.execute(() -> {
+            if (!background && !authenticateBeforeCatalog(source,
+                    gen, () -> maybeLoadSeries(categoryId))) {
+                return;
+            }
             try {
                 List<Channel> loaded = XtreamClient.loadSeries(
                         source, seriesCategories, "",
@@ -3464,6 +3758,8 @@ public class MainActivity extends Activity {
             throws Exception {
         List<FreeSource.Part> parts = new ArrayList<>();
         int index = 0;
+        boolean connected = false;
+        long started = System.currentTimeMillis();
         for (FreeSource.Spec spec : FreeSource.SPECS) {
             index++;
             setLoading(true, "Chargement de la source gratuite : "
@@ -3506,6 +3802,13 @@ public class MainActivity extends Activity {
                         });
                 parts.add(new FreeSource.Part(
                         spec, r.channels, r.epgUrl, r.truncated, false));
+                if (!connected) {
+                    // Étape 1 réussie : première playlist publique
+                    // accessible, contenu réutilisé tel quel.
+                    connected = true;
+                    endConnectionPhase(new SourceConnection.Info(
+                            "playlists publiques accessibles", 0));
+                }
             } catch (CatalogFetch.CancelledException e) {
                 throw e;
             } catch (Throwable t) {
@@ -3517,10 +3820,13 @@ public class MainActivity extends Activity {
         }
         FreeSource.MergeResult merged = FreeSource.merge(parts);
         if (merged.channels.isEmpty()) {
-            throw new java.io.IOException(
-                    "Source gratuite indisponible pour le moment : aucune "
-                            + "des playlists publiques n'a répondu. Vérifie "
-                            + "ta connexion et réessaie plus tard.");
+            throw new SourceConnection.Failure(
+                    SourceConnection.Category.UNREACHABLE,
+                    "Connexion à la source impossible : aucune des "
+                            + "playlists publiques de la source "
+                            + "gratuite n'a répondu. Vérifie ta "
+                            + "connexion et réessaie plus tard.",
+                    -1, System.currentTimeMillis() - started, 1);
         }
         return merged;
     }

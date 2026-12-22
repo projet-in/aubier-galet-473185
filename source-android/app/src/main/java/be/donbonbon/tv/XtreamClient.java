@@ -65,62 +65,105 @@ public final class XtreamClient {
     }
 
     /**
-     * Chargement Direct Xtream (1.6.9 / 1.7.6) : chaque requête
-     * (compte, catégories, chaînes) a ses délais courts, ses
-     * réessais limités et sa progression réelle — un serveur qui
-     * ne répond pas ne fige plus l'écran à 0 %. Un refus
-     * d'identifiants n'est jamais réessayé.
+     * Chargement Direct Xtream en séquence stricte (1.6.10 /
+     * 1.7.7) : étape 1 connexion vérifiée
+     * ({@link #authenticate}), étape 2 catalogue seulement si
+     * elle réussit. Échec de connexion =
+     * {@link SourceConnection.Failure} distincte, aucune requête
+     * catalogue lancée.
      */
     public static Result load(Source s, CatalogFetch.LiveProgress live,
                               BooleanSupplier cancelled,
                               CatalogFetch.Listener listener)
             throws Exception {
-        // Vérification du compte (petite réponse, borne dure, aucun
-        // identifiant affiché).
-        CatalogFetch.withRetry("Direct", "vérification du compte",
-                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener,
-                (attempt, max) -> {
-                    if (live != null) {
-                        live.beginStage("vérification du compte",
-                                attempt, max);
-                    }
-                    String authJson = Net.getText(
-                            XtreamUrls.apiUrl(s.server, s.username,
-                                    s.password, ""),
-                            200_000, CatalogFetch.CONNECT_TIMEOUT_MS,
-                            CatalogFetch.READ_TIMEOUT_MS, live);
-                    JSONObject auth = new JSONObject(authJson);
-                    JSONObject userInfo = auth.optJSONObject("user_info");
-                    if (userInfo != null) {
-                        int authOk = userInfo.optInt("auth", 0);
-                        String status = userInfo.optString("status", "");
-                        if (authOk == 0) {
-                            boolean noCredentials = !s.useCredentials
-                                    && !XtreamUrls
-                                            .hasEmbeddedCredentials(
-                                                    s.server);
-                            throw new CatalogFetch.NonRetryableException(
-                                    noCredentials
-                                            ? "Accès Xtream sans "
-                                                    + "identifiants refusé "
-                                                    + "par le serveur. "
-                                                    + "Modifie la source et "
-                                                    + "coche « Utiliser des "
-                                                    + "identifiants » si ton "
-                                                    + "fournisseur en exige."
-                                            : "Identifiants refusés par "
-                                                    + "le serveur Xtream.");
-                        }
-                        if (!status.isEmpty()
-                                && !"Active".equalsIgnoreCase(status)) {
-                            throw new CatalogFetch.NonRetryableException(
-                                    "Compte Xtream non actif (statut : "
-                                            + status + ").");
-                        }
-                    }
-                    return Boolean.TRUE;
-                });
+        authenticate(s, live, cancelled, listener);
+        return loadCatalog(s, live, cancelled, listener);
+    }
 
+    /**
+     * Étape 1 : GET player_api.php sans action, validation
+     * user_info.auth=1, statut et exp_date si fournis. Délais
+     * courts, date limite par essai, réessais seulement pour les
+     * échecs transitoires ; refus/expiration/désactivation sont
+     * immédiats et distincts, jamais réessayés.
+     */
+    public static SourceConnection.Info authenticate(
+            Source s, CatalogFetch.LiveProgress live,
+            BooleanSupplier cancelled,
+            CatalogFetch.Listener listener) throws Exception {
+        long started = System.currentTimeMillis();
+        try {
+            return CatalogFetch.withRetry("Connexion",
+                    "connexion à la source",
+                    CatalogFetch.MAX_ATTEMPTS, live, cancelled,
+                    listener, (attempt, max) -> {
+                        if (live != null) {
+                            live.beginStage("connexion à la source",
+                                    attempt, max);
+                        }
+                        String authJson = Net.getText(
+                                XtreamUrls.apiUrl(s.server,
+                                        s.username, s.password, ""),
+                                200_000,
+                                CatalogFetch.CONNECT_TIMEOUT_MS,
+                                CatalogFetch.READ_TIMEOUT_MS, live,
+                                System.currentTimeMillis()
+                                        + CatalogFetch.DEADLINE_SMALL_MS);
+                        JSONObject auth;
+                        try {
+                            auth = new JSONObject(authJson);
+                        } catch (Exception parseError) {
+                            throw new SourceConnection.Failure(
+                                    SourceConnection.Category.INVALID,
+                                    "Connexion à la source "
+                                            + "impossible : le serveur "
+                                            + "a répondu, mais pas "
+                                            + "comme un serveur Xtream "
+                                            + "(réponse illisible). "
+                                            + "Vérifie l'adresse de la "
+                                            + "source.",
+                                    -1, 0, attempt);
+                        }
+                        JSONObject userInfo =
+                                auth.optJSONObject("user_info");
+                        boolean hasCredentials = s.useCredentials
+                                || XtreamUrls.hasEmbeddedCredentials(
+                                        s.server);
+                        return SourceConnection.validateXtream(
+                                userInfo != null,
+                                userInfo == null ? ""
+                                        : userInfo.optString("auth", ""),
+                                userInfo == null ? ""
+                                        : userInfo.optString("status",
+                                                ""),
+                                userInfo == null ? ""
+                                        : userInfo.optString("exp_date",
+                                                ""),
+                                System.currentTimeMillis(),
+                                hasCredentials);
+                    });
+        } catch (CatalogFetch.CancelledException
+                | SourceConnection.Failure e) {
+            throw e;
+        } catch (CatalogFetch.FailureException e) {
+            // Échec transitoire épuisé ou HTTP : message de
+            // connexion distinct, pas un échec catalogue.
+            throw SourceConnection.fromThrowable("le serveur Xtream",
+                    e.getCause() == null ? e : e.getCause(),
+                    System.currentTimeMillis() - started, e.attempts);
+        }
+    }
+
+    /**
+     * Étape 2 : catalogue Direct Xtream, à n'appeler qu'après
+     * {@link #authenticate} réussi. Chaque requête a ses délais
+     * courts, ses réessais limités et sa progression réelle.
+     */
+    public static Result loadCatalog(Source s,
+                              CatalogFetch.LiveProgress live,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener)
+            throws Exception {
         Result result = new Result();
         result.liveCategories = categories(s, "get_live_categories",
                 "Direct", "catégories du direct",

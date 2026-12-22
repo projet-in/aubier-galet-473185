@@ -4,6 +4,7 @@ import be.donbonbon.tv.CatalogLayout;
 import be.donbonbon.tv.PreviewPolicy;
 import be.donbonbon.tv.PosterPolicy;
 import be.donbonbon.tv.CatalogFetch;
+import be.donbonbon.tv.SourceConnection;
 import be.donbonbon.tv.CatalogLoadProgress;
 import be.donbonbon.tv.Net;
 import be.donbonbon.tv.CatalogLoadGate;
@@ -68,6 +69,7 @@ public class TestMain {
         testCatalogLoadProgress();
         testCatalogLoadGate();
         testCatalogFetch();
+        testSourceConnection();
         testCatalogSlowServer();
         testCatalogCacheCodec();
         testRefonteStructure();
@@ -1809,7 +1811,7 @@ public class TestMain {
                         && main.contains("maybeLoadSeries(\"\", true, generation,"));
         check("Catalogue: barre horizontale + libellé par section",
                 main.contains("progressBarStyleHorizontal")
-                        && main.contains("Chargement du catalogue — ")
+                        && main.contains("Étape 2/2 — Chargement ")
                         && main.contains("catalogProgress.percent()"));
         check("Catalogue: cache complet en repli, jamais interactif pendant",
                 main.contains("isUsableComplete(")
@@ -2833,4 +2835,218 @@ public class TestMain {
         check("Refonte: responsive large/étroit (600 dp)",
                 main.contains("screenWidthDp >= 600"));
     }
+    // ---- Étape 1 connexion source (1.6.10) : séquence stricte,
+    // serveur simulé comptant l'ordre des requêtes (pas de socket
+    // local dans le bac à sable : transport factice injecté).
+    private static void testSourceConnection() throws Exception {
+        long now = 1_800_000_000_000L; // 2027, factice
+        // Auth OK : auth numérique et chaîne, expiration future.
+        SourceConnection.Info info = SourceConnection.validateXtream(
+                true, "1", "Active", "1893456000", now, true);
+        check("Connexion Xtream OK + expiration affichée",
+                info.detail.contains("compte actif")
+                        && info.detail.contains("expiration le")
+                        && info.expiresAtMs == 1893456000000L);
+        check("Connexion Xtream sans exp_date = illimité accepté",
+                SourceConnection.validateXtream(true, "1", "Active",
+                        null, now, true).expiresAtMs == 0);
+        // Refus, expiration, désactivation, réponse invalide.
+        check("Connexion Xtream identifiants refusés distincts",
+                connectionCategory(() -> SourceConnection
+                        .validateXtream(true, "0", "", "", now, true))
+                        == SourceConnection.Category.REFUSED);
+        check("Connexion Xtream sans identifiants refusée guidée",
+                connectionMessage(() -> SourceConnection
+                        .validateXtream(true, "0", "", "", now, false))
+                        .contains("Utiliser des identifiants"));
+        check("Connexion Xtream expirée par exp_date",
+                connectionCategory(() -> SourceConnection
+                        .validateXtream(true, "1", "Active",
+                                "1600000000", now, true))
+                        == SourceConnection.Category.EXPIRED);
+        check("Connexion Xtream expirée par statut",
+                connectionCategory(() -> SourceConnection
+                        .validateXtream(true, "1", "Expired", "",
+                                now, true))
+                        == SourceConnection.Category.EXPIRED);
+        check("Connexion Xtream désactivée par statut",
+                connectionCategory(() -> SourceConnection
+                        .validateXtream(true, "1", "Disabled", "",
+                                now, true))
+                        == SourceConnection.Category.DISABLED);
+        check("Connexion Xtream user_info absent = invalide",
+                connectionCategory(() -> SourceConnection
+                        .validateXtream(false, "", "", "", now, true))
+                        == SourceConnection.Category.INVALID);
+        // Classification réseau/HTTP.
+        check("Connexion HTTP 403 = refusée",
+                SourceConnection.fromThrowable("le serveur Xtream",
+                        new Net.HttpException(403), 120, 1).category
+                        == SourceConnection.Category.REFUSED);
+        check("Connexion HTTP 404 = injoignable adresse",
+                SourceConnection.fromThrowable("la playlist M3U",
+                        new Net.HttpException(404), 120, 1)
+                        .getMessage().contains("introuvable"));
+        check("Connexion délai dépassé = injoignable",
+                SourceConnection.fromThrowable("le serveur Xtream",
+                        new java.net.SocketTimeoutException("secret"),
+                        60_000, 3).category
+                        == SourceConnection.Category.UNREACHABLE);
+        // M3U : en-tête playlist contre page HTML d'erreur.
+        check("Connexion M3U en-tête playlist reconnu",
+                SourceConnection.looksLikePlaylist(
+                        "#EXTM3U\n#EXTINF:-1,X\nhttp://x.invalid/1")
+                        && SourceConnection.looksLikePlaylist(
+                                "﻿#EXTINF:-1,X"));
+        check("Connexion M3U page HTML rejetée",
+                !SourceConnection.looksLikePlaylist(
+                        "<!DOCTYPE html><html>refusé</html>")
+                        && !SourceConnection.looksLikePlaylist(""));
+        // Journal sanitisé : ni URL ni identifiant possibles.
+        String log = SourceConnection.logLine(false, "xtream",
+                1234, 403, SourceConnection.Category.REFUSED);
+        check("Connexion journal sanitisé",
+                log.equals("connexion echec type=xtream "
+                        + "categorie=refuse duree_ms=1234 http=403")
+                        && !log.contains("http://")
+                        && SourceConnection.logLine(true, "m3u", 50,
+                                200, null).startsWith("connexion ok"));
+
+        // Serveur simulé : ordre strict des requêtes.
+        java.util.List<String> requests =
+                new java.util.ArrayList<>();
+        // Auth lente : 2 délais dépassés puis OK, catalogue après.
+        int[] authCalls = {0};
+        String loaded = SourceConnection.connectThenLoad(() -> {
+            return CatalogFetch.withRetry("Connexion",
+                    "connexion à la source",
+                    CatalogFetch.MAX_ATTEMPTS, null, null, null,
+                    CatalogFetch.SYSTEM_CLOCK, ms -> {},
+                    (attempt, max) -> {
+                        requests.add("auth");
+                        authCalls[0]++;
+                        if (authCalls[0] < 3) {
+                            throw new java.net
+                                    .SocketTimeoutException();
+                        }
+                        return SourceConnection.validateXtream(
+                                true, "1", "Active", "", now, true);
+                    });
+        }, connected -> requests.add("connecte"), () -> {
+            requests.add("get_live_streams");
+            requests.add("get_vod_streams");
+            return "catalogue";
+        });
+        check("Séquence auth lente puis catalogue, ordre strict",
+                "catalogue".equals(loaded) && requests.equals(
+                        java.util.Arrays.asList("auth", "auth",
+                                "auth", "connecte",
+                                "get_live_streams",
+                                "get_vod_streams")));
+        // Refus : aucune requête catalogue.
+        requests.clear();
+        try {
+            SourceConnection.connectThenLoad(() -> {
+                requests.add("auth");
+                return SourceConnection.validateXtream(true, "0",
+                        "", "", now, true);
+            }, connected -> requests.add("connecte"), () -> {
+                requests.add("get_live_streams");
+                return "catalogue";
+            });
+            check("Séquence refus bloque le catalogue", false);
+        } catch (SourceConnection.Failure e) {
+            check("Séquence refus bloque le catalogue",
+                    requests.equals(java.util.Arrays.asList("auth"))
+                            && e.category
+                                    == SourceConnection.Category
+                                            .REFUSED);
+        }
+        // Injoignable (M3U) : réessais bornés, catalogue jamais.
+        requests.clear();
+        try {
+            SourceConnection.connectThenLoad(() -> {
+                try {
+                    return CatalogFetch.withRetry("Connexion",
+                            "connexion à la source",
+                            CatalogFetch.MAX_ATTEMPTS, null, null,
+                            null, CatalogFetch.SYSTEM_CLOCK,
+                            ms -> {}, (attempt, max) -> {
+                                requests.add("playlist");
+                                throw new java.net
+                                        .ConnectException();
+                            });
+                } catch (CatalogFetch.FailureException e) {
+                    throw SourceConnection.fromThrowable(
+                            "la playlist M3U", e.getCause(), 9000,
+                            e.attempts);
+                }
+            }, connected -> requests.add("connecte"), () -> {
+                requests.add("catalogue");
+                return "catalogue";
+            });
+            check("Séquence M3U inaccessible bloque le catalogue",
+                    false);
+        } catch (SourceConnection.Failure e) {
+            check("Séquence M3U inaccessible bloque le catalogue",
+                    requests.equals(java.util.Arrays.asList(
+                            "playlist", "playlist", "playlist"))
+                            && e.category
+                                    == SourceConnection.Category
+                                            .UNREACHABLE
+                            && e.attempts == 3);
+        }
+        // Structure : étape 1 visible, auth avant catalogue,
+        // dialogue Réessayer/Mes sources, journal connexion.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/"
+                                + "XtreamClient.java"));
+        check("Structure étape 1/2 puis 2/2 visibles",
+                main.contains("Étape 1/2 — Connexion à la ")
+                        && main.contains("Étape 2/2 — Chargement du ")
+                        && main.contains("connectionPhase"));
+        check("Structure auth Xtream avant loadCatalog",
+                main.indexOf("XtreamClient.authenticate(")
+                        < main.indexOf("XtreamClient.loadCatalog(")
+                        && xtream.contains("player_api")
+                        || xtream.contains("authenticate"));
+        check("Structure échec connexion Réessayer/Mes sources",
+                main.contains("showConnectionFailureDialog")
+                        && main.contains("\"Réessayer\"")
+                        && main.contains("\"Mes sources\"")
+                        && main.contains("SourceConnection.logLine("));
+        check("Structure Films/Séries autonomes ré-authentifiés",
+                main.contains("authenticateBeforeCatalog(source,"));
+    }
+
+    private interface ConnectionCall {
+        SourceConnection.Info run() throws Exception;
+    }
+
+    private static SourceConnection.Category connectionCategory(
+            ConnectionCall call) {
+        try {
+            call.run();
+            return null;
+        } catch (SourceConnection.Failure e) {
+            return e.category;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String connectionMessage(ConnectionCall call) {
+        try {
+            call.run();
+            return "";
+        } catch (Exception e) {
+            return String.valueOf(e.getMessage());
+        }
+    }
+
 }

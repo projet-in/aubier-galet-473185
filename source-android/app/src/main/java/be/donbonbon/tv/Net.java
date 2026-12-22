@@ -180,10 +180,27 @@ public final class Net {
                                  int connectTimeoutMs, int readTimeoutMs,
                                  CatalogFetch.LiveProgress live)
             throws Exception {
+        return getText(url, maxChars, connectTimeoutMs, readTimeoutMs,
+                live, 0);
+    }
+
+    /** Comme ci-dessus, avec date limite totale de l'essai
+     *  (authentification Xtream, 1.6.10) : un serveur qui envoie
+     *  sa petite réponse au compte-gouttes ne bloque plus
+     *  l'étape « Connexion à la source ». 0 = pas de date limite. */
+    public static String getText(String url, int maxChars,
+                                 int connectTimeoutMs, int readTimeoutMs,
+                                 CatalogFetch.LiveProgress live,
+                                 long deadlineMs)
+            throws Exception {
         try (Response response = open(url, null, connectTimeoutMs,
                 readTimeoutMs);
              BufferedReader reader = new BufferedReader(
-                     new InputStreamReader(response.stream, StandardCharsets.UTF_8), 8192)) {
+                     new InputStreamReader(deadlineMs > 0
+                             ? CatalogFetch.deadlineStream(
+                                     response.stream, deadlineMs)
+                             : response.stream,
+                             StandardCharsets.UTF_8), 8192)) {
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
