@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.30 (versionCode 38)
+- Version : 1.6.31 (versionCode 39)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,31 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.31
+
+- Boucle connexion Formuler : budgets watchdog par phase
+  (cache 90 s, connexion 45 s, catalogue 240 s, chacun
+  démarrant à sa phase — avant, la lecture du cache
+  consommait le budget connexion), jamais deux chargements
+  réseau en parallèle (secours/réessai en attente de la fin
+  réelle du fil annulé, panneau 1 connexion), aucun réessai
+  automatique de section après échec.
+- Cache frais et complet : affiché sans aucune reconnexion
+  automatique à la réouverture (Actualiser pour forcer) ;
+  cache ancien/partiel : actualisation séquentielle simple
+  type 1.6.26 sur boîtier faible, cache non destructif.
+- Bouton « Connexion directe (secours, sans cache) » sur
+  l'écran connexion et dans Mes sources : séquentiel,
+  1 essai par requête, sans lecture du cache.
+- « Journal de connexion » visible et exportable
+  (partage/copie) depuis l'écran connexion, Mes sources et
+  le dialogue d'échec, sanitisé : aucun identifiant,
+  aucune URL complète, aucune MAC.
+- Rangées Films/Séries : « Ajoutés récemment », puis toutes
+  les catégories FR > IT > AR > autres, puis Favoris et
+  Récents ; rangée fourre-tout (« Autre(s) », « [FR] Tous »)
+  supprimée quand de vraies catégories existent.
 
 ## Nouveauté 1.6.30
 

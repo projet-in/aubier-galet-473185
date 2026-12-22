@@ -19,6 +19,7 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/CatalogLoadProgress.java \
   app/src/main/java/be/donbonbon/tv/CatalogFetch.java \
   app/src/main/java/be/donbonbon/tv/LoadWatchdog.java \
+  app/src/main/java/be/donbonbon/tv/DiagnosticLog.java \
   app/src/main/java/be/donbonbon/tv/SourceConnection.java \
   app/src/main/java/be/donbonbon/tv/Net.java \
   app/src/main/java/be/donbonbon/tv/CatalogLoadGate.java \

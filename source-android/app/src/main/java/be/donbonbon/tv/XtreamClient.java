@@ -105,11 +105,22 @@ public final class XtreamClient {
             Source s, CatalogFetch.LiveProgress live,
             BooleanSupplier cancelled,
             CatalogFetch.Listener listener) throws Exception {
+        return authenticate(s, live, cancelled, listener,
+                CatalogFetch.MAX_ATTEMPTS_CONNECTION);
+    }
+
+    /** maxAttempts=1 : mode secours connexion directe
+     *  (1.6.31), un seul essai, échec clair immédiat. */
+    public static SourceConnection.Info authenticate(
+            Source s, CatalogFetch.LiveProgress live,
+            BooleanSupplier cancelled,
+            CatalogFetch.Listener listener,
+            int maxAttempts) throws Exception {
         long started = System.currentTimeMillis();
         try {
             return CatalogFetch.withRetry("Connexion",
                     "connexion à la source",
-                    CatalogFetch.MAX_ATTEMPTS_CONNECTION, live,
+                    Math.max(1, maxAttempts), live,
                     cancelled, listener,
                     started + LoadWatchdog.CONNECTION_MS - 5_000L,
                     (attempt, max) -> {
@@ -224,6 +235,29 @@ public final class XtreamClient {
                               CatalogFetch.Listener listener,
                               int parallelism)
             throws Exception {
+        return loadCatalog(s, liveProgress, filmsProgress,
+                seriesProgress, cancelled, listener, parallelism,
+                CatalogFetch.MAX_ATTEMPTS);
+    }
+
+    /**
+     * maxAttempts par requête (1.6.31) : mode secours /
+     * séquentiel simple = 1 essai par requête, dans l'ordre
+     * Direct, Films, Séries, catégories (pool de 1). Avant,
+     * 6 requêtes x 3 essais x 90 s en séquentiel boîtier
+     * donnaient un écran connexion quasi infini.
+     */
+    public static Result loadCatalog(Source s,
+                              CatalogFetch.LiveProgress liveProgress,
+                              CatalogFetch.LiveProgress filmsProgress,
+                              CatalogFetch.LiveProgress seriesProgress,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener,
+                              int parallelism, int maxAttempts)
+            throws Exception {
+        final int attempts = Math.max(1, maxAttempts);
+        final int optionalAttempts = Math.min(
+                CatalogFetch.MAX_ATTEMPTS_OPTIONAL, attempts);
         ExecutorService pool = Executors.newFixedThreadPool(
                 Math.max(1, Math.min(PARALLEL_REQUESTS, parallelism)),
                 runnable -> {
@@ -239,31 +273,31 @@ public final class XtreamClient {
                     () -> streams(s, "get_live_streams", null, false,
                             MAX_LIVE, "", "Direct",
                             "réception des chaînes",
-                            CatalogFetch.MAX_ATTEMPTS, liveProgress,
+                            attempts, liveProgress,
                             cancelled, listener));
             Future<StreamsResult> vodFuture = pool.submit(
                     () -> streams(s, "get_vod_streams", null, true,
                             MAX_VOD, "", "Films",
                             "réception des films",
-                            CatalogFetch.MAX_ATTEMPTS, filmsProgress,
+                            attempts, filmsProgress,
                             cancelled, listener));
             Future<List<Channel>> seriesFuture = pool.submit(
                     () -> loadSeries(s, null, "", seriesProgress,
-                            cancelled, listener));
+                            cancelled, listener, attempts));
             Future<Map<String, String>> liveCatsFuture = pool.submit(
                     () -> categories(s, "get_live_categories",
                             "Direct", "catégories du direct",
-                            CatalogFetch.MAX_ATTEMPTS, null,
+                            attempts, null,
                             cancelled, listener));
             Future<Map<String, String>> vodCatsFuture = pool.submit(
                     () -> categories(s, "get_vod_categories",
                             "Films", "catégories films",
-                            CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null,
+                            optionalAttempts, null,
                             cancelled, listener));
             Future<Map<String, String>> seriesCatsFuture = pool.submit(
                     () -> categories(s, "get_series_categories",
                             "Séries", "catégories séries",
-                            CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null,
+                            optionalAttempts, null,
                             cancelled, listener));
 
             Result result = new Result();
@@ -394,8 +428,19 @@ public final class XtreamClient {
                                            BooleanSupplier cancelled,
                                            CatalogFetch.Listener listener)
             throws Exception {
+        return loadSeries(s, cats, categoryId, live, cancelled,
+                listener, CatalogFetch.MAX_ATTEMPTS);
+    }
+
+    public static List<Channel> loadSeries(Source s, Map<String, String> cats,
+                                           String categoryId,
+                                           CatalogFetch.LiveProgress live,
+                                           BooleanSupplier cancelled,
+                                           CatalogFetch.Listener listener,
+                                           int maxAttempts)
+            throws Exception {
         return CatalogFetch.withRetry("Séries",
-                "réception des séries", CatalogFetch.MAX_ATTEMPTS,
+                "réception des séries", Math.max(1, maxAttempts),
                 live, cancelled, listener, (attempt, max) -> {
                     if (live != null) {
                         live.beginStage("réception des séries",

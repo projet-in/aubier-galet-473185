@@ -53,8 +53,24 @@ public final class LoadWatchdog {
         return left <= 0 ? 0 : (left + 999L) / 1000L;
     }
 
+    /**
+     * Réessai automatique d'une section après échec
+     * (1.6.31) : jamais. Avant, un refroidissement de 90 s
+     * suffisait puis l'ouverture d'un onglet/rendu relançait
+     * authentification + section, ce qui entretenait la
+     * boucle connexion sur Formuler (panneau 1 connexion).
+     * Seules les actions explicites relancent : Réessayer,
+     * Actualiser, Connexion directe (secours).
+     */
+    public static boolean sectionAutoRetryAllowed(
+            long lastFailureMs) {
+        return lastFailureMs <= 0;
+    }
+
     /** Réessai automatique autorisé ? Non pendant le
-     *  refroidissement qui suit un échec de section. */
+     *  refroidissement qui suit un échec de section.
+     *  Conservé pour compatibilité ; le chemin section
+     *  utilise {@link #sectionAutoRetryAllowed(long)}. */
     public static boolean autoRetryAllowed(long lastFailureMs,
                                            long nowMs) {
         return lastFailureMs <= 0

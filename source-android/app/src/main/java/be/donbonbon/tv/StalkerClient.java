@@ -209,20 +209,27 @@ public final class StalkerClient {
         String origin = StalkerProtocol.originOf(session.loadPhp);
         XtreamClient.Result result = new XtreamClient.Result();
         int sections = Math.max(1, Math.min(3, parallelism));
+        // 1.6.31 : séquentiel simple = aussi pages et genres
+        // en séquentiel (avant, genres + pages partaient en
+        // parallèle même avec parallelism=1, concurrence
+        // cachée vers un portail à 1 connexion).
+        final boolean sequential = sections == 1;
         ExecutorService pool = Executors.newFixedThreadPool(sections);
         try {
             Future<?> liveFuture = pool.submit(() -> {
-                loadLive(s, session, origin, liveDirect, result);
+                loadLive(s, session, origin, liveDirect, result,
+                        sequential);
                 return null;
             });
             Future<?> filmsFuture = pool.submit(() -> {
                 loadSection(s, session, origin, "vod", liveFilms,
-                        cancelled, result, true);
+                        cancelled, result, true, sequential);
                 return null;
             });
             Future<?> seriesFuture = pool.submit(() -> {
                 loadSection(s, session, origin, "series",
-                        liveSeries, cancelled, result, false);
+                        liveSeries, cancelled, result, false,
+                        sequential);
                 return null;
             });
             // Direct fatal, Films/Séries non fatals.
@@ -248,7 +255,8 @@ public final class StalkerClient {
     private static void loadLive(Source s, Session session,
                                  String origin,
                                  CatalogFetch.LiveProgress live,
-                                 XtreamClient.Result result)
+                                 XtreamClient.Result result,
+                                 boolean sequential)
             throws Exception {
         if (live != null) {
             live.beginStage("chaînes du portail", 1, 1);
@@ -269,14 +277,20 @@ public final class StalkerClient {
             }
         }, "donbonbon-stalker-genres");
         genresThread.setDaemon(true);
-        genresThread.start();
+        if (sequential) {
+            // Genres d'abord, chaînes ensuite : une seule
+            // requête à la fois vers le portail.
+            genresThread.run();
+        } else {
+            genresThread.start();
+        }
         List<Channel> channels = StalkerProtocol.parseChannels(
                 get(s, session,
                         StalkerProtocol.allChannelsUrl(
                                 session.loadPhp),
                         MAX_CHANNELS_CHARS),
                 null, s.id, origin);
-        genresThread.join(10_000);
+        if (!sequential) genresThread.join(10_000);
         LinkedHashMap<String, String> genres =
                 genresHolder[0] == null ? new LinkedHashMap<>()
                         : genresHolder[0];
@@ -299,7 +313,8 @@ public final class StalkerClient {
             Source s, Session session, String origin, String type,
             CatalogFetch.LiveProgress live,
             BooleanSupplier cancelled,
-            XtreamClient.Result result, boolean films)
+            XtreamClient.Result result, boolean films,
+            boolean sequential)
             throws CatalogFetch.CancelledException {
         String label = films ? "Films" : "Séries";
         try {
@@ -322,7 +337,7 @@ public final class StalkerClient {
                     : XtreamClient.MAX_SERIES;
             List<Channel> items = loadOrderedList(s, session,
                     origin, type, categories, live, cancelled,
-                    cap, result);
+                    cap, result, sequential);
             if (films) {
                 result.vod = items;
                 result.vodCategories = categories;
@@ -358,7 +373,8 @@ public final class StalkerClient {
             Map<String, String> categories,
             CatalogFetch.LiveProgress live,
             BooleanSupplier cancelled, int cap,
-            XtreamClient.Result result) throws Exception {
+            XtreamClient.Result result, boolean sequential)
+            throws Exception {
         checkCancelled(cancelled);
         StalkerProtocol.VodPage first = StalkerProtocol.parseVodPage(
                 get(s, session,
@@ -379,8 +395,8 @@ public final class StalkerClient {
                 : MAX_PAGES;
         boolean truncated = pages > MAX_PAGES;
         pages = Math.min(pages, MAX_PAGES);
-        ExecutorService pool =
-                Executors.newFixedThreadPool(PARALLEL_PAGES);
+        ExecutorService pool = Executors.newFixedThreadPool(
+                sequential ? 1 : PARALLEL_PAGES);
         try {
             List<Future<StalkerProtocol.VodPage>> futures =
                     new ArrayList<>();
@@ -390,7 +406,8 @@ public final class StalkerClient {
                     // Un seul réessai sur échec transitoire
                     // (réseau/5xx), jamais de tempête de requêtes.
                     Exception last = null;
-                    for (int attempt = 0; attempt < 2; attempt++) {
+                    int maxAttempts = sequential ? 1 : 2;
+                    for (int attempt = 0; attempt < maxAttempts; attempt++) {
                         try {
                             return StalkerProtocol.parseVodPage(
                                     get(s, session,

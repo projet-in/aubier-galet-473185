@@ -14,10 +14,16 @@ import java.util.Set;
  *
  * Entrée : la liste déjà filtrée/triée à afficher (recherche, tri,
  * année, catégorie appliqués par l'appelant), plus les favoris et
- * récents du même type. Sortie : rangées bornées — « Récemment
- * ajoutés », « Favoris », « Récents », puis une rangée par
- * catégorie triée par langue (CategoryLanguageSort). En recherche ou catégorie
- * sélectionnée, une seule rangée de résultats.
+ * récents du même type. Sortie (1.6.31) : « Ajoutés récemment »,
+ * puis une rangée par catégorie, toutes, triées par langue
+ * FR > IT > AR > autres (CategoryLanguageSort), puis
+ * « Favoris » et « Récents ». La rangée fourre-tout du
+ * fournisseur (« Autre(s) », « [FR] Tous », sans catégorie…)
+ * qui répète tout le catalogue est supprimée dès qu'il
+ * existe de vraies catégories : ses titres restent dans
+ * leurs catégories, la recherche et « Ajoutés récemment ».
+ * En recherche ou catégorie sélectionnée, une seule rangée
+ * de résultats.
  */
 public final class CatalogRows {
 
@@ -26,7 +32,7 @@ public final class CatalogRows {
      *  tout le catalogue filtré est dans les rangées (références
      *  seulement), les vues cartes sont fenêtrées/recyclées
      *  par l'UI (PosterPolicy). Seules les rangées spéciales
-     *  (Récemment/Favoris/Récents, doublons des catégories)
+     *  (Ajoutés récemment/Favoris/Récents, doublons)
      *  restent bornées. */
     static final int MAX_CATEGORY = Integer.MAX_VALUE;
     static final int MAX_SINGLE = Integer.MAX_VALUE;
@@ -67,7 +73,7 @@ public final class CatalogRows {
                     capped(displayed, maxSingle)));
             return rows;
         }
-        // Récemment ajoutés : seulement si la source donne des dates
+        // Ajoutés récemment : seulement si la source donne des dates
         // et si la rangée apporte quelque chose (au moins 2 titres).
         List<Channel> dated = new ArrayList<>();
         for (Channel c : displayed) {
@@ -76,21 +82,9 @@ public final class CatalogRows {
         if (dated.size() >= 2) {
             dated.sort(Comparator.comparingLong(
                     (Channel c) -> c.addedAtMs).reversed());
-            rows.add(new Row("Récemment ajoutés",
+            rows.add(new Row("Ajoutés récemment",
                     capped(dated, maxSpecial)));
         }
-        // Clés affichées calculées une fois pour les deux
-        // intersections (avant : un balayage par rangée).
-        Set<String> displayedKeys = null;
-        if ((favorites != null && !favorites.isEmpty())
-                || (recents != null && !recents.isEmpty())) {
-            displayedKeys = new HashSet<>();
-            for (Channel c : displayed) displayedKeys.add(c.key());
-        }
-        addIntersection(rows, "Favoris", favorites,
-                displayedKeys, maxSpecial);
-        addIntersection(rows, "Récents", recents,
-                displayedKeys, maxSpecial);
         // Rangées par catégorie (tri par langue ci-dessous).
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
         for (Channel c : displayed) {
@@ -103,17 +97,103 @@ public final class CatalogRows {
             }
             if (bucket.size() < maxCategory) bucket.add(c);
         }
+        // Fourre-tout fournisseur supprimé (1.6.31) dès qu'une
+        // vraie catégorie existe : « Autre(s) », « [FR] Tous »
+        // et équivalents répètent tout le catalogue en une
+        // rangée géante. S'il ne reste que lui (catégories
+        // absentes), il est conservé pour ne pas vider
+        // l'écran : c'est alors le seul accès par rangées.
+        boolean hasRealCategory = false;
+        for (String category : byCategory.keySet()) {
+            if (!isCatchAllCategory(category)) {
+                hasRealCategory = true;
+                break;
+            }
+        }
         // Rangées catégories triées par langue comme le
-        // sélecteur (1.6.24) : français d'abord, italien,
-        // arabe, autres langues regroupées, alphabétique
-        // dans chaque groupe. Contenu des rangées inchangé.
-        // Tri catégories une fois, clés en cache
-        // (CategoryLanguageSort.sorted, 1.6.25).
+        // sélecteur : FR > IT > AR > autres (1.6.31),
+        // alphabétique dans chaque groupe. Toutes les
+        // catégories sont présentes (fenêtre UI 1.6.29).
         for (String category : CategoryLanguageSort.sorted(
                 new ArrayList<>(byCategory.keySet()))) {
+            if (hasRealCategory && isCatchAllCategory(category)) {
+                continue;
+            }
             rows.add(new Row(category, byCategory.get(category)));
         }
+        // Favoris/Récents après les catégories (1.6.31 :
+        // Ajoutés récemment, catégories, puis ces rangées).
+        Set<String> displayedKeys = null;
+        if ((favorites != null && !favorites.isEmpty())
+                || (recents != null && !recents.isEmpty())) {
+            displayedKeys = new HashSet<>();
+            for (Channel c : displayed) displayedKeys.add(c.key());
+        }
+        addIntersection(rows, "Favoris", favorites,
+                displayedKeys, maxSpecial);
+        addIntersection(rows, "Récents", recents,
+                displayedKeys, maxSpecial);
         return rows;
+    }
+
+    /**
+     * Catégorie fourre-tout (1.6.31) : libellé qui ne désigne
+     * aucun genre — « Autre », « Autres », « Divers »,
+     * « Sans catégorie », « [FR] Tous », « IT| Tutti »,
+     * « All », vide… La détection retire d'abord les jetons
+     * de langue connus (« fr », « italien »…) puis compare
+     * le reste ; « [FR] Autres films » et « FR| Tous les
+     * films » sont donc aussi des fourre-tout, mais pas
+     * « [FR] Action » ni « Autres mondes » (genre réel
+     * supposé dès qu'un mot de genre suit).
+     */
+    public static boolean isCatchAllCategory(String category) {
+        if (category == null) return true;
+        String normalized = CategoryLanguageSort
+                .normalize(category);
+        java.util.List<String> words = new ArrayList<>();
+        for (String w : normalized.split("[^a-z0-9]+")) {
+            if (!w.isEmpty()) words.add(w);
+        }
+        if (words.isEmpty()) return true;
+        // Jetons de langue / de forme retirés en tête et queue.
+        java.util.Set<String> drop = new HashSet<>(
+                java.util.Arrays.asList(
+                        "fr", "fra", "fre", "francais", "french",
+                        "vf", "vostfr", "it", "ita", "italien",
+                        "italiano", "italian", "ar", "ara",
+                        "arabe", "arabic", "en", "eng", "english",
+                        "anglais", "es", "espanol", "de", "deutsch",
+                        "les", "le", "la", "des", "de", "du",
+                        "the", "films", "film", "series", "serie",
+                        "movies", "movie", "vod", "tv"));
+        while (!words.isEmpty() && drop.contains(words.get(0))) {
+            words.remove(0);
+        }
+        while (!words.isEmpty()
+                && drop.contains(words.get(words.size() - 1))) {
+            words.remove(words.size() - 1);
+        }
+        if (words.isEmpty()) return true;
+        String joined = String.join("", words);
+        if (joined.equals("sanscategorie")
+                || joined.equals("nonclasse")
+                || joined.equals("sansgenre")) {
+            return true;
+        }
+        if (words.size() != 1) return false;
+        String w = words.get(0);
+        return w.equals("autre") || w.equals("autres")
+                || w.equals("other") || w.equals("others")
+                || w.equals("divers") || w.equals("misc")
+                || w.equals("miscellaneous")
+                || w.equals("tous") || w.equals("tout")
+                || w.equals("toutes") || w.equals("all")
+                || w.equals("tutti") || w.equals("tutto")
+                || w.equals("todos") || w.equals("todo")
+                || w.equals("uncategorized")
+                || w.equals("uncategorised")
+                || w.equals("general") || w.equals("generale");
     }
 
     /** Favoris/récents restreints aux éléments affichés (même clé),

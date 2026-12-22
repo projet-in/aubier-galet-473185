@@ -319,6 +319,12 @@ public class MainActivity extends Activity {
     private Button loadingUpdateButton;
     private Button loadingSourcesButton;
     private Button loadingCancelButton;
+    // 1.6.31 : secours + journal visibles dès l'écran
+    // connexion, sans attendre la fin ni passer par les
+    // réglages. Secours = connexion directe séquentielle,
+    // sans lecture du cache ni actualisation arrière-plan.
+    private Button loadingRescueButton;
+    private Button loadingJournalButton;
     // Garde-fou global (1.6.30) : jamais d'écran connexion
     // infini. Voir LoadWatchdog (connexion 45 s, total 240 s,
     // section 150 s, lecture cache 90 s) puis déblocage avec
@@ -329,6 +335,25 @@ public class MainActivity extends Activity {
     private int loadWatchdogGeneration = -1;
     private long loadWatchdogStartedMs;
     private long loadWatchdogTotalMs;
+    // 1.6.31 : budgets par phase (cache / connexion /
+    // catalogue), chacun démarrant à sa phase. Avant, le
+    // budget connexion de 45 s démarrait avant la lecture
+    // du cache : un cache lent sur Formuler le consommait
+    // et le watchdog annulait l'authentification à peine
+    // commencée, puis Réessayer relisait le cache (boucle).
+    private String loadWatchdogPhase = "";
+    private long loadWatchdogPhaseStartedMs;
+    private long loadWatchdogPhaseLimitMs;
+    private Runnable loadWatchdogRetry;
+    /** Chargements réseau réellement en cours (principal +
+     *  sections) : jamais deux à la fois (panneau souvent
+     *  limité à 1 connexion). Un secours/réessai demandé
+     *  pendant qu'un fil annulé termine sa requête est mis
+     *  en attente, pas lancé en parallèle. */
+    private final java.util.concurrent.atomic.AtomicInteger
+            networkLoadsInFlight =
+                    new java.util.concurrent.atomic.AtomicInteger();
+    private Runnable pendingLoadAfterCurrent;
     private volatile boolean cacheReadPhase;
     private Runnable pendingLoadFailureDialog;
     /** Dernier échec Films/Séries : pas de réessai automatique
@@ -780,7 +805,8 @@ public class MainActivity extends Activity {
                     .setMessage("L'application s'était fermée "
                             + "brutalement. Détail technique "
                             + "(sans adresse ni identifiant) :\n\n"
-                            + text.trim())
+                            + DiagnosticLog.sanitize(
+                                    text.trim()))
                     .setPositiveButton("OK", null)
                     .show();
         } catch (Throwable ignored) {
@@ -2854,7 +2880,9 @@ public class MainActivity extends Activity {
             int code = event.getKeyCode();
             if ((focused == loadingUpdateButton
                     || focused == loadingSourcesButton
-                    || focused == loadingCancelButton)
+                    || focused == loadingCancelButton
+                    || focused == loadingRescueButton
+                    || focused == loadingJournalButton)
                     && (code == KeyEvent.KEYCODE_DPAD_CENTER
                             || code == KeyEvent.KEYCODE_ENTER
                             || code == KeyEvent.KEYCODE_NUMPAD_ENTER
@@ -3065,21 +3093,39 @@ public class MainActivity extends Activity {
         // une mise à jour ou ouvrir Mes sources sans attendre le
         // catalogue (retour boîtier 2026-12-22).
         LinearLayout loadingActions = new LinearLayout(this);
-        loadingActions.setOrientation(LinearLayout.HORIZONTAL);
+        loadingActions.setOrientation(LinearLayout.VERTICAL);
         loadingActions.setGravity(Gravity.CENTER);
+        LinearLayout loadingActionsTop = new LinearLayout(this);
+        loadingActionsTop.setOrientation(LinearLayout.HORIZONTAL);
+        loadingActionsTop.setGravity(Gravity.CENTER);
+        loadingRescueButton = makeButton(
+                "Connexion directe (secours, sans cache)");
+        loadingRescueButton.setOnClickListener(
+                v -> startRescueConnection());
+        loadingActionsTop.addView(loadingRescueButton);
+        loadingJournalButton = makeButton("Journal de connexion");
+        loadingJournalButton.setOnClickListener(
+                v -> showDiagnosticJournal());
+        loadingActionsTop.addView(loadingJournalButton);
+        loadingActions.addView(loadingActionsTop);
+        LinearLayout loadingActionsBottom = new LinearLayout(this);
+        loadingActionsBottom.setOrientation(
+                LinearLayout.HORIZONTAL);
+        loadingActionsBottom.setGravity(Gravity.CENTER);
+        loadingActions.addView(loadingActionsBottom);
         if (!UpdateChecker.LATEST_RELEASE_API.isEmpty()) {
             loadingUpdateButton = makeButton(
                     "Vérifier les mises à jour");
             loadingUpdateButton.setOnClickListener(
                     v -> checkForUpdate(true));
-            loadingActions.addView(loadingUpdateButton);
+            loadingActionsBottom.addView(loadingUpdateButton);
         }
         loadingSourcesButton = makeButton("Mes sources");
         loadingSourcesButton.setOnClickListener(v -> {
             cancelCatalogLoading();
             showSourcesDialog();
         });
-        loadingActions.addView(loadingSourcesButton);
+        loadingActionsBottom.addView(loadingSourcesButton);
         loadingCancelButton = makeButton("Annuler");
         loadingCancelButton.setOnClickListener(v -> {
             boolean usable = loadGate.hasUsableCatalog()
@@ -3088,7 +3134,7 @@ public class MainActivity extends Activity {
             cancelCatalogLoading();
             if (!usable) showSourcesDialog();
         });
-        loadingActions.addView(loadingCancelButton);
+        loadingActionsBottom.addView(loadingCancelButton);
         box.addView(loadingActions);
         loadingOverlay.addView(box);
         root.addView(loadingOverlay,
@@ -3117,7 +3163,37 @@ public class MainActivity extends Activity {
         loadingOverlay.setVisibility(View.VISIBLE);
         loadingOverlay.bringToFront();
         syncLiveProgress();
-        if (connectionPhase) {
+        if (cacheReadPhase) {
+            // Lecture du cache local (1.6.31) : phase distincte
+            // de la connexion, budget propre, aucun réseau.
+            loadingTitle.setText("Lecture du catalogue local…");
+            if (loadingConnectionLabel != null) {
+                loadingConnectionLabel.setText(
+                        "Catalogue local — aucun réseau pour "
+                                + "le moment");
+                loadingConnectionLabel.setTextColor(TEXT);
+            }
+            if (loadingConnectionBar != null) {
+                loadingConnectionBar.setIndeterminate(true);
+                loadingConnectionBar.setAlpha(1f);
+            }
+            if (loadingCatalogLabel != null) {
+                loadingCatalogLabel.setText(
+                        "Connexion ensuite, seulement si besoin");
+                loadingCatalogLabel.setTextColor(MUTED);
+            }
+            loadingBar.setIndeterminate(true);
+            loadingBar.setAlpha(0.6f);
+            loadingSections.setText("Si le catalogue local est "
+                    + "récent et complet, aucune reconnexion "
+                    + "ne sera lancée.");
+            if (loadingDetail != null) {
+                loadingDetail.setText("Arrêt automatique dans "
+                        + watchdogRemainingSeconds() + " s si "
+                        + "la lecture bloque. Bouton Connexion "
+                        + "directe pour ignorer le cache.");
+            }
+        } else if (connectionPhase) {
             // Étape 1/2 : aucun pourcentage catalogue inventé, le
             // catalogue n'est pas encore demandé.
             loadingTitle.setText("Étape 1/2 — Connexion à la "
@@ -3189,7 +3265,11 @@ public class MainActivity extends Activity {
                                         : "\n" + detail));
             }
         }
-        String base = connectionPhase
+        String base = cacheReadPhase
+                ? "Retour annule. Le bouton Connexion directe "
+                        + "(secours) ignore le cache et connecte "
+                        + "en séquentiel simple."
+                : connectionPhase
                 ? "Si la connexion échoue, un message précis "
                         + "s'affichera et aucun catalogue ne sera "
                         + "demandé. Retour annule. Arrêt "
@@ -3211,7 +3291,9 @@ public class MainActivity extends Activity {
         View focused = getCurrentFocus();
         if (focused != loadingUpdateButton
                 && focused != loadingSourcesButton
-                && focused != loadingCancelButton) {
+                && focused != loadingCancelButton
+                && focused != loadingRescueButton
+                && focused != loadingJournalButton) {
             loadingOverlay.requestFocus();
         }
     }
@@ -3354,10 +3436,38 @@ public class MainActivity extends Activity {
         loadWatchdogGeneration = generation;
         loadWatchdogStartedMs = System.currentTimeMillis();
         loadWatchdogTotalMs = totalMs;
+        loadWatchdogRetry = retry;
+        // Phase courante au démarrage : lecture du cache si
+        // elle a lieu, sinon connexion. Chaque phase a son
+        // propre budget démarrant à son début (1.6.31).
+        if (cacheReadPhase) {
+            armWatchdogPhase("cache",
+                    LoadWatchdog.CACHE_READ_MS);
+        } else if (connectionPhase) {
+            armWatchdogPhase("connexion",
+                    LoadWatchdog.CONNECTION_MS);
+        } else {
+            armWatchdogPhase("catalogue", totalMs);
+        }
+    }
+
+    /** (Ré)arme le budget de la phase qui commence. */
+    private void armWatchdogPhase(String phase, long limitMs) {
+        if (loadWatchdogGeneration < 0) return;
+        if (loadWatchdogTask != null) {
+            loadWatchdogHandler.removeCallbacks(loadWatchdogTask);
+        }
+        loadWatchdogPhase = phase;
+        loadWatchdogPhaseStartedMs = System.currentTimeMillis();
+        loadWatchdogPhaseLimitMs = limitMs;
+        final int generation = loadWatchdogGeneration;
+        final Runnable retry = loadWatchdogRetry;
         loadWatchdogTask = () -> checkLoadWatchdog(generation,
                 retry);
         loadWatchdogHandler.postDelayed(loadWatchdogTask,
-                LoadWatchdog.CONNECTION_MS);
+                limitMs);
+        journalCatalog("phase=" + phase + " budget_s="
+                + (limitMs / 1000L));
     }
 
     private void disarmLoadWatchdog() {
@@ -3366,21 +3476,21 @@ public class MainActivity extends Activity {
             loadWatchdogTask = null;
         }
         loadWatchdogGeneration = -1;
+        loadWatchdogPhase = "";
     }
 
-    /** Secondes avant arrêt automatique (affichage honnête). */
+    /** Secondes avant arrêt automatique de la phase courante
+     *  (affichage honnête, budget de phase 1.6.31). */
     private long watchdogRemainingSeconds() {
-        if (loadWatchdogStartedMs <= 0) {
+        if (loadWatchdogPhaseStartedMs <= 0
+                || loadWatchdogPhaseLimitMs <= 0) {
             return LoadWatchdog.CONNECTION_MS / 1000L;
         }
-        long limit = connectionPhase || cacheReadPhase
-                ? (cacheReadPhase ? LoadWatchdog.CACHE_READ_MS
-                        : LoadWatchdog.CONNECTION_MS)
-                : loadWatchdogTotalMs;
         return LoadWatchdog.remainingSeconds(
                 System.currentTimeMillis(),
-                LoadWatchdog.deadline(loadWatchdogStartedMs,
-                        limit));
+                LoadWatchdog.deadline(
+                        loadWatchdogPhaseStartedMs,
+                        loadWatchdogPhaseLimitMs));
     }
 
     private void checkLoadWatchdog(int generation,
@@ -3391,24 +3501,11 @@ public class MainActivity extends Activity {
                         && !loadGate.isBackground())) {
             return; // terminé/annulé entre-temps
         }
-        long now = System.currentTimeMillis();
-        long elapsed = now - loadWatchdogStartedMs;
-        if (cacheReadPhase
-                && elapsed < LoadWatchdog.CACHE_READ_MS) {
+        long elapsed = System.currentTimeMillis()
+                - loadWatchdogPhaseStartedMs;
+        if (elapsed < loadWatchdogPhaseLimitMs) {
             loadWatchdogHandler.postDelayed(loadWatchdogTask,
-                    5_000L);
-            return;
-        }
-        if (connectionPhase && !cacheReadPhase
-                && elapsed < LoadWatchdog.CONNECTION_MS) {
-            loadWatchdogHandler.postDelayed(loadWatchdogTask,
-                    LoadWatchdog.CONNECTION_MS - elapsed);
-            return;
-        }
-        if (!connectionPhase && !cacheReadPhase
-                && elapsed < loadWatchdogTotalMs) {
-            loadWatchdogHandler.postDelayed(loadWatchdogTask,
-                    loadWatchdogTotalMs - elapsed);
+                    loadWatchdogPhaseLimitMs - elapsed);
             return;
         }
         onLoadWatchdogTimeout(generation, retry, elapsed);
@@ -3421,8 +3518,10 @@ public class MainActivity extends Activity {
     private void onLoadWatchdogTimeout(int generation,
                                        Runnable retry,
                                        long elapsedMs) {
-        boolean wasConnection = connectionPhase;
-        boolean wasCacheRead = cacheReadPhase;
+        boolean wasConnection = "connexion".equals(
+                loadWatchdogPhase) || connectionPhase;
+        boolean wasCacheRead = "cache".equals(loadWatchdogPhase)
+                || cacheReadPhase;
         boolean hasCache = !live.isEmpty() || !vod.isEmpty()
                 || !series.isEmpty();
         journalCatalog("watchdog timeout phase="
@@ -3489,35 +3588,44 @@ public class MainActivity extends Activity {
                                        Runnable retry) {
         Runnable show = () -> {
             if (isFinishing() || isDestroyed()) return;
-            AlertDialog.Builder builder =
-                    new AlertDialog.Builder(this)
-                            .setTitle(title)
-                            .setMessage(message)
-                            .setPositiveButton("Réessayer",
-                                    (d, w) -> {
-                                        vodSectionFailureMs = 0;
-                                        seriesSectionFailureMs = 0;
-                                        if (retry != null) {
-                                            retry.run();
-                                        }
-                                    });
-            if (hasCache) {
-                builder.setNeutralButton("Utiliser le cache",
-                        (d, w) -> {
-                            statusView.setText(
-                                    "Catalogue local/ancien "
-                                            + "utilisé. Actualiser "
-                                            + "pour réessayer.");
-                            syncPhoneStatusVisibility();
-                        });
-                builder.setNegativeButton("Mes sources",
-                        (d, w) -> showSourcesDialog());
-            } else {
-                builder.setNeutralButton("Mes sources",
-                        (d, w) -> showSourcesDialog());
-                builder.setNegativeButton("Fermer", null);
-            }
-            builder.show();
+            // 1.6.31 : choix explicites seulement, dont le
+            // secours direct et le journal sanitisé. Aucun
+            // réessai automatique derrière ce dialogue.
+            java.util.List<String> labels = new ArrayList<>();
+            labels.add("Réessayer");
+            labels.add("Connexion directe (secours, sans cache)");
+            if (hasCache) labels.add("Utiliser le cache");
+            labels.add("Journal de connexion");
+            labels.add("Mes sources");
+            labels.add("Fermer");
+            showItemsDialog(new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setItems(labels.toArray(new String[0]),
+                            (d, which) -> {
+                                String chosen = labels.get(which);
+                                if (chosen.equals("Réessayer")) {
+                                    vodSectionFailureMs = 0;
+                                    seriesSectionFailureMs = 0;
+                                    if (retry != null) retry.run();
+                                } else if (chosen.startsWith(
+                                        "Connexion directe")) {
+                                    startRescueConnection();
+                                } else if (chosen.equals(
+                                        "Utiliser le cache")) {
+                                    statusView.setText(
+                                            "Catalogue local/ancien "
+                                                    + "utilisé. Actualiser "
+                                                    + "pour réessayer.");
+                                    syncPhoneStatusVisibility();
+                                } else if (chosen.equals(
+                                        "Journal de connexion")) {
+                                    showDiagnosticJournal();
+                                } else if (chosen.equals(
+                                        "Mes sources")) {
+                                    showSourcesDialog();
+                                }
+                            }));
         };
         if (!activityResumed) {
             pendingLoadFailureDialog = show;
@@ -4116,19 +4224,19 @@ public class MainActivity extends Activity {
             maybeLoadArchive(false);
             return;
         }
-        // Anti-boucle 1.6.30 : après un échec de section,
-        // aucun réessai automatique (onglet, rendu, recherche,
-        // tri) avant refroidissement. Réessayer du dialogue
-        // et Actualiser restent immédiats.
-        long now = System.currentTimeMillis();
+        // Anti-boucle 1.6.31 : après un échec de section,
+        // AUCUN réessai automatique (onglet, rendu, recherche,
+        // tri), même après un délai. Seules les actions
+        // explicites relancent : Réessayer, Actualiser,
+        // Connexion directe (secours).
         if ("films".equals(tab)) {
-            if (LoadWatchdog.autoRetryAllowed(
-                    vodSectionFailureMs, now)) {
+            if (LoadWatchdog.sectionAutoRetryAllowed(
+                    vodSectionFailureMs)) {
                 maybeLoadVod("");
             }
         } else if ("series".equals(tab)) {
-            if (LoadWatchdog.autoRetryAllowed(
-                    seriesSectionFailureMs, now)) {
+            if (LoadWatchdog.sectionAutoRetryAllowed(
+                    seriesSectionFailureMs)) {
                 maybeLoadSeries("");
             }
         }
@@ -4340,7 +4448,14 @@ public class MainActivity extends Activity {
         if (catalogActive) {
             syncLiveProgress();
             loadProgressLayout.setVisibility(View.VISIBLE);
-            if (connectionPhase) {
+            if (cacheReadPhase) {
+                progress.setIndeterminate(true);
+                loadProgressLabel.setText(
+                        "Lecture du catalogue local — arrêt auto "
+                                + "dans "
+                                + watchdogRemainingSeconds()
+                                + " s");
+            } else if (connectionPhase) {
                 progress.setIndeterminate(true);
                 int loading = catalogProgress.loadingSection();
                 CatalogFetch.LiveProgress live = catalogLive[
@@ -4434,6 +4549,10 @@ public class MainActivity extends Activity {
     /** Journal catalogue local borné (consultable dans Mes
      *  sources) + logcat, toujours sanitisé. */
     private void journalCatalog(String line) {
+        // Seconde barrière (1.6.31) : même si un libellé
+        // contenait URL/identifiant/MAC, il est masqué avant
+        // logcat et avant écriture du journal exportable.
+        line = DiagnosticLog.sanitize(line);
         Log.w("DonbonbonCatalog", line);
         synchronized (catalogErrorDetail) {
             try {
@@ -4465,10 +4584,19 @@ public class MainActivity extends Activity {
 
     /** Début visible de l'étape 1 (fil principal ou réseau). */
     private void beginConnectionPhase(String type) {
+        boolean already = connectionPhase;
         connectionPhase = true;
         connectionType = type;
-        connectionStartedMs = System.currentTimeMillis();
-        connectionDetail = "";
+        if (!already) {
+            connectionStartedMs = System.currentTimeMillis();
+            connectionDetail = "";
+            // Budget connexion démarrant à l'authentification
+            // réelle, pas à la lecture du cache (1.6.31). Un
+            // réessai M3U dans la même phase ne le prolonge
+            // pas (already=true).
+            runOnUiThread(() -> armWatchdogPhase("connexion",
+                    LoadWatchdog.CONNECTION_MS));
+        }
         runOnUiThread(() -> {
             startCatalogTicker();
             renderBlockingOverlay("");
@@ -4484,7 +4612,13 @@ public class MainActivity extends Activity {
                 connectionType, duration, 200, null));
         connectionDetail = info == null ? "" : info.detail;
         connectionPhase = false;
-        runOnUiThread(() -> renderBlockingOverlay(""));
+        // Budget catalogue démarrant à la fin de la connexion.
+        runOnUiThread(() -> {
+            armWatchdogPhase("catalogue",
+                    loadWatchdogTotalMs > 0 ? loadWatchdogTotalMs
+                            : LoadWatchdog.TOTAL_MS);
+            renderBlockingOverlay("");
+        });
     }
 
     /** Échec de connexion : journal sanitisé, aucun catalogue. */
@@ -4684,24 +4818,93 @@ public class MainActivity extends Activity {
     private String loadingSourceId = null;
 
     private void loadActiveSource() {
+        loadActiveSource(false);
+    }
+
+    /** Mode secours (1.6.31) : connexion directe séquentielle
+     *  simple type 1.6.26, sans lecture du cache, sans
+     *  actualisation arrière-plan, un seul essai par requête.
+     *  Le catalogue en mémoire/cache disque n'est pas détruit :
+     *  il reste le repli si la connexion directe échoue. */
+    private void startRescueConnection() {
+        journalCatalog("secours demande");
+        if (active == null) {
+            showSourcesDialog();
+            return;
+        }
+        // Annuler le chargement courant (génération invalidée) ;
+        // le secours attend la fin réelle du fil réseau pour ne
+        // jamais ouvrir une 2e connexion en parallèle.
+        if (loadGate.isBlocking() || loadGate.isBackground()) {
+            cancelCatalogLoading();
+        }
+        loadActiveSource(true);
+    }
+
+    private void loadActiveSource(boolean rescue) {
         try {
-            loadActiveSourceInternal();
+            loadActiveSourceInternal(rescue);
         } catch (Throwable e) {
             journalStartup("demarrage-connexion", e);
             loadingSourceId = null;
             connectionPhase = false;
+            cacheReadPhase = false;
             try {
                 hideBlockingOverlay();
             } catch (Throwable ignored) {}
         }
     }
 
-    private void loadActiveSourceInternal() {
+    /** Fin réelle d'un fil de chargement réseau : lancer le
+     *  secours/réessai en attente, un seul à la fois. */
+    private void onNetworkLoadFinished() {
+        if (networkLoadsInFlight.decrementAndGet() > 0) return;
+        Runnable pending = pendingLoadAfterCurrent;
+        pendingLoadAfterCurrent = null;
+        if (pending != null) {
+            runOnUiThread(pending);
+        }
+    }
+
+    private void loadActiveSourceInternal(boolean rescue) {
         stopPreview();
         if (active == null) return;
-        if (loadGate.isBlocking()) return; // déjà en cours, écran bloquant
-        if (active.id.equals(loadingSourceId)) return; // déjà en cours
+        if (networkLoadsInFlight.get() > 0) {
+            boolean sameActiveLoad = active.id.equals(
+                    loadingSourceId)
+                    && (loadGate.isBlocking()
+                            || loadGate.isBackground());
+            if (sameActiveLoad && !rescue) {
+                // Actualiser pendant le chargement de la même
+                // source : ne pas empiler un 2e chargement.
+                journalCatalog("chargement deja en cours, "
+                        + "demande ignoree");
+                Toast.makeText(this,
+                        "Chargement déjà en cours…",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            // Secours, autre source, ou réessai après annulation/
+            // watchdog : en attente de la fin réelle du fil
+            // courant (anti-chevauchement, panneau 1 connexion).
+            final boolean rescueQueued = rescue;
+            pendingLoadAfterCurrent =
+                    () -> loadActiveSource(rescueQueued);
+            journalCatalog("chargement en attente fin du fil "
+                    + "courant secours=" + rescue);
+            statusView.setText(rescue
+                    ? "Connexion directe (secours) dès la fin "
+                            + "de la requête en cours…"
+                    : "Chargement dès la fin de la requête "
+                            + "en cours…");
+            syncPhoneStatusVisibility();
+            return;
+        }
         loadingSourceId = active.id;
+        // Action explicite (démarrage/Actualiser/secours) :
+        // les échecs de section précédents ne bloquent pas.
+        vodSectionFailureMs = 0;
+        seriesSectionFailureMs = 0;
         final Source source = active;
         final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
                 || !series.isEmpty();
@@ -4723,16 +4926,20 @@ public class MainActivity extends Activity {
         // mémoire, 2 Go). Seule une tablette tactile non
         // légère garde reprise rapide + parallélisme.
         final boolean safeStartup = isSafeStartup();
-        // 1.6.27 : catalogue en mémoire = actualisation
-        // arrière-plan non destructive ; sinon bloquant le
-        // temps de lire le cache local (séquentiel borné),
-        // puis cache affiché + actualisation arrière-plan
-        // différée/séquentielle sur boîtier faible
-        // (CatalogRestorePolicy), bloquant seulement sans
-        // cache utilisable.
-        final int generation = hadCatalog
+        // 1.6.31, rollback séquentiel simple type 1.6.26 en
+        // gardant le cache non destructif :
+        // - secours : bloquant, aucun cache lu, séquentiel,
+        //   1 essai/requête ;
+        // - cache frais et complet : affiché, AUCUNE
+        //   reconnexion automatique (Actualiser/secours pour
+        //   forcer) — la réouverture ne relance plus la boucle ;
+        // - cache ancien/partiel : affiché, actualisation
+        //   séquentielle sur boîtier faible, différée ;
+        // - catalogue en mémoire + Actualiser : arrière-plan
+        //   non destructif.
+        final int generation = (hadCatalog && !rescue)
                 ? loadGate.beginBackground(true)
-                : loadGate.begin(false);
+                : loadGate.begin(hadCatalog);
         forceSectionRefresh = false;
         catalogFromCache = false;
         pendingEpgLoad = null;
@@ -4743,22 +4950,27 @@ public class MainActivity extends Activity {
             catalogErrorDetail[i] = "";
         }
         journalCatalog("demarrage-connexion mode="
-                + (safeStartup
-                        ? "sur-cache-sequentiel-refresh-differe"
-                        : "cache-rapide")
+                + (rescue ? "secours-direct-sans-cache"
+                        : safeStartup
+                                ? "sur-cache-sequentiel"
+                                : "cache-rapide")
                 + " type=" + (FreeSource.isFreeType(source.type)
-                        ? "gratuit" : source.type));
-        beginConnectionPhase(FreeSource.isFreeType(source.type)
-                ? "gratuit" : source.type);
-        cacheReadPhase = !hadCatalog;
+                        ? "gratuit" : source.type)
+                + " memoire=" + (hadCatalog ? "oui" : "non"));
+        connectionPhase = false;
+        cacheReadPhase = !hadCatalog && !rescue;
         armLoadWatchdog(generation, LoadWatchdog.TOTAL_MS,
                 this::loadActiveSource);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, hadCatalog
-                ? "Actualisation en arrière-plan…"
-                : "Lecture du catalogue local…");
+        setLoading(true, rescue
+                ? "Connexion directe (secours, sans cache)…"
+                : hadCatalog
+                        ? "Actualisation en arrière-plan…"
+                        : "Lecture du catalogue local…");
+        networkLoadsInFlight.incrementAndGet();
         io.execute(() -> {
+          try {
             // Cache local chiffré, lu avant toute requête réseau :
             // complet + récent (< fraîcheur réglée, 6 h par
             // défaut) = affiché immédiatement, reconnexion et
@@ -4767,8 +4979,9 @@ public class MainActivity extends Activity {
             // bloquant. Absent/partiel/corrompu = bloquant seul.
             // On attend l'application sur le fil principal avant
             // de lancer le réseau (ordre d'affichage garanti).
+            final boolean[] freshCacheAppliedOuter = {false};
             try {
-            if (!hadCatalog) {
+            if (!hadCatalog && !rescue) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
                 CatalogCacheCodec.Snapshot cached = catalogCache == null
@@ -4782,6 +4995,17 @@ public class MainActivity extends Activity {
                         CatalogRestorePolicy.decide(false, usable,
                                 store.cacheFreshHours() > 0,
                                 safeStartup);
+                // 1.6.31 : cache frais ET complet = aucune
+                // reconnexion automatique à la réouverture.
+                final boolean freshComplete = fresh && cached != null
+                        && cached.vodComplete
+                        && cached.seriesComplete;
+                final boolean[] freshCacheApplied = {false};
+                journalCatalog("cache lecture usable="
+                        + (usable ? "oui" : "non")
+                        + " frais=" + (fresh ? "oui" : "non")
+                        + " complet=" + (freshComplete
+                                ? "oui" : "non"));
                 // Index du cache construit ici, hors fil principal.
                 final Map<String, Channel> cachedIndex =
                         (fresh || usable) && cached != null
@@ -4813,24 +5037,49 @@ public class MainActivity extends Activity {
                             // actualisation ensuite, arrière-plan
                             // séquentiel différé si boîtier faible.
                             applyCachedCatalogData(cached, source, cachedIndex);
-                            loadGate.downgradeToBackground(generation);
-                            forceSectionRefresh = true;
                             hideBlockingOverlay();
                             refreshCategories();
                             updateCatalogControls();
                             refreshList();
-                            statusView.setText("Catalogue local du "
-                                    + when + (fresh ? "" : " (ancien)")
-                                    + " — actualisation en "
-                                    + "arrière-plan… "
-                                    + "Retour annule l'actualisation.");
-                            syncPhoneStatusVisibility();
-                            if ("direct".equals(tab)
-                                    && previewEnabled()) {
-                                showPreviewInfo(null, "Aperçu après "
-                                        + "l'actualisation en "
-                                        + "arrière-plan…");
+                            if (freshComplete) {
+                                freshCacheApplied[0] = true;
+                                forceSectionRefresh = false;
+                                catalogProgress.done(
+                                        CatalogLoadProgress.DIRECT,
+                                        live.size());
+                                catalogProgress.done(
+                                        CatalogLoadProgress.FILMS,
+                                        vod.size());
+                                catalogProgress.done(
+                                        CatalogLoadProgress.SERIES,
+                                        series.size());
+                                statusView.setText(
+                                        "Catalogue local du " + when
+                                                + " — aucune "
+                                                + "reconnexion "
+                                                + "automatique. "
+                                                + "Actualiser pour "
+                                                + "mettre à jour.");
+                            } else {
+                                loadGate.downgradeToBackground(
+                                        generation);
+                                forceSectionRefresh = true;
+                                statusView.setText(
+                                        "Catalogue local du " + when
+                                                + (fresh ? ""
+                                                        : " (ancien)")
+                                                + " — actualisation "
+                                                + "séquentielle en "
+                                                + "arrière-plan… "
+                                                + "Retour l'annule.");
+                                if ("direct".equals(tab)
+                                        && previewEnabled()) {
+                                    showPreviewInfo(null,
+                                            "Aperçu après "
+                                                    + "l'actualisation…");
+                                }
                             }
+                            syncPhoneStatusVisibility();
                             renderLoadProgress();
                         } else if (usable) {
                             // Reprise désactivée (fraîcheur 0) :
@@ -4864,6 +5113,9 @@ public class MainActivity extends Activity {
                 }
                 cacheReadPhase = false;
                 if (!loadGate.isCurrent(generation)) return;
+                if (freshCacheApplied[0]) {
+                    freshCacheAppliedOuter[0] = true;
+                }
             }
             } catch (Throwable e) {
                 cacheReadPhase = false;
@@ -4871,6 +5123,19 @@ public class MainActivity extends Activity {
                 // bloquant puis réseau, jamais un crash démarrage.
                 journalStartup("lecture-cache", e);
                 runOnUiThread(() -> renderBlockingOverlay(""));
+            }
+            if (freshCacheAppliedOuter[0]) {
+                // Cache frais complet : fin sans aucun réseau.
+                journalCatalog("cache frais complet, "
+                        + "aucune reconnexion automatique");
+                if (source.id.equals(loadingSourceId)) {
+                    loadingSourceId = null;
+                }
+                runOnUiThread(() -> {
+                    genericLoading = false;
+                    finishCatalogBlocking(generation);
+                });
+                return;
             }
             // Actualisation différée après affichage du cache
             // (boîtier faible) : annulable pendant l'attente,
@@ -4893,6 +5158,28 @@ public class MainActivity extends Activity {
                 }
                 if (!loadGate.isCurrent(generation)) return;
             }
+            // Phase connexion seulement maintenant (après cache
+            // et délai) : son budget de 45 s est entier.
+            cacheReadPhase = false;
+            beginConnectionPhase(FreeSource.isFreeType(source.type)
+                    ? "gratuit" : source.type);
+            // Essais bornés (1.6.31) : secours 1, boîtier faible
+            // séquentiel 2, sinon 3. Parallélisme : secours et
+            // boîtier faible = 1 requête à la fois.
+            final int catalogAttempts = rescue ? 1
+                    : safeStartup ? 2
+                    : CatalogFetch.MAX_ATTEMPTS;
+            final int authAttempts = rescue ? 1
+                    : CatalogFetch.MAX_ATTEMPTS_CONNECTION;
+            final int catalogParallelism = rescue ? 1
+                    : CatalogRestorePolicy.adaptiveParallelism(
+                            safeStartup,
+                            hadCatalog || catalogFromCache,
+                            deviceTotalRamBytes,
+                            deviceMemoryClassMb);
+            journalCatalog("connexion debut parallelisme="
+                    + catalogParallelism + " essais="
+                    + catalogAttempts + " secours=" + rescue);
             try {
                 List<Channel> newLive = new ArrayList<>();
                 List<Channel> newVod = new ArrayList<>();
@@ -4913,7 +5200,8 @@ public class MainActivity extends Activity {
                     // Étape 1 = première playlist publique accessible
                     // (contenu réutilisé) ; étape 2 = les autres.
                     FreeSource.MergeResult merged =
-                            loadFreeSourceParts(generation);
+                            loadFreeSourceParts(generation,
+                                    catalogAttempts);
                     discoveredEpgUrl = merged.epgUrl;
                     M3uParser.Result r = new M3uParser.Result();
                     r.channels.addAll(merged.channels);
@@ -4937,7 +5225,8 @@ public class MainActivity extends Activity {
                                                             .DIRECT],
                                             () -> !loadGate.isCurrent(
                                                     generation),
-                                            catalogFetchListener),
+                                            catalogFetchListener,
+                                            authAttempts),
                                     info -> {
                                         endConnectionPhase(info);
                                         // 1.6.12 : les 3 sections
@@ -4964,13 +5253,8 @@ public class MainActivity extends Activity {
                                             () -> !loadGate.isCurrent(
                                                     generation),
                                             catalogFetchListener,
-                                            CatalogRestorePolicy
-                                                    .adaptiveParallelism(
-                                                            safeStartup,
-                                                            hadCatalog
-                                                                    || catalogFromCache,
-                                                            deviceTotalRamBytes,
-                                                            deviceMemoryClassMb)));
+                                            catalogParallelism,
+                                            catalogAttempts));
                     newLive = r.live;
                     // Échec Films/Séries : repli (cache/ancien)
                     // conservé, réessai à l'ouverture de l'onglet.
@@ -5018,13 +5302,7 @@ public class MainActivity extends Activity {
                                                             .SERIES],
                                             () -> !loadGate.isCurrent(
                                                     generation),
-                                            CatalogRestorePolicy
-                                                    .adaptiveParallelism(
-                                                            safeStartup,
-                                                            hadCatalog
-                                                                    || catalogFromCache,
-                                                            deviceTotalRamBytes,
-                                                            deviceMemoryClassMb)));
+                                            catalogParallelism));
                     newLive = r.live;
                     newVod = r.vodComplete ? r.vod : vod;
                     newSeries = r.seriesComplete ? r.series : series;
@@ -5070,7 +5348,8 @@ public class MainActivity extends Activity {
                             source.m3uUrl, source.useCredentials,
                             source.username, source.password);
                     M3uParser.Result r = loadRemoteM3u(fetchUrl,
-                            fetchAuth, generation);
+                            fetchAuth, generation,
+                            catalogAttempts);
                     discoveredEpgUrl = r.epgUrl;
                     catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                             "organisation du catalogue", 0, 0);
@@ -5380,6 +5659,11 @@ public class MainActivity extends Activity {
                   }
                 });
             }
+          } finally {
+            // Fin réelle du fil : un secours/réessai en attente
+            // ne démarre que maintenant (jamais en parallèle).
+            onNetworkLoadFinished();
+          }
         });
     }
 
@@ -5398,14 +5682,15 @@ public class MainActivity extends Activity {
      */
     private M3uParser.Result loadRemoteM3u(String fetchUrl,
                                            String fetchAuth,
-                                           int generation)
+                                           int generation,
+                                           int maxAttempts)
             throws Exception {
         boolean[] connected = {false};
         long started = System.currentTimeMillis();
         try {
             return CatalogFetch.withRetry("Direct",
                     "réception de la playlist",
-                    CatalogFetch.MAX_ATTEMPTS,
+                    Math.max(1, maxAttempts),
                     catalogLive[CatalogLoadProgress.DIRECT],
                     () -> !loadGate.isCurrent(generation),
                     catalogFetchListener, (attempt, max) -> {
@@ -5628,7 +5913,9 @@ public class MainActivity extends Activity {
         }
         catalogSectionBegin(CatalogLoadProgress.FILMS);
         setLoading(true, "Chargement Films…");
+        networkLoadsInFlight.incrementAndGet();
         io.execute(() -> {
+          try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadVod(categoryId))) {
                 return;
@@ -5691,11 +5978,15 @@ public class MainActivity extends Activity {
                                             + "(ou il est trop "
                                             + "volumineux).")
                                     + " Le direct reste utilisable ; "
-                                    + "réessaie en rouvrant l'onglet "
-                                    + "Films.");
+                                    + "réessaie avec Actualiser ou "
+                                    + "Connexion directe (secours) "
+                                    + "dans Mes sources.");
                     if (onDone != null) onDone.run();
                 });
             }
+          } finally {
+            onNetworkLoadFinished();
+          }
         });
     }
 
@@ -5782,7 +6073,9 @@ public class MainActivity extends Activity {
         }
         catalogSectionBegin(CatalogLoadProgress.SERIES);
         setLoading(true, "Chargement Séries…");
+        networkLoadsInFlight.incrementAndGet();
         io.execute(() -> {
+          try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadSeries(categoryId))) {
                 return;
@@ -5841,11 +6134,15 @@ public class MainActivity extends Activity {
                                             + "(ou il est trop "
                                             + "volumineux).")
                                     + " Le direct reste utilisable ; "
-                                    + "réessaie en rouvrant l'onglet "
-                                    + "Séries.");
+                                    + "réessaie avec Actualiser ou "
+                                    + "Connexion directe (secours) "
+                                    + "dans Mes sources.");
                     if (onDone != null) onDone.run();
                 });
             }
+          } finally {
+            onNetworkLoadFinished();
+          }
         });
     }
 
@@ -8443,7 +8740,8 @@ public class MainActivity extends Activity {
      * s'affichent, avec un message indiquant la partie indisponible.
      * Échec total = exception claire en français.
      */
-    private FreeSource.MergeResult loadFreeSourceParts(int generation)
+    private FreeSource.MergeResult loadFreeSourceParts(
+            int generation, int maxAttempts)
             throws Exception {
         List<FreeSource.Part> parts = new ArrayList<>();
         int index = 0;
@@ -8463,7 +8761,9 @@ public class MainActivity extends Activity {
             try {
                 M3uParser.Result r = CatalogFetch.withRetry(
                         "Direct", stage,
-                        CatalogFetch.MAX_ATTEMPTS_OPTIONAL,
+                        Math.max(1, Math.min(
+                                CatalogFetch.MAX_ATTEMPTS_OPTIONAL,
+                                maxAttempts)),
                         catalogLive[CatalogLoadProgress.DIRECT],
                         () -> !loadGate.isCurrent(generation),
                         catalogFetchListener, (attempt, max) -> {
@@ -8825,11 +9125,10 @@ public class MainActivity extends Activity {
         labels.add(previewEnabled()
                 ? "◉ Aperçu des chaînes : activé (toucher pour désactiver)"
                 : "○ Aperçu des chaînes : désactivé (toucher pour activer)");
+        labels.add("🛟 Connexion directe (secours, sans cache)");
+        labels.add("⚠ Journal de connexion");
         if (new java.io.File(getFilesDir(), "crash.txt").exists()) {
             labels.add("⚠ Journal de plantage");
-        }
-        if (new java.io.File(getFilesDir(), "catalogue.txt").exists()) {
-            labels.add("⚠ Journal du catalogue");
         }
         labels.add("⟳ Vérifier les mises à jour (version "
                 + installedVersionName() + ")");
@@ -8859,12 +9158,16 @@ public class MainActivity extends Activity {
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
+                    if (chosen.contains("Connexion directe")) {
+                        startRescueConnection();
+                        return;
+                    }
                     if (chosen.contains("Journal de plantage")) {
                         showCrashJournal();
                         return;
                     }
-                    if (chosen.contains("Journal du catalogue")) {
-                        showCatalogJournal();
+                    if (chosen.contains("Journal de connexion")) {
+                        showDiagnosticJournal();
                         return;
                     }
                     showSourceActionsDialog(sources.get(which - 1));
@@ -8875,23 +9178,87 @@ public class MainActivity extends Activity {
     }
 
 
-    /** Journal catalogue sanitisé : section, étape, essai, durée,
-     *  erreur — aucun serveur, aucune URL, aucun identifiant. */
-    private void showCatalogJournal() {
-        String text = "Aucun journal.";
+    /** Texte du journal de connexion, sanitisé et exportable
+     *  (1.6.31) : version, type d'appareil/source, étapes,
+     *  durées, erreurs — jamais identifiant, URL complète
+     *  ni MAC (DiagnosticLog). */
+    private String diagnosticJournalText() {
+        String text = "";
         try {
             java.io.File f = new java.io.File(getFilesDir(),
                     "catalogue.txt");
-            text = new String(java.nio.file.Files.readAllBytes(
-                    f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            if (text.length() > 6000) {
-                text = "…" + text.substring(text.length() - 6000);
+            if (f.isFile()) {
+                text = new String(java.nio.file.Files
+                        .readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
             }
         } catch (Throwable ignored) {}
+        String device = isPhoneLayout() ? "smartphone"
+                : isSafeStartup() ? "boîtier/TV ou appareil faible"
+                : "tablette/autre";
+        String type = active == null ? "-"
+                : FreeSource.isFreeType(active.type)
+                        ? "gratuit" : active.type;
+        return DiagnosticLog.exportText(installedVersionName(),
+                device, type, text);
+    }
+
+    /** Journal visible et exportable : lecture à l'écran,
+     *  partage (texte) ou copie. Accessible depuis l'écran
+     *  connexion, Mes sources et le dialogue d'échec. */
+    private void showDiagnosticJournal() {
+        final String text = diagnosticJournalText();
+        ScrollView scroll = new ScrollView(this);
+        TextView view = makeLabel(text, 13, TEXT);
+        view.setTextIsSelectable(true);
+        view.setPadding(dp(20), dp(16), dp(20), dp(16));
+        scroll.addView(view);
         new AlertDialog.Builder(this)
-                .setTitle("Journal du catalogue")
-                .setMessage(text)
-                .setPositiveButton("Fermer", null)
+                .setTitle("Journal de connexion")
+                .setView(scroll)
+                .setPositiveButton("Partager / exporter",
+                        (d, w) -> {
+                            Intent send = new Intent(
+                                    Intent.ACTION_SEND);
+                            send.setType("text/plain");
+                            send.putExtra(Intent.EXTRA_SUBJECT,
+                                    "Donbonbon TV — journal "
+                                            + "de connexion");
+                            send.putExtra(Intent.EXTRA_TEXT,
+                                    text);
+                            try {
+                                startActivity(Intent
+                                        .createChooser(send,
+                                                "Exporter le "
+                                                        + "journal"));
+                            } catch (Throwable e) {
+                                Toast.makeText(this,
+                                        "Aucune application "
+                                                + "de partage "
+                                                + "disponible.",
+                                        Toast.LENGTH_LONG)
+                                        .show();
+                            }
+                        })
+                .setNeutralButton("Copier", (d, w) -> {
+                    android.content.ClipboardManager clipboard =
+                            (android.content.ClipboardManager)
+                                    getSystemService(
+                                            CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(
+                                android.content.ClipData
+                                        .newPlainText(
+                                                "Journal Donbonbon",
+                                                text));
+                        Toast.makeText(this,
+                                "Journal copié (sans "
+                                        + "identifiant ni "
+                                        + "adresse).",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Fermer", null)
                 .show();
     }
 
@@ -8904,7 +9271,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
         new AlertDialog.Builder(this)
                 .setTitle("Journal de plantage")
-                .setMessage(text)
+                .setMessage(DiagnosticLog.sanitize(text))
                 .setPositiveButton("Fermer", null)
                 .show();
     }

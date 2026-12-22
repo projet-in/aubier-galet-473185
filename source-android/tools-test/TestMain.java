@@ -112,6 +112,7 @@ public class TestMain {
         testStalker1629();
         testPerf1629();
         testWatchdog1630();
+        testSecoursJournal1631();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -795,7 +796,7 @@ public class TestMain {
                 main.contains("setHeaderSource(active.displayLabel())")
                         && main.contains("setHeaderSource(free.displayLabel())"));
         check("Gratuit UI: chargement borné, échec partiel non fatal",
-                main.contains("loadFreeSourceParts(generation)")
+                main.contains("loadFreeSourceParts(generation,")
                         && main.contains("FreeSource.Part.failure(spec)")
                         && main.contains("64L * 1024 * 1024"));
     }
@@ -1621,32 +1622,35 @@ public class TestMain {
         List<CatalogRows.Row> rows = CatalogRows.build(displayed,
                 java.util.Arrays.asList(c), java.util.Arrays.asList(b),
                 null);
-        check("Rangées: Récemment/Favoris/Récents puis catégories",
-                rows.size() == 6
-                        && rows.get(0).title.equals("Récemment ajoutés")
-                        && rows.get(1).title.equals("Favoris")
-                        && rows.get(2).title.equals("Récents")
-                        && rows.get(3).title.equals("Action")
-                        && rows.get(4).title.equals("Autres")
-                        && rows.get(5).title.equals("Drame"));
+        check("Rangées 1.6.31: Ajoutés récemment, catégories, "
+                        + "Favoris/Récents, fourre-tout supprimé",
+                rows.size() == 5
+                        && rows.get(0).title.equals(
+                                "Ajoutés récemment")
+                        && rows.get(1).title.equals("Action")
+                        && rows.get(2).title.equals("Drame")
+                        && rows.get(3).title.equals("Favoris")
+                        && rows.get(4).title.equals("Récents"));
         check("Rangées: récents triés par date d'ajout décroissante",
                 rows.get(0).items.size() == 3
                         && rows.get(0).items.get(0) == b
                         && rows.get(0).items.get(1) == c
                         && rows.get(0).items.get(2) == a);
         check("Rangées: catégorie dans l'ordre d'affichage",
-                rows.get(3).items.size() == 2
-                        && rows.get(3).items.get(0) == a
-                        && rows.get(3).items.get(1) == b);
+                rows.get(1).items.size() == 2
+                        && rows.get(1).items.get(0) == a
+                        && rows.get(1).items.get(1) == b);
 
         // Favori hors liste affichée : exclu de la rangée.
         Channel hors = film("Hors", "Action", 0);
         List<CatalogRows.Row> rows2 = CatalogRows.build(displayed,
                 java.util.Arrays.asList(hors, a), null, null);
         check("Rangées: favoris restreints aux éléments affichés",
-                rows2.get(1).title.equals("Favoris")
-                        && rows2.get(1).items.size() == 1
-                        && rows2.get(1).items.get(0) == a);
+                rows2.get(rows2.size() - 1).title.equals("Favoris")
+                        && rows2.get(rows2.size() - 1).items.size()
+                                == 1
+                        && rows2.get(rows2.size() - 1).items.get(0)
+                                == a);
 
         // Recherche/catégorie : une seule rangée de résultats.
         List<CatalogRows.Row> single = CatalogRows.build(displayed,
@@ -2307,7 +2311,7 @@ public class TestMain {
                         && main.contains("detailLabel("));
         check("Structure: journal catalogue sanitisé consultable",
                 main.contains("catalogue.txt")
-                        && main.contains("Journal du catalogue")
+                        && main.contains("Journal de connexion")
                         && main.contains("CatalogFetch.logLine("));
         check("Structure: EPG et mise à jour différés après catalogue",
                 main.contains("pendingEpgLoad")
@@ -2319,7 +2323,7 @@ public class TestMain {
                         && xtream.contains("READ_TIMEOUT_MS")
                         && xtream.contains("withRetry"));
         check("Structure: source gratuite bornée par playlist",
-                main.contains("loadFreeSourceParts(generation)")
+                main.contains("loadFreeSourceParts(generation,")
                         && main.contains("source gratuite : ")
                         && main.contains("MAX_ATTEMPTS_OPTIONAL"));
         check("Structure: annulation transmise aux requêtes",
@@ -2599,7 +2603,7 @@ public class TestMain {
                 main.contains("CatalogCacheCodec.isFresh(")
                         && main.contains("CatalogRestorePolicy.decide(")
                         && main.contains(
-                                "loadGate.downgradeToBackground(generation)")
+                                "downgradeToBackground(")
                         && main.contains("forceSectionRefresh = true")
                         && main.contains("cacheFreshHours()"));
         check("Démarrage 1.6.12: cache/index/chrome protégés, journal",
@@ -3811,7 +3815,7 @@ public class TestMain {
                         && player.contains("demarrage lecture impossible"));
         check("Boîtier 1.6.18: journal mode sanitisé sans URL",
                 main.contains("demarrage-connexion mode=")
-                        && main.contains("sur-cache-sequentiel-refresh-differe"));
+                        && main.contains("sur-cache-sequentiel"));
         check("Boîtier 1.6.18: MAJ différée pendant arrière-plan",
                 main.contains("loadGate.isBackground()"));
     }
@@ -4412,16 +4416,16 @@ public class TestMain {
                 "|IT| Commedia", "AR| Drame", "Action");
         java.util.List<String> sorted =
                 CategoryLanguageSort.sorted(input);
-        check("Catégories langue 1.6.24: ordre groupes",
+        check("Catégories langue 1.6.31: ordre FR>IT>AR>autres",
                 sorted.equals(java.util.Arrays.asList(
                         "[FR] Tous",
                         "|FR| Action", "FR| Drame",
                         "Français - Policier",
-                        "Action", "Comédie",
                         "|IT| Azione", "|IT| Commedia",
                         "Italien - Drame",
                         "|AR| Action", "AR| Drame",
                         "Arabe - Drame",
+                        "Action", "Comédie",
                         "EN| Action", "[EN] Comedy", "ES| Drama")));
         check("Catégories langue 1.6.24: détection préfixes",
                 "francais".equals(CategoryLanguageSort.languageOf("[FR] Action"))
@@ -4684,7 +4688,7 @@ public class TestMain {
                 java.nio.file.Path.of("app/src/main/java/be/"
                         + "donbonbon/tv/MainActivity.java"));
         check("Restore 1.6.27 UI: cache lu même boîtier sûr, avant réseau",
-                main.contains("if (!hadCatalog) {")
+                main.contains("if (!hadCatalog && !rescue) {")
                         && !main.contains("!hadCatalog && !safeStartup")
                         && main.contains("applyCachedCatalogData(cached")
                         && main.contains("hideBlockingOverlay();"));
@@ -5505,9 +5509,139 @@ public class TestMain {
                         && main.contains("\"Utiliser le cache\"")
                         && main.contains("\"Mes sources\"")
                         && main.contains("loadingCancelButton")
-                        && main.contains("autoRetryAllowed(")
+                        && main.contains("sectionAutoRetryAllowed(")
                         && !net.contains("http.keepAlive")
                         && net.contains("\"Connection\", \"close\""));
+    }
+
+    /** 1.6.31 : secours direct, journal sanitisé exportable,
+     *  budgets par phase, anti-chevauchement, rangées. */
+    private static void testSecoursJournal1631() throws Exception {
+        // Sanitisation : URL, identifiants, MAC, IP, jeton.
+        String dirty = "echec http://serveur.exemple:8080/"
+                + "player_api.php?username=alice&password=secret123"
+                + " mac=00:1A:79:12:34:56 ip 192.168.1.20:8080"
+                + " Authorization: Basic YWxpY2U6c2VjcmV0"
+                + " token=abcdef0123456789abcdef0123456789"
+                + " user:pass@hote.exemple http=503 duree_ms=1200";
+        String clean = be.donbonbon.tv.DiagnosticLog
+                .sanitize(dirty);
+        check("Journal 1.6.31: aucun secret/URL/MAC/IP",
+                !clean.contains("alice")
+                        && !clean.contains("secret123")
+                        && !clean.contains("serveur.exemple")
+                        && !clean.contains("00:1A:79")
+                        && !clean.contains("192.168")
+                        && !clean.contains("YWxpY2U6")
+                        && !clean.contains("abcdef0123456789")
+                        && clean.contains("http=503")
+                        && clean.contains("duree_ms=1200"));
+        String export = be.donbonbon.tv.DiagnosticLog.exportText(
+                "1.6.31", "boîtier/TV", "xtream", dirty);
+        check("Journal 1.6.31: export borné et sanitisé",
+                export.contains("Version : 1.6.31")
+                        && export.contains("Sans identifiant")
+                        && !export.contains("secret123")
+                        && export.length()
+                                <= be.donbonbon.tv.DiagnosticLog
+                                        .MAX_EXPORT_CHARS + 500);
+        // Anti-boucle : plus aucun réessai auto après échec.
+        check("Anti-boucle 1.6.31: section en échec jamais "
+                        + "relancée automatiquement",
+                !be.donbonbon.tv.LoadWatchdog
+                        .sectionAutoRetryAllowed(1_000L)
+                        && be.donbonbon.tv.LoadWatchdog
+                                .sectionAutoRetryAllowed(0L));
+        // Fourre-tout rangées.
+        check("Rangées 1.6.31: détection fourre-tout",
+                CatalogRows.isCatchAllCategory("Autres")
+                        && CatalogRows.isCatchAllCategory("Autre")
+                        && CatalogRows.isCatchAllCategory(
+                                "[FR] Tous")
+                        && CatalogRows.isCatchAllCategory(
+                                "FR| Tous les films")
+                        && CatalogRows.isCatchAllCategory(
+                                "[FR] Autres films")
+                        && CatalogRows.isCatchAllCategory(
+                                "Sans catégorie")
+                        && CatalogRows.isCatchAllCategory("")
+                        && !CatalogRows.isCatchAllCategory(
+                                "[FR] Action")
+                        && !CatalogRows.isCatchAllCategory(
+                                "Autres mondes")
+                        && !CatalogRows.isCatchAllCategory(
+                                "Comédie"));
+        // Toutes catégories présentes, ordre FR>IT>AR>autres,
+        // fourre-tout tout catalogue supprimé.
+        java.util.List<Channel> films = new java.util.ArrayList<>();
+        String[] groups = {"[EN] Comedy", "AR| Drame",
+                "|IT| Azione", "[FR] Action", "[FR] Tous",
+                "Autres", "Comédie", "FR| Drame"};
+        for (int i = 0; i < groups.length; i++) {
+            films.add(film("Film" + i, groups[i],
+                    1_700_000_000_000L + i));
+        }
+        List<CatalogRows.Row> rows = CatalogRows.build(films,
+                null, null, null);
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (CatalogRows.Row r : rows) titles.add(r.title);
+        check("Rangées 1.6.31: Ajoutés récemment puis "
+                        + "FR>IT>AR>autres, sans fourre-tout",
+                titles.equals(java.util.Arrays.asList(
+                        "Ajoutés récemment", "[FR] Action",
+                        "FR| Drame", "|IT| Azione", "AR| Drame",
+                        "Comédie", "[EN] Comedy")));
+        // Fourre-tout seul conservé (pas d'écran vide).
+        List<CatalogRows.Row> only = CatalogRows.build(
+                java.util.Arrays.asList(
+                        film("Solo", "Autres", 0)),
+                null, null, null);
+        check("Rangées 1.6.31: fourre-tout seul conservé",
+                only.size() == 1
+                        && only.get(0).title.equals("Autres"));
+        // Structure UI/connexion.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/XtreamClient.java"));
+        String stalker = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/StalkerClient.java"));
+        check("Secours 1.6.31: bouton écran connexion + "
+                        + "sources, sans cache, 1 essai",
+                main.contains("loadingRescueButton")
+                        && main.contains("startRescueConnection()")
+                        && main.contains(
+                                "secours-direct-sans-cache")
+                        && main.contains("rescue ? 1")
+                        && xtream.contains("int maxAttempts"));
+        check("Journal 1.6.31: bouton écran connexion, "
+                        + "partage/copie, sanitisation écriture",
+                main.contains("loadingJournalButton")
+                        && main.contains("showDiagnosticJournal()")
+                        && main.contains("Partager / exporter")
+                        && main.contains("DiagnosticLog.sanitize"));
+        check("Watchdog 1.6.31: budgets par phase, "
+                        + "anti-chevauchement, cache frais sans "
+                        + "reconnexion",
+                main.contains("armWatchdogPhase(\"cache\"")
+                        && main.contains(
+                                "armWatchdogPhase(\"connexion\"")
+                        && main.contains(
+                                "armWatchdogPhase(\"catalogue\"")
+                        && main.contains("networkLoadsInFlight")
+                        && main.contains(
+                                "pendingLoadAfterCurrent")
+                        && main.contains(
+                                "aucune reconnexion automatique")
+                        && main.contains(
+                                "sectionAutoRetryAllowed("));
+        check("Séquentiel 1.6.31: Stalker genres/pages "
+                        + "séquentiels si parallelism=1",
+                stalker.contains("boolean sequential")
+                        && stalker.contains("sequential ? 1"));
     }
 
 }

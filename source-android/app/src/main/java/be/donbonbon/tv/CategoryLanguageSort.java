@@ -13,10 +13,10 @@ import java.util.Map;
  * « Toutes les catégories » reste en tête (géré par
  * l'appelant), puis les catégories françaises « Tous »
  * (ex. « [FR] Tous »), les autres catégories françaises,
- * les catégories sans langue détectée (souvent françaises
- * chez le fournisseur : « Action », « Comédie »…), puis
- * l'italien regroupé, l'arabe regroupé, et les autres
- * langues regroupées par langue (jamais mélangées).
+ * puis l'italien regroupé, l'arabe regroupé, et les autres
+ * catégories (sans langue détectée, puis autres langues
+ * regroupées par langue, jamais mélangées).
+ * Ordre demandé 1.6.31 : FR > IT > AR > autres.
  * Dans chaque groupe : ordre alphabétique stable
  * (insensible aux accents/casse).
  *
@@ -32,9 +32,12 @@ public final class CategoryLanguageSort {
 
     public static final int TIER_FRENCH_ALL = 0;
     public static final int TIER_FRENCH = 1;
-    public static final int TIER_UNKNOWN = 2;
-    public static final int TIER_ITALIAN = 3;
-    public static final int TIER_ARABIC = 4;
+    public static final int TIER_ITALIAN = 2;
+    public static final int TIER_ARABIC = 3;
+    /** Sans langue détectée : dans « autres » (1.6.31,
+     *  ordre FR > IT > AR > autres), avant les langues
+     *  explicitement autres. */
+    public static final int TIER_UNKNOWN = 4;
     public static final int TIER_OTHER = 5;
 
     /** Code/nom normalisé -> langue canonique (libellé FR). */
