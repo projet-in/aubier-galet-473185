@@ -63,13 +63,20 @@ button.favBtn[aria-pressed="true"]{background:#4a3517;color:#ffc53d;border:1px s
 .progress{height:5px;background:#3a2e23;border-radius:99px;margin-top:6px;overflow:hidden}
 .progress i{display:block;height:100%;background:var(--acc)}
 .resumeLine{color:var(--acc2);font-size:12.5px;margin-top:3px;font-weight:600}
-/* 1.6.22 : dialogue Reprendre / Depuis le début / Annuler, par-dessus la fiche série */
+/* 1.6.23 : dialogue reprise série (4 choix + Annuler) et menu navigation, par-dessus la fiche série */
 #modalResume{z-index:85;align-items:center}
 #modalResume .sheet{max-width:520px;border-radius:18px;margin:0 12px}
 #resumeMeta{color:var(--mut);font-size:14px;line-height:1.45}
 .resumeActions{display:flex;flex-direction:column;gap:10px;margin-top:16px}
 .resumeActions button{width:100%;padding:15px 16px;font-size:16px;text-align:left;min-height:52px}
 .resumeActions button:focus{outline:3px solid var(--acc2);outline-offset:2px}
+.resumeActions button[hidden]{display:none}
+#modalMenu{z-index:84;align-items:center}
+#modalMenu .sheet{max-width:520px;border-radius:18px;margin:0 12px}
+.menuActions{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.menuActions button{width:100%;padding:14px 16px;font-size:16px;text-align:left;min-height:52px}
+.menuActions button:focus,.seasons button:focus,#epList .epItem:focus{outline:3px solid var(--acc2);outline-offset:2px}
+.menuActions button.on{background:var(--acc);color:#fff;font-weight:700}
 #favToast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));z-index:80;background:#2c231c;border:1px solid var(--acc);color:var(--txt);padding:10px 16px;border-radius:999px;font-size:14px;box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:92vw;text-align:center}
 #favToast[hidden]{display:none}
 .card{background:var(--card);border-radius:var(--rad);padding:16px;margin-bottom:12px}
@@ -345,8 +352,9 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.22</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.23</span></h1>
   <div class="headIcons">
+    <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
     <button id="btnHelpM" aria-label="Aide">?</button>
@@ -354,6 +362,7 @@ main{max-width:none;padding:12px 28px 64px}
   </div>
   <div id="srcName">Aucune source</div>
   <div class="row">
+    <button id="btnMenu" class="ghost small" aria-haspopup="dialog">☰ Menu</button>
     <button id="btnSources" class="primary small">Mes sources</button>
     <button id="btnReload" class="small">↻ Actualiser</button>
     <button id="btnHelp" class="ghost small">Installer sur iPhone / Aide</button>
@@ -510,12 +519,28 @@ main{max-width:none;padding:12px 28px 64px}
   <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
 </div></div>
 
+<div class="modal" id="modalMenu" role="dialog" aria-modal="true" aria-labelledby="menuTitle"><div class="sheet">
+  <h2 id="menuTitle">Menu</h2>
+  <nav class="menuActions" aria-label="Menu principal">
+    <button id="btnMenuLive" data-menu="live">📺 Chaînes</button>
+    <button id="btnMenuMovies" data-menu="movies">🎬 Films</button>
+    <button id="btnMenuSeries" data-menu="series">📚 Séries</button>
+    <button id="btnMenuFav" data-menu="fav">★ Favoris</button>
+    <button id="btnMenuRecent" data-menu="recent">↺ Récents</button>
+    <button id="btnMenuSources" data-menu="sources">🗂️ Sources</button>
+    <button id="btnMenuSettings" data-menu="settings">⚙️ Paramètres (sources)</button>
+    <button id="btnMenuQuit" data-menu="quit" class="ghost">✕ Quitter le menu</button>
+  </nav>
+</div></div>
+
 <div class="modal" id="modalResume" role="alertdialog" aria-modal="true" aria-labelledby="resumeTitle" aria-describedby="resumeMeta"><div class="sheet">
   <h2 id="resumeTitle"></h2>
   <div id="resumeMeta"></div>
   <div class="resumeActions">
     <button id="btnResumeGo" class="primary"></button>
+    <button id="btnResumeEpisodeStart" hidden></button>
     <button id="btnResumeStart"></button>
+    <button id="btnResumeChoose" hidden></button>
     <button id="btnResumeCancel" class="ghost">Annuler</button>
   </div>
 </div></div>
@@ -534,7 +559,7 @@ main{max-width:none;padding:12px 28px 64px}
   <h2>Direct et rangées</h2>
   <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
   <h2>Favoris, récents et reprise</h2>
-  <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> (de la série : S1E1) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil.</p>
+  <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> ou <b>Annuler</b> ; pour une série commencée : <b>Reprendre S..E.. à mm:ss</b>, <b>Reprendre S..E.. depuis le début</b>, <b>Depuis le début de la série (S1E1)</b>, <b>Choisir une saison / un épisode</b> (fiche, sans lecture) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil. Le bouton <b>☰ Menu</b> (ou la touche Menu) ouvre Chaînes/Films/Séries/Favoris/Récents/Sources/Paramètres : flèches + OK, Retour/Échap ferme le menu et rend le focus.</p>
   <h2>Reprise rapide</h2>
   <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
   <h2>Limites Safari (iPhone)</h2>
@@ -1473,8 +1498,10 @@ function purgeSourceFavRecents(favs,recents,sourceId){
     recents:(recents||[]).filter(function(r){return r&&r.sourceId!==sourceId;})};
 }
 
-/* --- Dialogue reprise (1.6.22) : recliquer un film, un épisode ou
-   une série commencée propose Reprendre / Depuis le début / Annuler.
+/* --- Dialogue reprise (1.6.23) : recliquer un film ou un épisode
+   commencé propose Reprendre / Depuis le début / Annuler (film
+   inchangé) ; une série commencée propose en plus Reprendre
+   l'épisode en cours depuis son début et Choisir saison/épisode.
    Jamais au tout début (<10 s) ni quasi fini (>=95 % ou 30 dernières
    secondes) : cleanPosition renvoie 0, lecture directe du début.
    Persistance par source : seuls les récents de la source active
@@ -1595,14 +1622,36 @@ function clearSeriesResume(recents,sourceId,group){
 }
 function resumeDialogLabels(kind,choice,firstSE){
   var se=formatSE(choice&&choice.season,choice&&choice.episode);
+  var series=kind==="series";
   return{
     resume:"▶ Reprendre "+(kind!=="movie"&&se?se+" ":"")+
       "à "+formatClock(choice?choice.position:0),
-    start:kind==="series"?
+    episodeStart:series?
+      "↺ Reprendre "+(se?se+" ":"l’épisode en cours ")+"depuis le début":null,
+    start:series?
       "↺ Depuis le début de la série"+(firstSE?" ("+firstSE+")":""):
       kind==="episode"?"↺ Depuis le début de l’épisode":
       "↺ Depuis le début",
+    choose:series?"☰ Choisir une saison / un épisode":null,
     cancel:"Annuler"};
+}
+/* Ordre des choix du dialogue : série = 4 choix + Annuler,
+   film/épisode individuel inchangés (3 choix). */
+function resumeDialogActions(kind){
+  return kind==="series"?
+    ["resume","episodeStart","start","choose","cancel"]:
+    ["resume","start","cancel"];
+}
+/* Menu navigation (1.6.23) : destination initiale = vue courante,
+   déplacement bouclé (flèches/Tab) sans sortie du menu. */
+function menuInitialAction(tab,view){
+  if(view==="fav"||view==="recent")return view;
+  return (tab==="movies"||tab==="series")?tab:"live";
+}
+function menuNextIndex(count,current,dir){
+  if(!count||count<1)return -1;
+  if(current<0||current>=count)return dir<0?count-1:0;
+  return (current+(dir<0?-1:1)+count)%count;
 }
 
 if(typeof module!=="undefined"&&module.exports){
@@ -1636,7 +1685,9 @@ if(typeof module!=="undefined"&&module.exports){
     seriesResumeCandidate:seriesResumeCandidate,
     firstEpisodeEntry:firstEpisodeEntry,resumeChoiceFor:resumeChoiceFor,
     clearItemResume:clearItemResume,clearSeriesResume:clearSeriesResume,
-    resumeDialogLabels:resumeDialogLabels};
+    resumeDialogLabels:resumeDialogLabels,
+    resumeDialogActions:resumeDialogActions,
+    menuInitialAction:menuInitialAction,menuNextIndex:menuNextIndex};
 }
 </script>
 
@@ -3203,7 +3254,7 @@ function resumePositionFor(it){
   var r=recentEntryFor(it);
   return r?cleanPosition(r.position,r.duration):0;
 }
-/* --- Dialogue reprise (1.6.22) : focus initial sur Reprendre,
+/* --- Dialogue reprise (1.6.23) : focus initial sur Reprendre,
    tactile / clavier / télécommande (flèches + OK), Échap/Retour
    annule sans fermer la fiche série dessous. Annuler rend le focus
    à l'élément d'origine (ou à la liste d'épisodes si elle est
@@ -3220,11 +3271,16 @@ function resumeMetaText(choice){
 function showResumeDialog(opts){
   var ae=document.activeElement;
   resumeDialog={onResume:opts.onResume,onStart:opts.onStart,
+    onEpisodeStart:opts.onEpisodeStart,onChoose:opts.onChoose,
     returnFocus:(ae&&ae!==document.body&&document.contains(ae))?ae:null};
   $("resumeTitle").textContent=opts.title||"Reprendre ?";
   $("resumeMeta").textContent=opts.meta||"";
   $("btnResumeGo").textContent=opts.labels.resume;
+  $("btnResumeEpisodeStart").textContent=opts.labels.episodeStart||"";
+  $("btnResumeEpisodeStart").hidden=!opts.labels.episodeStart;
   $("btnResumeStart").textContent=opts.labels.start;
+  $("btnResumeChoose").textContent=opts.labels.choose||"";
+  $("btnResumeChoose").hidden=!opts.labels.choose;
   $("btnResumeCancel").textContent=opts.labels.cancel||"Annuler";
   $("modalResume").classList.add("open");
   try{$("btnResumeGo").focus({preventScroll:true});}
@@ -3250,13 +3306,19 @@ function hideResumeDialog(restoreFocus){
 }
 function cancelResumeDialog(){hideResumeDialog(true);}
 function chooseResume(which){
-  var d=hideResumeDialog(true);
+  /* Choisir saison/épisode : pas de restauration vers l'arrière-plan,
+     la fiche série dessous reçoit le focus (saison/épisode). */
+  var d=hideResumeDialog(which!=="choose");
   if(!d)return;
   if(which==="start"){if(d.onStart)d.onStart();}
+  else if(which==="episodeStart"){if(d.onEpisodeStart)d.onEpisodeStart();}
+  else if(which==="choose"){if(d.onChoose)d.onChoose();}
   else if(d.onResume)d.onResume();
 }
 $("btnResumeGo").onclick=function(){chooseResume("resume");};
+$("btnResumeEpisodeStart").onclick=function(){chooseResume("episodeStart");};
 $("btnResumeStart").onclick=function(){chooseResume("start");};
+$("btnResumeChoose").onclick=function(){chooseResume("choose");};
 $("btnResumeCancel").onclick=cancelResumeDialog;
 $("modalResume").addEventListener("click",function(ev){
   if(ev.target===$("modalResume"))cancelResumeDialog();
@@ -3268,7 +3330,9 @@ document.addEventListener("keydown",function(ev){
      code===10009||code===461||code===8){
     ev.preventDefault();ev.stopPropagation();cancelResumeDialog();return;
   }
-  var btns=[$("btnResumeGo"),$("btnResumeStart"),$("btnResumeCancel")];
+  var btns=[$("btnResumeGo"),$("btnResumeEpisodeStart"),
+    $("btnResumeStart"),$("btnResumeChoose"),$("btnResumeCancel")]
+    .filter(function(b){return b&&!b.hidden;});
   var idx=btns.indexOf(document.activeElement);
   if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39){
     ev.preventDefault();ev.stopPropagation();
@@ -3282,6 +3346,138 @@ document.addEventListener("keydown",function(ev){
     ev.preventDefault();ev.stopPropagation();
     btns[ev.shiftKey?(idx<=0?btns.length-1:idx-1):
       (idx<0||idx===btns.length-1?0:idx+1)].focus();
+  }
+},true);
+/* --- Menu navigation (1.6.23) : Chaînes/Films/Séries/Favoris/
+   Récents/Sources/Paramètres (sources, seul réglage web) / Quitter
+   le menu (équivalent web de Quitter). Focus initial visible sur la
+   destination courante, flèches (toutes directions) + Tab bouclent
+   dans le menu sans fuite de focus, OK valide, Retour/Échap ferme
+   et rend le focus à l'élément d'ouverture. --- */
+var MENU_ITEMS=[["live","btnMenuLive"],["movies","btnMenuMovies"],
+  ["series","btnMenuSeries"],["fav","btnMenuFav"],
+  ["recent","btnMenuRecent"],["sources","btnMenuSources"],
+  ["settings","btnMenuSettings"],["quit","btnMenuQuit"]];
+var menuOpen=false,menuReturnFocus=null;
+function menuButtons(){
+  return MENU_ITEMS.map(function(p){return $(p[1]);})
+    .filter(function(b){return !!b;});
+}
+function syncViewChips(){
+  document.querySelectorAll("#viewChips button").forEach(function(x){
+    x.classList.toggle("on",x.dataset.view===view);});
+}
+function setView(name){
+  view=name;shown=SHOWN_FIRST;syncViewChips();render();
+}
+function focusVisibleFirst(selectors){
+  for(var i=0;i<selectors.length;i++){
+    var el=document.querySelector(selectors[i]);
+    if(!el)continue;
+    var r=el.getBoundingClientRect?el.getBoundingClientRect():null;
+    if(r&&r.width<2&&r.height<2)continue;
+    try{el.focus();return el;}catch(e){}
+  }
+  return null;
+}
+function openMenu(){
+  if(menuOpen||loading)return;
+  if($("player").classList.contains("open"))return;
+  if(document.querySelector(".modal.open"))return;
+  var ae=document.activeElement;
+  menuReturnFocus=(ae&&ae!==document.body&&document.contains(ae))?ae:null;
+  var initial=menuInitialAction(tab,view),target=null;
+  MENU_ITEMS.forEach(function(p){
+    var b=$(p[1]);if(!b)return;
+    b.classList.toggle("on",p[0]===initial);
+    if(p[0]===initial)target=b;
+  });
+  menuOpen=true;
+  openModal("modalMenu");
+  target=target||menuButtons()[0];
+  if(target)try{target.focus({preventScroll:true});}
+    catch(e){try{target.focus();}catch(e2){}}
+}
+function closeMenu(restoreFocus){
+  if(!menuOpen)return;
+  menuOpen=false;
+  $("modalMenu").classList.remove("open");
+  modalReturnFocus=null;
+  var target=menuReturnFocus;menuReturnFocus=null;
+  if(restoreFocus&&target&&document.contains(target))
+    try{target.focus();}catch(e){}
+}
+function chooseMenu(action){
+  if(action==="quit"){closeMenu(true);return;}
+  if(action==="sources"||action==="settings"){
+    closeMenu(true);renderSources();openModal("modalSources");
+    focusVisibleFirst(["#modalSources .srcRow button",
+      "#btnImportSource","#btnFree"]);
+    return;
+  }
+  closeMenu(false);
+  if(action==="fav"||action==="recent"){
+    if(action==="recent"&&tab==="live")setTab("movies");
+    setView(action);
+    focusVisibleFirst(['#viewChips button[data-view="'+action+'"]',
+      '#tabs button[data-tab="'+tab+'"]',
+      '#bottomNav button[data-tab="'+tab+'"]']);
+  }else{
+    view="all";syncViewChips();setTab(action);
+    focusVisibleFirst(['#tabs button[data-tab="'+action+'"]',
+      '#bottomNav button[data-tab="'+action+'"]']);
+  }
+  if(window.scrollTo)try{window.scrollTo(0,0);}catch(e){}
+}
+MENU_ITEMS.forEach(function(p){
+  var b=$(p[1]);if(b)b.onclick=function(){chooseMenu(p[0]);};
+});
+$("btnMenu").onclick=openMenu;
+$("btnMenuM").onclick=openMenu;
+$("modalMenu").addEventListener("click",function(ev){
+  if(ev.target===$("modalMenu"))closeMenu(true);
+});
+document.addEventListener("focusin",function(ev){
+  if(!menuOpen)return;
+  var m=$("modalMenu");
+  if(ev.target&&m.contains&&!m.contains(ev.target)){
+    var btns=menuButtons();
+    var cur=btns.filter(function(b){
+      return b.classList&&b.classList.contains("on");})[0]||btns[0];
+    if(cur)try{cur.focus();}catch(e){}
+  }
+},true);
+document.addEventListener("keydown",function(ev){
+  var key=ev.key||"",code=ev.keyCode||ev.which||0;
+  if(menuOpen){
+    if(key==="Escape"||key==="BrowserBack"||key==="Backspace"||
+       code===10009||code===461||code===8){
+      ev.preventDefault();ev.stopPropagation();closeMenu(true);return;
+    }
+    var btns=menuButtons();if(!btns.length)return;
+    var idx=btns.indexOf(document.activeElement),dir=0;
+    if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39)dir=1;
+    else if(key==="ArrowUp"||key==="ArrowLeft"||code===38||code===37)dir=-1;
+    else if(key==="Tab"||code===9)dir=ev.shiftKey?-1:1;
+    else if(key==="Home"||code===36){
+      ev.preventDefault();ev.stopPropagation();btns[0].focus();return;}
+    else if(key==="End"||code===35){
+      ev.preventDefault();ev.stopPropagation();
+      btns[btns.length-1].focus();return;}
+    if(dir){
+      ev.preventDefault();ev.stopPropagation();
+      btns[menuNextIndex(btns.length,idx,dir)].focus();return;
+    }
+    if((key==="Enter"||key===" "||code===13)&&idx<0){
+      /* Focus égaré hors menu : OK ne valide rien dehors, on recadre. */
+      ev.preventDefault();ev.stopPropagation();btns[0].focus();
+    }
+    return;
+  }
+  if((key==="Menu"||key==="ContextMenu"||code===10133)&&!loading&&
+     !$("player").classList.contains("open")&&
+     !document.querySelector(".modal.open")){
+    ev.preventDefault();ev.stopPropagation();openMenu();
   }
 },true);
 /* Lecture demandée par l'utilisateur (film ou épisode individuel) :
@@ -3921,9 +4117,10 @@ function closePlayer(){
 
 /* ---------- Séries : saisons / épisodes ---------- */
 /* Série commencée recliquée : fiche série ouverte (épisodes chargés
-   si besoin), puis dialogue Reprendre S..E.. à mm:ss / Depuis le
-   début de la série (S1E1) / Annuler. Annuler laisse la fiche
-   épisodes ouverte pour choisir autre chose. */
+   si besoin), puis dialogue Reprendre S..E.. à mm:ss / Reprendre
+   S..E.. depuis le début / Depuis le début de la série (S1E1) /
+   Choisir une saison / un épisode / Annuler. Choisir et Annuler
+   laissent la fiche épisodes ouverte, sans lecture. */
 function playEpisodeChoice(group,entry,item,presetTime){
   var list,idx;
   if(entry){
@@ -3967,10 +4164,23 @@ function validateSeries(group){
       onResume:function(){
         playEpisodeChoice(group,resumeEntry,resumeItem,cand.position);
       },
+      onEpisodeStart:function(){
+        recents=clearItemResume(recents,activeId,resumeItem);
+        LS.set("recents",recents);
+        playEpisodeChoice(group,resumeEntry,resumeItem,0);
+      },
       onStart:function(){
         recents=clearSeriesResume(recents,activeId,group);
         LS.set("recents",recents);
         playEpisodeChoice(group,first,firstItem,0);
+      },
+      onChoose:function(){
+        if(cand.season!=null&&seasonsOf(group).indexOf(cand.season)>=0){
+          currentSeason=cand.season;showSeasonsKeep(group);
+        }
+        var target=document.querySelector("#seasonChips button.on")||
+          document.querySelector("#epList .epItem")||$("btnSeriesFav");
+        if(target)try{target.focus();}catch(e){}
       }});
   });
 }
@@ -4080,7 +4290,7 @@ function renderEpisodes(group){
   var ul=$("epList");ul.innerHTML="";
   var playables=eps.map(function(e){return e.item;});
   eps.forEach(function(e,i){
-    var li=document.createElement("li");li.className="item epItem";
+    var li=document.createElement("li");li.className="item epItem";li.tabIndex=0;li.setAttribute("role","button");
     var label=e.episode!=null?("E"+(e.episode<10?"0":"")+e.episode):"Épisode";
     var title=e.epTitle||cleanTitle(e.item.name.replace(group.name,""))||e.item.name;
     var epRecent=recentEntryFor(e.item);
@@ -4094,6 +4304,13 @@ function renderEpisodes(group){
     annotateEpisode(group,e);
     li.addEventListener("click",function(){
       requestPlayItem(e.item,playables,i);});
+    li.addEventListener("keydown",function(ev){
+      if(ev.target&&ev.target!==li)return; /* étoile favori : natif */
+      if(ev.key==="Enter"||ev.key===" "||ev.keyCode===13){
+        ev.preventDefault();ev.stopPropagation();
+        requestPlayItem(e.item,playables,i);
+      }
+    });
     ul.appendChild(li);
   });
   if(!eps.length)$("seriesStatus").textContent="Aucun épisode dans cette saison.";
@@ -4113,6 +4330,7 @@ function openModal(id){
   $(id).classList.add("open");
 }
 function closeModals(){
+  menuOpen=false;menuReturnFocus=null;
   if(resumeDialog){resumeDialog=null;
     $("modalResume").classList.remove("open");}
   var wasOpen=!!document.querySelector(".modal.open");
@@ -4393,10 +4611,7 @@ $("btnHelpM").onclick=function(){openModal("modalHelp");};
 $("btnHeroClose").onclick=function(){document.body.classList.remove("heroOpen");};
 $("viewChips").addEventListener("click",function(ev){
   var b=ev.target.closest("button[data-view]");if(!b)return;
-  view=b.dataset.view;shown=SHOWN_FIRST;
-  document.querySelectorAll("#viewChips button").forEach(function(x){
-    x.classList.toggle("on",x===b);});
-  render();
+  setView(b.dataset.view);
 });
 var iaTimer=null;
 function filtersChanged(reloadIA){
@@ -4466,7 +4681,7 @@ document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
 });
 document.querySelectorAll(".modal").forEach(function(m){
-  if(m.id==="modalResume")return;
+  if(m.id==="modalResume"||m.id==="modalMenu")return;
   m.addEventListener("click",function(ev){if(ev.target===m)closeModals();});
 });
 /* Aperçu Direct : boutons, événements vidéo, arrêt si onglet caché. */
@@ -4544,7 +4759,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=22",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=23",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
