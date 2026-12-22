@@ -552,7 +552,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.32</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.33</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -679,7 +679,7 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <p style="color:var(--mut)">La source gratuite est séparée de tes sources personnelles : tu ne vois que le catalogue de la source active. Tes identifiants restent sur cet appareil et ne sont envoyés qu’au serveur que tu choisis.</p>
   <div id="srcList"></div>
   <div class="rescueBox"><h2>Dépannage connexion</h2>
-  <p style="color:var(--mut)">Si la connexion boucle ou si le cache gêne : à zéro du compte à rebours, tout s’arrête sans redémarrage automatique (choix cache, secours, sources, journal). La connexion directe de secours ignore le cache, ne lance aucune actualisation arrière-plan et ne réessaie pas automatiquement. Le journal ne contient ni adresse, ni identifiant, ni mot de passe, ni MAC.</p>
+  <p style="color:var(--mut)">Si la connexion boucle ou si le cache gêne : à zéro du compte à rebours, tout s’arrête sans redémarrage automatique (choix cache, secours, sources, journal). La connexion directe de secours ignore le cache existant au départ, ne lance aucune actualisation automatique et ne réessaie pas automatiquement ; si elle réussit, le catalogue frais est enregistré en local pour la réouverture sans reconnexion. Le journal ne contient ni adresse, ni identifiant, ni mot de passe, ni MAC.</p>
   <button id="btnDirectRescue2" class="primary">⚡ Connexion directe (secours, sans cache)</button>
   <button id="btnJournal2" class="ghost">Journal de connexion (visible / exportable)</button></div>
   <div class="importBox">
@@ -820,9 +820,9 @@ li.item.selected,.cardItem.selected{border-color:#f5821f;outline:3px solid #f582
   <h2>Favoris, récents et reprise</h2>
   <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> ou <b>Annuler</b> ; pour une série commencée : <b>Reprendre S..E.. à mm:ss</b>, <b>Reprendre S..E.. depuis le début</b>, <b>Depuis le début de la série (S1E1)</b>, <b>Choisir une saison / un épisode</b> (fiche, sans lecture) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil. Le bouton <b>☰ Menu</b> (ou la touche Menu) ouvre Chaînes/Films/Séries/Favoris/Récents/Sources/Paramètres : flèches + OK, Retour/Échap ferme le menu et rend le focus.</p>
   <h2>Dépannage connexion</h2>
-  <p>Si la connexion semble boucler, <b>⚡ Connexion directe (secours)</b> (en-tête, menu, Mes sources ou écran de chargement) repart en direct : cache catalogue ignoré et effacé pour cette source, aucune actualisation arrière-plan, aucun réessai automatique. Le <b>Journal</b> montre les étapes sans identifiants et peut être copié ou exporté en .txt pour le dépannage. Le compte à rebours de connexion est conservé : à zéro, la connexion s’arrête et ne recommence jamais toute seule — tu choisis cache, secours, sources ou journal. Après un chargement interrompu, rien ne repart tout seul à la réouverture (anti-boucle) : même choix manuel.</p>
+  <p>Si la connexion semble boucler, <b>⚡ Connexion directe (secours)</b> (en-tête, menu, Mes sources ou écran de chargement) repart en direct : cache catalogue ignoré et effacé au départ pour cette source, aucune actualisation automatique, aucun réessai automatique ; en cas de succès, le catalogue frais remplace le cache local. Le <b>Journal</b> montre les étapes sans identifiants et peut être copié ou exporté en .txt pour le dépannage. Le compte à rebours de connexion est conservé : à zéro, la connexion s’arrête et ne recommence jamais toute seule — tu choisis cache, secours, sources ou journal. Après un chargement interrompu, rien ne repart tout seul à la réouverture (anti-boucle) : même choix manuel.</p>
   <h2>Reprise rapide</h2>
-  <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
+  <p>Après un chargement, le catalogue et la session (sections chargées, dernière connexion vérifiée, jeton Stalker le cas échéant) sont gardés en <b>local sur cet appareil</b> : à la réouverture, le cache s’affiche tout de suite <b>sans aucune reconnexion automatique</b> et sans recharger les sections déjà chargées. Seul le bouton <b>Actualiser</b> (ou la connexion directe de secours, ou l’enregistrement d’une source) relance une connexion, une seule requête à la fois. Après un échec, un refus 401/403 ou un 429, une pause de protection (cooldown) bloque toute nouvelle tentative pendant un délai affiché, pour ne pas dégrader la connexion du fournisseur. Le mot de passe n’est pas mis dans le cache catalogue.</p>
   <h2>Limites Safari (iPhone)</h2>
   <p>• Les sources en <b>http non chiffré</b> et les serveurs qui n’autorisent pas les requêtes web (<b>CORS</b>) peuvent être <b>bloqués par Safari</b>, alors qu’ils marchent dans l’app Android. Ce n’est pas un bug de ta source : c’est une règle de sécurité du navigateur. Aucun proxy n’est utilisé, pour que tes identifiants ne passent jamais par un tiers.</p>
   <p>• Safari lit le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi</b> ne sont pas lus par Safari.</p>
@@ -1810,6 +1810,55 @@ function loadMarkerDecision(marker,now){
      direct ou non — arrêt et choix manuel cache/secours/sources. */
   return "stop";
 }
+/* --- Connexion protégée (1.6.33) : codes sanitisés, cooldown,
+   session/sections persistantes, fusion cache non destructive.
+   Fonctions pures : aucun identifiant, aucune adresse. --- */
+function errorCodeOf(e){
+  if(!e)return "unknown";
+  if(e.code==="http")return "http-"+(e.status||0);
+  if(e.code)return String(e.code).replace(/[^a-z0-9-]/gi,"-").toLowerCase();
+  if(e.name==="SyntaxError")return "invalid-response";
+  return "network";
+}
+function cooldownMsFor(e,retryAfterSec,fails){
+  var code=errorCodeOf(e),status=e&&e.status;
+  if(status===429||code==="http-429"){
+    var ra=+retryAfterSec;
+    if(isFinite(ra)&&ra>0)return Math.max(60000,Math.min(900000,ra*1000));
+    return 180000;
+  }
+  if(status===401||status===403||/^auth-/.test(code)||
+     code==="stalker-blocked")return 180000;
+  if(code==="cancelled"||code==="cooldown")return 0;
+  var f=Math.max(1,Math.min(4,fails||1));
+  return Math.min(300000,45000*Math.pow(2,f-1));
+}
+function cooldownRemainingMs(entry,now){
+  if(!entry||typeof entry.until!=="number")return 0;
+  return Math.max(0,entry.until-(now==null?Date.now():now));
+}
+function sectionCounts(catalog){
+  catalog=catalog||{};
+  return{live:Array.isArray(catalog.live)?catalog.live.length:0,
+    movies:Array.isArray(catalog.movies)?catalog.movies.length:0,
+    series:Array.isArray(catalog.series)?catalog.series.length:0};
+}
+function mergeCatalogForCache(nextCat,oldCat){
+  /* Une section vide du nouveau catalogue n'écrase jamais une
+     section chargée de l'ancien cache (sortie après Direct seul,
+     échec Films/Séries, secours partiel). */
+  var out={live:[],movies:[],series:[]};
+  ["live","movies","series"].forEach(function(k){
+    var next=nextCat&&Array.isArray(nextCat[k])?nextCat[k]:[];
+    var old=oldCat&&Array.isArray(oldCat[k])?oldCat[k]:[];
+    out[k]=next.length?next:old;
+  });
+  return out;
+}
+function sessionStateUsable(state,sourceId,fp){
+  return !!(state&&typeof state==="object"&&state.sourceId===sourceId&&
+    state.fp===fp&&state.sections&&typeof state.sections==="object");
+}
 
 /* --- Rangées Films/Séries complètes (1.6.29) ---
    Cause des catégories incomplètes en 1.6.28 : les rangées
@@ -2531,7 +2580,7 @@ function unscrubCacheSecrets(text,src){
   return out.split("\u0001u\u0001").join(src.user||"")
             .split("\u0001p\u0001").join(src.pass||"");
 }
-function encodeCatalogCache(catalog,src,now,iaState){
+function encodeCatalogCache(catalog,src,now,iaState,session){
   var groups=[],groupIdx={};
   function gi(g){
     g=g||"Sans catégorie";
@@ -2564,7 +2613,10 @@ function encodeCatalogCache(catalog,src,now,iaState){
       it.xtreamId==null?null:it.xtreamId,ext,extra];
   }
   return {v:1,sourceId:src?src.id:null,fp:sourceFingerprint(src),
-    savedAt:now||Date.now(),complete:!!((catalog.live||[]).length&&(catalog.movies||[]).length&&(catalog.series||[]).length),groups:groups,
+    savedAt:now||Date.now(),complete:!!((catalog.live||[]).length&&(catalog.movies||[]).length&&(catalog.series||[]).length),
+    sections:sectionCounts(catalog),
+    session:session?{authOkAt:session.authOkAt||null,
+      lastResult:session.lastResult||null}:null,groups:groups,
     catalog:{live:(catalog.live||[]).map(enc),
              movies:(catalog.movies||[]).map(enc),
              series:(catalog.series||[]).map(enc)},
@@ -2632,7 +2684,9 @@ function decodeCatalogCache(entry,src,buildUrl){
       items:catalog[kind].filter(function(it){return !!it.archiveId;})};
   }
   return {catalog:catalog,ia:{movies:iaFor("movies"),series:iaFor("series")},
-          savedAt:entry.savedAt};
+          savedAt:entry.savedAt,sections:sectionCounts(catalog),
+          session:(entry.session&&typeof entry.session==="object")?
+            entry.session:null};
 }
 
 /* Réessai intelligent (1.6.12) : on ne réessaie que ce qui a une
@@ -3157,7 +3211,10 @@ if(typeof module!=="undefined"&&module.exports){
     isCatchAllCategory:isCatchAllCategory,
     RECENT_ROW_TITLE:RECENT_ROW_TITLE,RECENT_ROW_MAX:RECENT_ROW_MAX,
     sanitizeLogText:sanitizeLogText,journalExportText:journalExportText,
-    loadMarkerDecision:loadMarkerDecision,
+    loadMarkerDecision:loadMarkerDecision,errorCodeOf:errorCodeOf,
+    cooldownMsFor:cooldownMsFor,cooldownRemainingMs:cooldownRemainingMs,
+    sectionCounts:sectionCounts,mergeCatalogForCache:mergeCatalogForCache,
+    sessionStateUsable:sessionStateUsable,
     rowCounterLabel:rowCounterLabel,rowRangeNext:rowRangeNext,
     rowRangePrev:rowRangePrev,rowRangeAround:rowRangeAround,
     sortAsync:sortAsync,
@@ -3259,7 +3316,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null, loadDeadlineAt=0, loadDeadlineTimer=null;
-var APP_VERSION="1.6.32";
+var APP_VERSION="1.6.33";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -3286,10 +3343,17 @@ var connectInfo=null;
    Catalogue : premier octet 30 s, silence 20 s, total adapté à la
    taille annoncée, global 180 s avec compte à rebours affiché. */
 var LOAD_CFG={firstByteMs:20000,stallMs:12000,totalMs:90000,retries:0,retryDelayMs:0,globalMs:120000,connectMs:15000};
-/* 1.6.29 perf : parallélisme catalogue borné (5 requêtes max,
-   priorités catégories/Direct d'abord), requêtes JSON identiques
-   dédoublonnées pendant un même chargement, mesures par étape. */
-var catalogGate=makePriorityGate(5);
+/* 1.6.33 single-flight global : UNE seule requête fournisseur à la
+   fois (connexion, catégories, sections, détails), priorités
+   connexion/Direct d'abord. Avant : 5 en parallèle + auth hors
+   porte, ce qui dégradait les comptes à 1 connexion à chaque
+   réouverture (401/429/timeouts en cascade). */
+var catalogGate=makePriorityGate(1);
+var loadAbortCode=null; /* circuit ouvert après 401/403/429/auth */
+var loadCooldowns=LS.get("loadCooldowns",{});
+if(!loadCooldowns||typeof loadCooldowns!=="object"||Array.isArray(loadCooldowns))
+  loadCooldowns={};
+var sessionState=LS.get("sessionState",null);
 var inflightJson={};
 var perfMarks={};
 
@@ -3401,6 +3465,94 @@ function shortLoadError(e){
   if(e.code==="cancelled")return "annulé";
   return "connexion impossible"+att;
 }
+/* --- Cooldown + session persistante (1.6.33) ---
+   Cooldown par source+empreinte, persisté : un échec/401/429 bloque
+   toute nouvelle requête fournisseur (Actualiser et secours
+   compris) jusqu'à expiration. Modifier la source (forceBlocking)
+   est la seule sortie anticipée, car les identifiants ont changé.
+   Session persistée : sections chargées + dernière auth vérifiée,
+   jamais de mot de passe ni de jeton dans le journal. */
+function cooldownKey(src){return src?src.id+"|"+sourceFingerprint(src):"";}
+function getCooldown(src){
+  if(!src)return null;
+  var e=loadCooldowns[cooldownKey(src)];
+  return cooldownRemainingMs(e)>0?e:null;
+}
+function clearCooldown(src){
+  if(!src)return;
+  var k=cooldownKey(src);
+  if(loadCooldowns[k]){delete loadCooldowns[k];LS.set("loadCooldowns",loadCooldowns);}
+}
+function setCooldown(src,e,section){
+  if(!src||!e)return null;
+  var code=errorCodeOf(e);
+  if(code==="cancelled"||code==="cooldown")return getCooldown(src);
+  var k=cooldownKey(src),prev=loadCooldowns[k]||{};
+  var fails=(prev.fails||0)+1;
+  var ms=cooldownMsFor(e,e.retryAfterSec,fails);
+  if(!ms)return null;
+  var entry={until:Date.now()+ms,code:code,
+    section:sanitizeLogText(section||"Catalogue"),at:Date.now(),fails:fails};
+  /* Ne jamais raccourcir un cooldown 401/429 déjà en cours. */
+  if(prev.until&&prev.until>entry.until)entry.until=prev.until;
+  loadCooldowns[k]=entry;LS.set("loadCooldowns",loadCooldowns);
+  loadLog(section||"Catalogue","code=cooldown posé après code="+code+
+    ", pause "+Math.round((entry.until-Date.now())/1000)+
+    " s sans aucune requête fournisseur");
+  return entry;
+}
+function cooldownWaitLabel(entry){
+  var sec=Math.ceil(cooldownRemainingMs(entry)/1000);
+  return sec>=60?Math.ceil(sec/60)+" min":sec+" s";
+}
+function persistSession(patch){
+  var src=activeSource();if(!src)return;
+  var fp=sourceFingerprint(src);
+  if(!sessionStateUsable(sessionState,src.id,fp))
+    sessionState={sourceId:src.id,fp:fp,authOkAt:null,sections:{},
+      catalogSavedAt:null,lastResult:null};
+  patch=patch||{};
+  if(patch.authOkAt)sessionState.authOkAt=patch.authOkAt;
+  if(patch.catalogSavedAt)sessionState.catalogSavedAt=patch.catalogSavedAt;
+  if(patch.lastResult)sessionState.lastResult=patch.lastResult;
+  if(patch.section){
+    sessionState.sections[patch.section]=
+      {at:Date.now(),count:patch.count||0};
+  }
+  if(patch.allSections){
+    var counts=sectionCounts(catalog),now=Date.now();
+    ["live","movies","series"].forEach(function(k){
+      if(counts[k]>0)sessionState.sections[k]={at:now,count:counts[k]};
+    });
+  }
+  LS.set("sessionState",sessionState);
+}
+function noteLoadFailure(section,e,src){
+  if(!e||errorCodeOf(e)==="cancelled"||errorCodeOf(e)==="cooldown")return;
+  src=src||activeSource();
+  var status=e.status,code=errorCodeOf(e);
+  if(status===401||status===403||status===429||/^auth-/.test(code)||
+     code==="stalker-blocked"){
+    /* Circuit ouvert : les requêtes encore en file ne partiront pas. */
+    loadAbortCode=code;
+    setCooldown(src,e,section);
+    if(src&&src.type==="stalker")clearPersistedStalkerSession(src.id);
+    abortLoadControllers();
+  }else if(loading||bgLoading){
+    setCooldown(src,e,section);
+  }
+}
+function fetchBlockedCode(opts){
+  if(opts&&opts.noCooldownCheck)return null;
+  if(loadAbortCode&&(loading||bgLoading))return loadAbortCode;
+  var src=activeSource();
+  var cd=src?getCooldown(src):null;
+  /* Pendant un chargement explicite déjà commencé avant le
+     cooldown, loadAbortCode ci-dessus gère l'arrêt ; hors
+     chargement, détails/acteurs/EPG respectent aussi la pause. */
+  if(cd&&!(loading||bgLoading))return cd.code||"cooldown";
+  return null;
+}
 function loadErrorMsg(e,url,what){
   if(e&&(e.code==="timeout-first"||e.code==="timeout-stall"||e.code==="timeout-total"||e.code==="timeout-global"))
     return "Délai dépassé pour "+what+" : "+shortLoadError(e)+".\n"+
@@ -3431,7 +3583,9 @@ function fetchText(url,headers,onProgress,opts){
      automatique (secours ou non). */
   var maxAttempts=1;
   function attempt(n){
-    if(opts.gatePriority==null)return attemptInner(n);
+    /* 1.6.33 : toute requête fournisseur passe par la porte unique,
+       auth comprise (priorité 2 par défaut, 0 = connexion). */
+    if(opts.gatePriority==null)opts.gatePriority=2;
     /* 1.6.30 : l'attente en file compte dans le délai global ; une
        place obtenue après l'échéance est rendue aussitôt, la requête
        ne part jamais en retard (pas de boucle différée). */
@@ -3458,6 +3612,14 @@ function fetchText(url,headers,onProgress,opts){
         release();
         var ce=new Error("cancelled");ce.code="cancelled";throw ce;
       }
+      var blocked=fetchBlockedCode(opts);
+      if(blocked){
+        release();
+        loadLog(section,"code=cooldown requête non envoyée (code="+
+          blocked+"), aucune connexion fournisseur");
+        var be=new Error("cooldown");be.code="cooldown";
+        be.blockedBy=blocked;throw be;
+      }
       return attemptInner(n).then(function(v){release();return v;},
         function(e){release();throw e;});
     });
@@ -3479,9 +3641,13 @@ function fetchText(url,headers,onProgress,opts){
     var rejectTimeout;
     var timeoutP=new Promise(function(_,rej){rejectTimeout=rej;});
     function eff(cap,cfg){return cap?Math.min(cap,cfg):cfg;}
+    var globalDeadlineAt=(loading||bgLoading)?loadDeadlineAt:0;
     var watch=setInterval(function(){
       var now=Date.now(),code=null;
-      if(loadDeadlineAt&&(loading||bgLoading)&&now>=loadDeadlineAt)code="timeout-global";
+      /* 1.6.33 : abandon/échéance libèrent la porte unique même si
+         le navigateur ignore l'abandon (requête pendue). */
+      if(ctrl&&ctrl.__dbUserAbort)code="cancelled";
+      else if(globalDeadlineAt&&now>=globalDeadlineAt)code="timeout-global";
       else if(now-start>=adaptiveTotalMs(total,eff(opts.totalCapMs,opts.totalMs||LOAD_CFG.totalMs)))code="timeout-total";
       else if(!gotHeaders&&now-start>=eff(opts.firstByteCapMs,opts.firstByteMs||LOAD_CFG.firstByteMs))code="timeout-first";
       else if(gotHeaders&&now-lastByte>=eff(opts.stallCapMs,opts.stallMs||LOAD_CFG.stallMs))code="timeout-stall";
@@ -3516,7 +3682,10 @@ function fetchText(url,headers,onProgress,opts){
       loadLog(section,"réponse HTTP "+r.status+(total?", "+fmtBytes(total)+" annoncés":"")+
         " en "+Math.round((Date.now()-start)/100)/10+" s");
       if(opts.onPhase)opts.onPhase("response",n,maxAttempts,r.status);
-      if(!r.ok){var err=new Error("HTTP "+r.status);err.code="http";err.status=r.status;throw err;}
+      if(!r.ok){var err=new Error("HTTP "+r.status);err.code="http";err.status=r.status;
+        try{var ra=parseInt(r.headers.get("retry-after")||"",10);
+          if(isFinite(ra)&&ra>0)err.retryAfterSec=ra;}catch(e2){}
+        throw err;}
       progress(true);
       if(r.body&&r.body.getReader&&typeof TextDecoder!=="undefined"){
         var reader=r.body.getReader(),dec=new TextDecoder("utf-8"),parts=[];
@@ -3568,7 +3737,10 @@ function fetchText(url,headers,onProgress,opts){
             return attemptInner(n+1); /* même slot gate, pas de ré-acquisition (deadlock) */
           });
       }
-      loadLog(section,"échec définitif : "+shortLoadError(e));
+      loadLog(section,"échec définitif code="+errorCodeOf(e)+" : "+
+        shortLoadError(e));
+      if(e&&e.code==="http"&&(e.status===401||e.status===403||
+         e.status===429))noteLoadFailure(section,e);
       throw e;
     });
   }
@@ -3578,7 +3750,7 @@ function fetchJson(url,onProgress,opts){
   opts=opts||{};
   var dedupeKey=null;
   if(opts.dedupe){
-    dedupeKey=generation+"|"+url+"|"+
+    dedupeKey=generation+"|"+url+"|"+ /* par chargement : jamais partager une promesse pendue d'un chargement abandonné */
       JSON.stringify(opts.headers||{});
     if(inflightJson[dedupeKey])return inflightJson[dedupeKey];
   }
@@ -3769,12 +3941,40 @@ function readCatalogCache(src){
     setTimeout(function(){resolve(null);},4000);
   })]).catch(function(){return null;});
 }
+var catalogSaveChain=Promise.resolve();
 function saveCatalogCache(src){
   if(!src||!catalogHasItems())return Promise.resolve(false);
+  /* 1.6.33 : sauvegardes sérialisées et fusionnées avec l'ancien
+     cache — une section vide (sortie après Direct, échec Films)
+     n'écrase jamais les sections déjà chargées. */
+  var run=catalogSaveChain.then(function(){
+    return readCatalogCache(src).then(function(oldEntry){
+      var merged=catalog;
+      try{
+        var credSeg=sourceUsesCredentials(src)?
+          "/"+encodeURIComponent(src.user||"")+"/"+encodeURIComponent(src.pass||""):"";
+        var base=(src.server||"").replace(/\/+$/,"");
+        var oldDecoded=oldEntry?decodeCatalogCache(oldEntry,src,
+          function(kind,id,ext){
+            return base+"/"+(kind==="live"?"live":"movie")+credSeg+"/"+id+
+              (ext?"."+ext:(kind==="live"?".m3u8":""));
+          }):null;
+        if(oldDecoded)merged=mergeCatalogForCache(catalog,oldDecoded.catalog);
+      }catch(e){}
+      return saveCatalogCacheNow(src,merged);
+    });
+  });
+  catalogSaveChain=run.catch(function(){return false;});
+  return run;
+}
+function saveCatalogCacheNow(src,merged){
   var entry;
-  try{entry=encodeCatalogCache(catalog,src,Date.now(),ia);}
+  try{entry=encodeCatalogCache(merged,src,Date.now(),ia,
+    sessionStateUsable(sessionState,src.id,sourceFingerprint(src))?
+      sessionState:null);}
   catch(e){return Promise.resolve(false);}
   catalogSavedAt=entry.savedAt;
+  persistSession({catalogSavedAt:entry.savedAt,allSections:true});
   var validIds={};
   sources.forEach(function(s){validIds[s.id]=1;});
   return idbCatalogOp("readwrite",function(store){
@@ -3799,10 +3999,20 @@ function saveCatalogCache(src){
     }catch(e){return false;}
   });
 }
-function deleteCatalogCache(sourceId){
+function deleteCatalogCache(sourceId,keepSession){
   try{localStorage.removeItem("donbonbon_catalogCache_"+sourceId);}catch(e){}
   idbCatalogOp("readwrite",function(store){store.delete(sourceId);return null;})
     .catch(function(){});
+  if(!keepSession){
+    if(sessionState&&sessionState.sourceId===sourceId){
+      sessionState=null;LS.set("sessionState",null);
+    }
+    Object.keys(loadCooldowns).forEach(function(k){
+      if(k.indexOf(sourceId+"|")===0)delete loadCooldowns[k];
+    });
+    LS.set("loadCooldowns",loadCooldowns);
+    clearPersistedStalkerSession(sourceId);
+  }
 }
 /* Barre discrète : reconnexion/actualisation arrière-plan pendant que
    le catalogue en cache reste affiché et utilisable. */
@@ -3831,7 +4041,7 @@ function renderBgBar(){
       "Affichage rapide : section(s) prête(s) affichée(s), le reste du catalogue charge en arrière-plan"
       :"Catalogue en cache"+(catalogSavedAt?
         " ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
-       " affiché — reconnexion et actualisation en arrière-plan")+
+       " affiché — actualisation demandée en arrière-plan")+
     (detail?" : "+detail:"")+" • "+elapsed+" s écoulées"+
     countdownLabel();
   var pct=bgOverallPercent(),fill=$("bgFill");
@@ -3862,7 +4072,7 @@ function setAllLoadSteps(state,done,total,label){
   });
 }
 function beginCatalogLoad(src,mode,direct){
-  loadExitMode=false;clearConnectCountdown();
+  loadExitMode=false;clearConnectCountdown();loadAbortCode=null;
   progressiveShown=false;committedKinds={};
   /* mode "background" : catalogue en cache affiché et utilisable,
      reconnexion/actualisation discrète. Sinon bloquant (premier
@@ -3889,9 +4099,14 @@ function beginCatalogLoad(src,mode,direct){
   perfMarks={cacheMs:perfMarks.cacheMs||null,connectMs:null,
     catalogMs:null,totalMs:null};
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
-  loadLog("Catalogue","début ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+")");
+  var counts0=sectionCounts(catalog);
+  loadLog("Catalogue","code=start mode="+loadMode+
+    " sections déjà chargées Direct="+counts0.live+" Films="+
+    counts0.movies+" Séries="+counts0.series+
+    " ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+
+    "), une seule requête à la fois");
   if(directRescueActive)
-    loadLog("Secours","connexion directe sans cache ni actualisation arrière-plan, un seul essai, aucun réessai automatique");
+    loadLog("Secours","code=rescue connexion directe sans lire le cache, aucune actualisation automatique, un seul essai");
   if(loadHeartbeat)clearInterval(loadHeartbeat);
   /* Battement d'affichage : même sans aucun octet, l'écran montre la
      section, l'étape et les secondes écoulées (jamais 0 % muet). */
@@ -3928,7 +4143,7 @@ function beginCatalogLoad(src,mode,direct){
   updateReloadBtn();
 }
 function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
-  clearConnectCountdown();loadExitMode=false;
+  clearConnectCountdown();loadExitMode=false;loadAbortCode=null;
   try{localStorage.removeItem("donbonbon_loadMarker");}catch(e){}
   directRescueActive=false;
   if(loadDeadlineTimer){clearTimeout(loadDeadlineTimer);loadDeadlineTimer=null;}
@@ -3944,6 +4159,7 @@ function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
   updateReloadBtn();
 }
 function abortLoadControllers(){
+  inflightJson={}; /* requêtes abandonnées : aucune promesse partagée ensuite */
   loadControllers.slice().forEach(function(c){
     c.__dbUserAbort=true;try{c.abort();}catch(e){}
   });
@@ -4056,7 +4272,11 @@ function finishLoad(gen,msg,complete){
       " • catalogue "+perfMarks.catalogMs+" ms • total "+
       perfMarks.totalMs+" ms • max "+
       catalogGate.stats().maxActive+" requête(s) en parallèle");
-    loadLog("Catalogue","terminé en "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+    loadLog("Catalogue","code="+(complete===false?"partial":"ok")+
+      " terminé en "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+    persistSession({allSections:true,
+      lastResult:complete===false?"partial":"ok"});
+    if(complete!==false)clearCooldown(activeSource());
     displayedSourceId=activeId;
     bgFailedSourceId=null;
     buildCats();
@@ -4097,8 +4317,8 @@ function finishLoad(gen,msg,complete){
        l'ancien catalogue, le cache n'est donc jamais dégradé et le
        prochain retour restaure immédiatement (1.6.27). */
     if(wasDirect)
-      loadLog("Secours","terminé en direct, sans cache ni actualisation arrière-plan");
-    if(catalogHasItems()&&!wasDirect){
+      loadLog("Secours","code=rescue-ok terminé en direct, catalogue frais enregistré en local pour réouverture sans reconnexion");
+    if(catalogHasItems()){
       /* Encodage du cache (gros catalogue) différé hors du chemin
          d'affichage : l'utilisateur peut naviguer tout de suite. */
       var srcAtFinish=activeSource();
@@ -4122,9 +4342,9 @@ function scheduleSaveCatalogCache(src,gen,wasBg){
       }
     });
   }
-  if(typeof requestIdleCallback==="function")
-    requestIdleCallback(run,{timeout:250});
-  else setTimeout(run,30);
+  /* 1.6.33 : sauvegarde quasi immédiate (sortie/rentrée sans
+     reconnexion), pas d'attente idle qui pouvait être perdue. */
+  setTimeout(run,0);
 }
 function updateReloadBtn(){
   var busy=loading||bgLoading;
@@ -4144,7 +4364,10 @@ function catalogHasItems(){
    ancien catalogue conservé si c'était une actualisation. */
 function loadFailed(gen,msg){
   if(gen!==generation)return;
-  loadLog("Catalogue","échec après "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+  loadLog("Catalogue","code=failed échec après "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
+  persistSession({lastResult:"failed"});
+  if(!getCooldown(activeSource()))
+    setCooldown(activeSource(),{code:"load-failed"},"Catalogue");
   if(directRescueActive)
     msg+="\nConnexion directe de secours terminée sans réessai automatique. Journal sans identifiants : bouton Journal.";
   else
@@ -4240,8 +4463,10 @@ function loadCountdownExit(gen,reason){
   if(gen!==generation||(!loading&&!bgLoading))return;
   var wasBg=bgLoading;
   var hadItems=displayedSourceId===activeId&&catalogHasItems();
-  loadLog("Catalogue",reason+" — arrêt sans redémarrage automatique");
-  if(hadItems&&!directRescueActive)
+  loadLog("Catalogue","code=timeout "+reason+" — arrêt sans redémarrage automatique");
+  var timeoutErr=new Error("timeout-global");timeoutErr.code="timeout-global";
+  setCooldown(activeSource(),timeoutErr,"Catalogue");
+  if(hadItems)
     saveCatalogCache(activeSource()).catch(function(){});
   generation++;
   abortLoadControllers();
@@ -4283,11 +4508,12 @@ function beginConnectStep(label){
 }
 function connectOkStep(detail){
   clearConnectCountdown();
+  persistSession({authOkAt:Date.now(),lastResult:"auth-ok"});
   perfMarks.connectMs=Date.now()-loadStartedAt;
   if(connectInfo)connectInfo.phase="done";
   renderConnectSubSteps();
   setLoadStep("connect","done",1,1,detail||"Connexion vérifiée");
-  loadLog("Connexion","vérifiée, chargement du catalogue");
+  loadLog("Connexion","code=auth-ok vérifiée, chargement du catalogue");
   $("loadTitle").textContent="Chargement du catalogue…";
   setLoadPhase("Étape 2/2 : chargement du catalogue…");
   renderLoadSteps(true);
@@ -4343,7 +4569,7 @@ function connectFailed(gen,msg){
   if(connectInfo)connectInfo.phase="error";
   renderConnectSubSteps();
   setLoadStep("connect","error",0,0,"Échec de la connexion");
-  loadLog("Connexion","échec, aucun catalogue lancé");
+  loadLog("Connexion","code=connect-failed échec, aucun catalogue lancé");
   loadFailed(gen,msg);
 }
 function loadIAInitial(kind,gen,onProgress){
@@ -4520,7 +4746,7 @@ function loadM3u(src,gen){
         got:gotBytes,total:total,
         label:phase==="response"?"Playlist : réponse reçue, lecture":
           "Playlist : requête envoyée, attente de la réponse"});
-    },{section:"Connexion playlist",cancelled:function(){return gen!==generation;},
+    },{section:"Connexion playlist",gatePriority:0,cancelled:function(){return gen!==generation;},
        onRetry:function(att,atts,e,delay){
          if(gen===generation)setConnectProgress("retry",
            {attempt:att,attempts:atts,
@@ -4596,7 +4822,7 @@ function connectXtream(src,gen){
       got:gotBytes,total:total,
       label:phase==="response"?"Compte Xtream : réponse reçue, lecture":
         "Compte Xtream : requête envoyée, attente du serveur"});
-  },{section:"Connexion",cancelled:function(){return gen!==generation;},
+  },{section:"Connexion",gatePriority:0,cancelled:function(){return gen!==generation;},
      firstByteCapMs:10000,stallCapMs:8000,totalCapMs:12000,
      noRetryTimeoutFirst:true,priority:"high",
      onPhase:function(phase,att,atts){
@@ -4616,7 +4842,8 @@ function connectXtream(src,gen){
     if(!v.ok){
       var err=new Error("auth-"+v.code);
       err.code="auth-"+v.code;err.verdict=v;
-      loadLog("Connexion","refusée par le serveur ("+v.code+")");
+      loadLog("Connexion","code=auth-"+v.code+" refusée par le serveur");
+      noteLoadFailure("Connexion",err,src);
       throw err;
     }
     var detail="Connexion vérifiée";
@@ -4718,7 +4945,8 @@ function loadXtreamCatalog(src,gen){
     /* 1.6.32 cache partiel : chaque section prête est sauvegardée
        tout de suite (fusionnée avec les sections déjà affichées),
        sans attendre films/séries ; secours direct = aucun cache. */
-    if(!directRescueActive)scheduleSaveCatalogCache(activeSource(),gen,true);
+    persistSession({section:d.kind,count:next[d.kind].length});
+    scheduleSaveCatalogCache(activeSource(),gen,true);
   }
   var jobs=defs.map(function(d){
     setLoadStep(d.kind,"active",0,0,"Téléchargement…");
@@ -4744,7 +4972,7 @@ function loadXtreamCatalog(src,gen){
         }
         return m;
       }).catch(function(e){
-        loadLog(d.label+" catégories","indisponibles ("+shortLoadError(e)+"), groupes génériques");
+        loadLog(d.label+" catégories","code="+errorCodeOf(e)+" indisponibles ("+shortLoadError(e)+"), groupes génériques");
         catsReady={};
         return catsReady;
       });
@@ -4787,8 +5015,10 @@ function loadXtreamCatalog(src,gen){
       if(cancelled())return;
       failed.push(d.label+" ("+shortLoadError(e)+")");
       errors[d.kind]=e;
-      loadLog(d.label,"échec de cette section seule ("+
-        shortLoadError(e)+"), autres sections conservées");
+      noteLoadFailure(d.label,e,src);
+      loadLog(d.label,"code="+errorCodeOf(e)+
+        " échec de cette section seule ("+shortLoadError(e)+
+        "), autres sections conservées, aucun rechargement automatique");
       setLoadStep(d.kind,"error",0,0,"Indisponible : "+shortLoadError(e));
     });
   });
@@ -4883,7 +5113,7 @@ function stalkerHandshake(src,gen){
     var loadPhp=candidates[i++];
     return fetchJson(buildStalkerUrl(loadPhp,"stb","handshake",
       {token:""}),null,{
-        section:"Connexion Stalker",
+        section:"Connexion Stalker",gatePriority:0,
         headers:stalkerHeaders(mac,null),retries:0,
         firstByteCapMs:10000,totalCapMs:15000,
         noRetryTimeoutFirst:true,priority:"high",
@@ -4905,20 +5135,49 @@ function stalkerHandshake(src,gen){
   }
   return tryNext();
 }
+function persistStalkerSession(src,session){
+  try{LS.set("stalkerSession_"+src.id,{fp:sourceFingerprint(src),
+    mac:session.mac,portal:src.server,loadPhp:session.loadPhp,
+    token:session.token,savedAt:Date.now(),
+    expiresAt:Date.now()+12*60*60*1000});}catch(e){}
+}
+function loadPersistedStalkerSession(src){
+  var s=LS.get("stalkerSession_"+src.id,null);
+  if(!s||typeof s!=="object"||!s.token||!s.loadPhp||
+     s.fp!==sourceFingerprint(src)||s.mac!==normalizeMac(src.mac)||
+     s.portal!==src.server||!s.expiresAt||Date.now()>s.expiresAt)
+    return null;
+  return{loadPhp:s.loadPhp,token:s.token,mac:s.mac,portal:s.portal};
+}
+function clearPersistedStalkerSession(sourceId){
+  delete stalkerSessions[sourceId];
+  try{localStorage.removeItem("donbonbon_stalkerSession_"+sourceId);}
+  catch(e){}
+}
 function stalkerSession(src,gen,force){
   var cur=stalkerSessions[src.id];
   if(!force&&cur&&cur.mac===normalizeMac(src.mac)&&
      cur.portal===src.server)return Promise.resolve(cur);
+  if(!force){
+    var restored=loadPersistedStalkerSession(src);
+    if(restored){
+      stalkerSessions[src.id]=restored;
+      loadLog("Connexion Stalker","code=session-restored session locale restaurée, aucun handshake");
+      return Promise.resolve(restored);
+    }
+  }
   return stalkerHandshake(src,gen).then(function(session){
     session.portal=src.server;
     stalkerSessions[src.id]=session;
+    persistStalkerSession(src,session);
+    loadLog("Connexion Stalker","code=session-saved session enregistrée en local");
     return session;
   });
 }
 function connectStalker(src,gen){
   beginConnectStep("Handshake portail Stalker/Ministra (MAC "+
     (normalizeMac(src.mac)||"")+")…");
-  return stalkerSession(src,gen,true).then(function(session){
+  return stalkerSession(src,gen,false).then(function(session){
     if(gen!==generation)return null;
     setConnectProgress("verify",{
       label:"Token reçu — vérification du profil MAC"});
@@ -4934,7 +5193,7 @@ function connectStalker(src,gen){
       metrics:JSON.stringify({mac:session.mac,sn:macHex,
         model:"MAG250",type:"STB",uid:"",random:""}),
       hw_version_2:"1.7-BD-00",api_signature:262
-    },{section:"Connexion Stalker",retries:0,firstByteCapMs:10000,
+    },{section:"Connexion Stalker",gatePriority:0,retries:0,firstByteCapMs:10000,
        totalCapMs:15000,noRetryTimeoutFirst:true,priority:"high",
        cancelled:function(){return gen!==generation;}})
     .then(function(data){
@@ -4944,6 +5203,8 @@ function connectStalker(src,gen){
         var err=new Error("stalker-"+v.code);
         err.code=v.code==="nonstandard"?"stalker-nonstandard":
           "stalker-blocked";
+        loadLog("Connexion Stalker","code="+err.code+" profil refusé");
+        noteLoadFailure("Connexion Stalker",err,src);
         throw err;
       }
       var detail="Portail Stalker vérifié • MAC "+session.mac;
@@ -5050,7 +5311,8 @@ function loadStalkerCatalog(src,session,gen){
     /* 1.6.32 cache partiel : chaque section prête est sauvegardée
        tout de suite (fusionnée avec les sections déjà affichées),
        sans attendre films/séries ; secours direct = aucun cache. */
-    if(!directRescueActive)scheduleSaveCatalogCache(activeSource(),gen,true);
+    persistSession({section:d.kind,count:next[d.kind].length});
+    scheduleSaveCatalogCache(activeSource(),gen,true);
   }
   var jobs=defs.map(function(d){
     setLoadStep(d.kind,"active",0,0,"Téléchargement…");
@@ -5060,7 +5322,7 @@ function loadStalkerCatalog(src,session,gen){
        gatePriority:d.kind==="live"?0:2,totalCapMs:20000,priority:"high"})
       .then(function(data){return stalkerCategories(data);})
       .catch(function(e){
-        loadLog(d.label+" catégories","indisponibles ("+
+        loadLog(d.label+" catégories","code="+errorCodeOf(e)+" indisponibles ("+
           shortLoadError(e)+"), groupes génériques");
         return{};
       });
@@ -5108,8 +5370,10 @@ function loadStalkerCatalog(src,session,gen){
       if(cancelled())return;
       failed.push(d.label+" ("+shortLoadError(e)+")");
       errors[d.kind]=e;
-      loadLog(d.label,"échec de cette section seule ("+
-        shortLoadError(e)+"), autres sections conservées");
+      noteLoadFailure(d.label,e,src);
+      loadLog(d.label,"code="+errorCodeOf(e)+
+        " échec de cette section seule ("+shortLoadError(e)+
+        "), autres sections conservées, aucun rechargement automatique");
       setLoadStep(d.kind,"error",0,0,"Indisponible : "+shortLoadError(e));
     });
   });
@@ -5244,7 +5508,12 @@ function showCachedCatalogOnly(src,okMsg){
     if(!decoded)return false;
     catalog=decoded.catalog;ia=decoded.ia;
     displayedSourceId=src.id;
+    $("loadOverlay").hidden=true;
     catalogSavedAt=entry&&entry.savedAt?entry.savedAt:0;
+    persistSession({catalogSavedAt:catalogSavedAt,allSections:true});
+    var countsS=sectionCounts(catalog);
+    loadLog("Cache","code=cache-hit Direct="+countsS.live+" Films="+
+      countsS.movies+" Séries="+countsS.series+", zéro requête");
     $("browser").hidden=false;
     rebuildSeries();buildCats();render();scheduleIndexPrecompute();
     setStatus(okMsg||"Catalogue en cache affiché, sans connexion. Actualiser relancera la connexion.");
@@ -5276,6 +5545,14 @@ function loadActive(opts){
       return;
     }
   }
+  /* 1.6.33 single-flight global : un chargement en cours (toute
+     source, tout mode) n'est jamais doublé ni avorté par un second
+     appel (retour, Actualiser répété, secours, changement source). */
+  if(loading||bgLoading){
+    loadLog("Catalogue","code=single-flight chargement déjà en cours, second appel ignoré, aucune requête ajoutée");
+    setStatus("Chargement déjà en cours : aucun second chargement lancé.");
+    return;
+  }
   if(opts.directRescue){
     bootLoadChecked=true;
     var srcR=activeSource();
@@ -5283,27 +5560,40 @@ function loadActive(opts){
       showSourcesFallback("Aucune source active : choisis ou ajoute une source avant la connexion directe.");
       return;
     }
-    if(directRescueActive&&loading)return; /* déjà en secours : jamais en double */
+    var cdR=getCooldown(srcR);
+    if(cdR){
+      loadLog("Secours","code=cooldown secours bloqué encore "+
+        cooldownWaitLabel(cdR)+" (code="+cdR.code+"), aucune requête");
+      setStatus("Pause de protection après "+cdR.code+" : réessaie dans "+
+        cooldownWaitLabel(cdR)+". Le catalogue en cache reste utilisable.",true);
+      if(!(displayedSourceId===srcR.id&&catalogHasItems()))
+        showCachedCatalogOnly(srcR);
+      return;
+    }
+    loadLog("Secours","code=manual-rescue connexion directe demandée explicitement");
     abortLoadControllers();
     generation++;var genR=generation;
     closeModals();
     stopPreview(true);
     clearCatalog();displayedSourceId=null;catalogSavedAt=0;
     bgFailedSourceId=null;
-    deleteCatalogCache(srcR.id);
+    deleteCatalogCache(srcR.id,true);
     $("browser").hidden=false;
     $("srcName").textContent="Source active : "+srcR.name;
     renderWelcome();
     startSourceLoad(srcR,genR,"blocking",true);
     return;
   }
-  /* 1.6.30 anti-boucle : chargement déjà en cours pour cette source
-     = jamais relancé en double (double appel, retour, Actualiser
-     répété) et surtout jamais avorté par l'appel en double. Seul un
-     rechargement forcé explicite (source modifiée/importée) repart. */
-  var srcBusy=activeSource();
-  if((loading||bgLoading)&&srcBusy&&loadSourceId===srcBusy.id&&
-     !(opts&&opts.forceBlocking))return;
+  /* 1.6.33 : Actualiser explicite seul relance les sections déjà
+     chargées. Réouverture/sélection = cache sans reconnexion.
+     Démarrage sans cache = aucune connexion automatique non plus,
+     Actualiser à la main. Enregistrement/import de source
+     (forceBlocking) = explicite, et lève le cooldown (identifiants
+     changés). */
+  var explicitRefresh=!!(opts.manual||opts.forceBlocking);
+  var allowNetwork=explicitRefresh||!opts.boot;
+  if(opts.manual)
+    loadLog("Catalogue","code=manual-refresh Actualiser explicite");
   abortLoadControllers();
   generation++;var gen=generation;
   var src=activeSource();
@@ -5324,18 +5614,44 @@ function loadActive(opts){
   }
   storedStateRecovered=false;
   $("browser").hidden=false;
-  /* 1.6.27 : catalogue déjà affiché ou en cache = jamais d'écran
-     bloquant, même Actualiser après un échec arrière-plan ou
-     rechargement forcé : restauration immédiate utilisable, puis
-     reconnexion/actualisation arrière-plan non destructive. Le
-     bloquant ne sert qu'au premier chargement sans cache. */
+  /* Première connexion seulement : aucune session réussie persistée
+     pour cette source (ou playlist collée locale, zéro réseau) =
+     chargement initial. Réouverture après un succès = cache ou
+     Actualiser explicite, jamais de reconnexion automatique. */
+  if(opts.boot&&!allowNetwork&&
+     (!sessionStateUsable(sessionState,src.id,sourceFingerprint(src))||
+      (src.type==="m3u"&&src.text)))allowNetwork=true;
+  if(opts.forceBlocking)clearCooldown(src);
+  var cd=getCooldown(src);
+  if(cd&&explicitRefresh&&!opts.forceBlocking){
+    loadLog("Catalogue","code=cooldown Actualiser bloqué encore "+
+      cooldownWaitLabel(cd)+" (code="+cd.code+"), aucune requête");
+    setStatus("Pause de protection après "+cd.code+" : réessaie dans "+
+      cooldownWaitLabel(cd)+". Le catalogue en cache reste utilisable.",true);
+    if(displayedSourceId===src.id&&catalogHasItems()){render();return;}
+    showCachedCatalogOnly(src,"Pause de protection après "+cd.code+
+      " : catalogue en cache affiché sans connexion, réessaie dans "+
+      cooldownWaitLabel(cd)+".");
+    return;
+  }
+  /* 1.6.33 : catalogue déjà affiché = aucun rechargement automatique
+     des sections chargées. Actualiser explicite seul part en
+     arrière-plan non destructif. */
   if(displayedSourceId===src.id&&catalogHasItems()){
+    if(!explicitRefresh){
+      var countsD=sectionCounts(catalog);
+      loadLog("Catalogue","code=cache-hit sections déjà chargées Direct="+
+        countsD.live+" Films="+countsD.movies+" Séries="+countsD.series+
+        ", aucune reconnexion automatique");
+      setStatus("Catalogue déjà chargé affiché, sans reconnexion. Actualiser relancera la connexion.");
+      return; /* pas de re-rendu : aperçu/sélection intacts */
+    }
     startSourceLoad(src,gen,"background");
     return;
   }
   setStatus("Restauration du catalogue en cache…");
   var cacheT0=Date.now();
-  ensurePreconnect(src);
+  if(allowNetwork)ensurePreconnect(src);
   return readCatalogCache(src).then(function(entry){
     if(gen!==generation)return;
     var decoded=null;
@@ -5349,12 +5665,14 @@ function loadActive(opts){
       }):null;
     }catch(e){decoded=null;}
     if(decoded){
-      /* Cache lisible de cette source (empreinte vérifiée au
-         décodage), quel que soit son âge : affiché tout de suite,
-         utilisable, actualisation arrière-plan ensuite. */
+      /* 1.6.33 : cache lisible affiché tout de suite, SANS reconnexion
+         automatique (avant : actualisation arrière-plan à chaque
+         réouverture = dégradation fournisseur). Actualiser explicite
+         seul relance, en arrière-plan non destructif. */
       catalog=decoded.catalog;
       ia=decoded.ia;
       displayedSourceId=src.id;
+      $("loadOverlay").hidden=true;
       catalogSavedAt=entry&&entry.savedAt?entry.savedAt:0;
       return rebuildSeriesAsync(gen).then(function(ok){
         if(!ok||gen!==generation)return;
@@ -5362,15 +5680,33 @@ function loadActive(opts){
         render();
         scheduleIndexPrecompute();
         perfMarks.cacheMs=Date.now()-cacheT0;
+        var countsC=sectionCounts(catalog);
+        persistSession({catalogSavedAt:catalogSavedAt,allSections:true});
+        loadLog("Cache","code=cache-hit Direct="+countsC.live+
+          " Films="+countsC.movies+" Séries="+countsC.series+
+          (explicitRefresh?", Actualiser explicite : actualisation arrière-plan":
+            ", aucune reconnexion automatique"));
+        if(!explicitRefresh){
+          setStatus("Catalogue en cache"+
+            (catalogSavedAt?" ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
+            " affiché, sans reconnexion. Actualiser relancera la connexion.");
+          return;
+        }
         setStatus("Catalogue en cache"+
           (catalogSavedAt?" ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
-          " affiché — reconnexion et actualisation en arrière-plan…");
+          " affiché — actualisation demandée en arrière-plan…");
         startSourceLoad(src,gen,"background");
       });
     }
     if(displayedSourceId!==src.id){
       clearCatalog();
       displayedSourceId=null;
+    }
+    if(!allowNetwork){
+      loadLog("Cache","code=cache-miss aucun cache, aucune connexion automatique au démarrage");
+      render();
+      setStatus("Aucun catalogue en cache : appuie sur Actualiser pour connecter la source.",true);
+      return;
     }
     startSourceLoad(src,gen,"blocking");
   }).catch(function(){
@@ -5380,6 +5716,11 @@ function loadActive(opts){
        des sources si même ce démarrage échoue. */
     try{
       if(displayedSourceId!==src.id){clearCatalog();displayedSourceId=null;}
+      if(!allowNetwork){
+        render();
+        setStatus("Aucun catalogue en cache : appuie sur Actualiser pour connecter la source.",true);
+        return;
+      }
       startSourceLoad(src,gen,"blocking");
     }catch(e){
       if(gen===generation)
@@ -5391,7 +5732,7 @@ function loadActive(opts){
    promesse au démarrage retombe sur l'écran des sources. */
 function bootApp(){
   try{
-    var p=loadActive();
+    var p=loadActive({boot:true});
     if(p&&typeof p.catch==="function")p.catch(function(){
       showSourcesFallback("Démarrage récupéré : choisis ou corrige une source.");
     });
@@ -8592,7 +8933,7 @@ function applyImportedSources(imported){
     if(imp.type==="xtream"){s.server=imp.url;delete s.url;delete s.text;delete s.mac;}
     else if(imp.type==="stalker"){s.server=imp.url;s.mac=imp.mac;
       s.useCredentials=false;s.user="";s.pass="";
-      delete s.url;delete s.text;delete stalkerSessions[s.id];}
+      delete s.url;delete s.text;clearPersistedStalkerSession(s.id);}
     else{s.url=imp.url;s.text="";delete s.server;delete s.mac;}
     if(!first)first=s;
   });
@@ -8883,7 +9224,7 @@ $("btnAddSt").onclick=function(){
   s.name=$("stName").value.trim()||"Stalker / Ministra";
   s.server=portal;s.mac=mac;
   s.useCredentials=false;s.user="";s.pass="";
-  delete s.url;delete s.text;delete stalkerSessions[s.id];
+  delete s.url;delete s.text;clearPersistedStalkerSession(s.id);
   afterSourceSaved(s,wasEditing);
 };
 $("btnCancelEditSt").onclick=cancelEdit;
@@ -8932,6 +9273,13 @@ $("previewVideo").addEventListener("error",function(){
 document.addEventListener("visibilitychange",function(){
   if(document.hidden){
     savePlaybackPosition();
+    /* 1.6.33 : sortie = session + catalogue persistés tout de suite,
+       réouverture depuis le cache sans reconnexion. */
+    try{persistSession({allSections:true});
+      var srcH=activeSource();
+      if(srcH&&displayedSourceId===srcH.id&&catalogHasItems())
+        saveCatalogCache(srcH);
+    }catch(e){}
     previewGate.cancel();stopPreviewStream();
     if(selectedLive){previewState="stopped";setPreviewIdle("Aperçu arrêté.");updatePreviewButtons();}
   }
@@ -8943,7 +9291,8 @@ window.addEventListener("pagehide",function(){
      restaure alors immédiatement. */
   try{
     var srcQuit=activeSource();
-    if(srcQuit&&!directRescueActive&&displayedSourceId===srcQuit.id&&catalogHasItems())
+    persistSession({allSections:true});
+    if(srcQuit&&displayedSourceId===srcQuit.id&&catalogHasItems())
       saveCatalogCache(srcQuit);
   }catch(e){}
   previewGate.cancel();stopPreviewStream();
@@ -8989,7 +9338,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=32",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=33",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
