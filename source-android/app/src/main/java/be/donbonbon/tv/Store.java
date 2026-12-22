@@ -49,7 +49,11 @@ public final class Store {
     }
 
     public String activeSourceId() {
-        return plain.getString(KEY_ACTIVE, "");
+        try {
+            return plain.getString(KEY_ACTIVE, "");
+        } catch (ClassCastException e) {
+            return "";
+        }
     }
 
     public void setActiveSourceId(String id) {
@@ -59,7 +63,12 @@ public final class Store {
     // ---- Préférences d'affichage Films/Séries (non sensibles) ----
 
     public String catalogSort(String tab) {
-        return plain.getString("catalog_sort_" + tab, CatalogFilter.SORT_RECENT);
+        try {
+            return plain.getString("catalog_sort_" + tab,
+                    CatalogFilter.SORT_RECENT);
+        } catch (ClassCastException e) {
+            return CatalogFilter.SORT_RECENT;
+        }
     }
 
     public void setCatalogSort(String tab, String sort) {
@@ -68,7 +77,12 @@ public final class Store {
     }
 
     public int catalogYear(String tab) {
-        return plain.getInt("catalog_year_" + tab, CatalogFilter.YEAR_ALL);
+        try {
+            return plain.getInt("catalog_year_" + tab,
+                    CatalogFilter.YEAR_ALL);
+        } catch (ClassCastException e) {
+            return CatalogFilter.YEAR_ALL;
+        }
     }
 
     public void setCatalogYear(String tab, int year) {
@@ -79,8 +93,12 @@ public final class Store {
 
     /** null = jamais réglé : défaut selon la taille d'écran. */
     public Boolean previewEnabled() {
-        return plain.contains("preview_enabled")
-                ? plain.getBoolean("preview_enabled", true) : null;
+        try {
+            return plain.contains("preview_enabled")
+                    ? plain.getBoolean("preview_enabled", true) : null;
+        } catch (ClassCastException e) {
+            return null;
+        }
     }
 
     public void setPreviewEnabled(boolean enabled) {
@@ -92,7 +110,12 @@ public final class Store {
     /** Âge maximal (heures) du cache catalogue pour l'affichage
      *  immédiat à la réouverture ; 0 = toujours bloquant. */
     public int cacheFreshHours() {
-        return plain.getInt("cache_fresh_hours", 6);
+        try {
+            return Math.max(0, Math.min(168,
+                    plain.getInt("cache_fresh_hours", 6)));
+        } catch (ClassCastException e) {
+            return 6;
+        }
     }
 
     public void setCacheFreshHours(int hours) {
@@ -104,7 +127,11 @@ public final class Store {
 
     /** Dernière vérification automatique (epoch ms, 0 = jamais). */
     public long lastUpdateCheckMs() {
-        return plain.getLong("update_last_check_ms", 0L);
+        try {
+            return plain.getLong("update_last_check_ms", 0L);
+        } catch (ClassCastException e) {
+            return 0L;
+        }
     }
 
     public void setLastUpdateCheckMs(long whenMs) {
@@ -113,7 +140,11 @@ public final class Store {
 
     /** Version refusée via « Plus tard » ("" = aucune). */
     public String dismissedUpdateVersion() {
-        return plain.getString("update_dismissed_version", "");
+        try {
+            return plain.getString("update_dismissed_version", "");
+        } catch (ClassCastException e) {
+            return "";
+        }
     }
 
     public void setDismissedUpdateVersion(String version) {

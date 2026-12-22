@@ -57,6 +57,17 @@ public class Channel {
      *  plusieurs fichiers épisodes, résolus paresseusement à l'ouverture. */
     public boolean archivePack = false;
 
+    private static final char[] HEX =
+            "0123456789abcdef".toCharArray();
+    private static final ThreadLocal<MessageDigest> DIGEST =
+            ThreadLocal.withInitial(() -> {
+                try {
+                    return MessageDigest.getInstance("SHA-256");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+
     private String cachedKey;
     private String searchText;
 
@@ -111,14 +122,20 @@ public class Channel {
                 : !url.isEmpty() ? url
                 : (!seriesId.isEmpty() ? "series:" + seriesId : name);
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            // 1.6.12 : même clé SHA-256 (favoris inchangés), mais
+            // digest réutilisé par fil et hexadécimal sans
+            // String.format par octet — l'index de 30 000+ entrées
+            // ne paie plus 16 formatages par chaîne.
+            MessageDigest md = DIGEST.get();
+            md.reset();
             byte[] h = md.digest((sourceId + "|" + identity)
                     .getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
+            char[] hex = new char[32];
             for (int i = 0; i < 16 && i < h.length; i++) {
-                sb.append(String.format("%02x", h[i]));
+                hex[i * 2] = HEX[(h[i] >> 4) & 0xF];
+                hex[i * 2 + 1] = HEX[h[i] & 0xF];
             }
-            cachedKey = sb.toString();
+            cachedKey = new String(hex);
         } catch (Exception e) {
             cachedKey = Integer.toHexString((sourceId + identity).hashCode());
         }

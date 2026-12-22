@@ -5,12 +5,17 @@ import android.util.JsonToken;
 
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -45,6 +50,15 @@ public final class XtreamClient {
     public static class Result {
         public List<Channel> live = new ArrayList<>();
         public List<Channel> vod = new ArrayList<>();
+        /** Séries du chargement complet parallèle (1.6.12). */
+        public List<Channel> series = new ArrayList<>();
+        /** Films/Séries complets ? Sinon l'appelant garde son
+         *  repli et le réessai à l'ouverture de l'onglet. */
+        public boolean vodComplete = false;
+        public boolean seriesComplete = false;
+        /** Détail sanitisé d'échec Films/Séries, ou "". */
+        public String vodError = "";
+        public String seriesError = "";
         /** Catégories (id -> nom), chargées d'emblée car légères. */
         public Map<String, String> liveCategories = new HashMap<>();
         public Map<String, String> vodCategories = new HashMap<>();
@@ -154,60 +168,179 @@ public final class XtreamClient {
         }
     }
 
+    /** Requêtes catalogue simultanées après auth (1.6.12) :
+     *  pool borné pensé boîtier 2 Go (Formuler) — assez pour
+     *  masquer la latence/génération du panneau, sans ouvrir
+     *  6 flux JSON géants d'un coup ni saturer le fournisseur. */
+    static final int PARALLEL_REQUESTS = 3;
+
     /**
-     * Étape 2 : catalogue Direct Xtream, à n'appeler qu'après
-     * {@link #authenticate} réussi. Chaque requête a ses délais
-     * courts, ses réessais limités et sa progression réelle.
+     * Étape 2 : catalogue complet Xtream, à n'appeler qu'après
+     * {@link #authenticate} réussi (séquence connexion d'abord
+     * inchangée). Depuis 1.6.12, les 6 requêtes (Direct/Films/
+     * Séries + leurs catégories) partent en parallèle borné
+     * ({@link #PARALLEL_REQUESTS}) au lieu de 6 allers-retours
+     * séquentiels derrière l'écran bloquant : le temps total
+     * devient celui de la section la plus lente, pas la somme.
+     * Les noms de catégories sont assignés après jonction, donc
+     * les flux n'attendent pas leurs catégories. Direct (flux +
+     * catégories) reste fatal ; Films/Séries en échec sont
+     * signalés ({@link Result#vodError}) sans bloquer le Direct,
+     * catégories Films/Séries best-effort comme avant.
      */
     public static Result loadCatalog(Source s,
                               CatalogFetch.LiveProgress live,
                               BooleanSupplier cancelled,
                               CatalogFetch.Listener listener)
             throws Exception {
-        Result result = new Result();
-        result.liveCategories = categories(s, "get_live_categories",
-                "Direct", "catégories du direct",
-                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener);
-        StreamsResult liveStreams = streams(s, "get_live_streams",
-                result.liveCategories, false, MAX_LIVE, "",
-                "Direct", "réception des chaînes",
-                CatalogFetch.MAX_ATTEMPTS, live, cancelled, listener);
-        result.live = liveStreams.channels;
-        if (liveStreams.truncated) {
-            result.warning = "Catalogue direct très volumineux : seules les "
-                    + MAX_LIVE + " premières chaînes sont chargées.";
-        }
+        return loadCatalog(s, live, null, null, cancelled, listener);
+    }
 
-        // Optimisation 1.1.0 : films et séries ne sont PAS chargés
-        // d'emblée. Seules leurs catégories (légères) le sont ; le contenu
-        // se charge à la demande, par catégorie, quand l'utilisateur
-        // ouvre l'onglet Films ou Séries. Best-effort : un fournisseur
-        // sans VOD/séries ne bloque pas le direct.
-        // Catégories films/séries : best-effort, réessais réduits
-        // pour ne pas retarder le Direct si l'étape traîne ; leur
-        // échec est journalisé (sanitisé) par l'écouteur.
+    /** Comme ci-dessus, progression vivante par section. */
+    public static Result loadCatalog(Source s,
+                              CatalogFetch.LiveProgress liveProgress,
+                              CatalogFetch.LiveProgress filmsProgress,
+                              CatalogFetch.LiveProgress seriesProgress,
+                              BooleanSupplier cancelled,
+                              CatalogFetch.Listener listener)
+            throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(
+                PARALLEL_REQUESTS, runnable -> {
+                    Thread thread = new Thread(runnable,
+                            "donbonbon-catalogue");
+                    thread.setDaemon(true);
+                    return thread;
+                });
         try {
-            result.vodCategories = categories(s, "get_vod_categories",
-                    "Direct", "catégories films",
-                    CatalogFetch.MAX_ATTEMPTS_OPTIONAL, live,
-                    cancelled, listener);
+            // Gros flux d'abord : ils occupent le pool pendant que
+            // les petites catégories attendent un créneau.
+            Future<StreamsResult> liveFuture = pool.submit(
+                    () -> streams(s, "get_live_streams", null, false,
+                            MAX_LIVE, "", "Direct",
+                            "réception des chaînes",
+                            CatalogFetch.MAX_ATTEMPTS, liveProgress,
+                            cancelled, listener));
+            Future<StreamsResult> vodFuture = pool.submit(
+                    () -> streams(s, "get_vod_streams", null, true,
+                            MAX_VOD, "", "Films",
+                            "réception des films",
+                            CatalogFetch.MAX_ATTEMPTS, filmsProgress,
+                            cancelled, listener));
+            Future<List<Channel>> seriesFuture = pool.submit(
+                    () -> loadSeries(s, null, "", seriesProgress,
+                            cancelled, listener));
+            Future<Map<String, String>> liveCatsFuture = pool.submit(
+                    () -> categories(s, "get_live_categories",
+                            "Direct", "catégories du direct",
+                            CatalogFetch.MAX_ATTEMPTS, null,
+                            cancelled, listener));
+            Future<Map<String, String>> vodCatsFuture = pool.submit(
+                    () -> categories(s, "get_vod_categories",
+                            "Films", "catégories films",
+                            CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null,
+                            cancelled, listener));
+            Future<Map<String, String>> seriesCatsFuture = pool.submit(
+                    () -> categories(s, "get_series_categories",
+                            "Séries", "catégories séries",
+                            CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null,
+                            cancelled, listener));
+
+            Result result = new Result();
+            // Direct fatal : échec = échec du chargement, les
+            // autres requêtes sont annulées au mieux.
+            try {
+                StreamsResult liveStreams = await(liveFuture);
+                result.live = liveStreams.channels;
+                if (liveStreams.truncated) {
+                    result.warning = "Catalogue direct très "
+                            + "volumineux : seules les " + MAX_LIVE
+                            + " premières chaînes sont chargées.";
+                }
+                result.liveCategories = await(liveCatsFuture);
+            } catch (Exception e) {
+                vodFuture.cancel(true);
+                seriesFuture.cancel(true);
+                vodCatsFuture.cancel(true);
+                seriesCatsFuture.cancel(true);
+                throw e;
+            }
+            assignGroups(result.live, result.liveCategories);
+
+            // Films/Séries non fatals, comme le préchargement
+            // séquentiel d'avant : repli conservé, réessai onglet.
+            try {
+                result.vod = await(vodFuture).channels;
+                result.vodComplete = true;
+            } catch (CatalogFetch.CancelledException e) {
+                throw e;
+            } catch (Exception e) {
+                result.vodError = errorDetail(e);
+            }
+            try {
+                result.series = await(seriesFuture);
+                result.seriesComplete = true;
+            } catch (CatalogFetch.CancelledException e) {
+                throw e;
+            } catch (Exception e) {
+                result.seriesError = errorDetail(e);
+            }
+            result.vodCategories = awaitOptional(vodCatsFuture);
+            result.seriesCategories = awaitOptional(seriesCatsFuture);
+            if (result.vodComplete) {
+                assignGroups(result.vod, result.vodCategories);
+            }
+            if (result.seriesComplete) {
+                assignGroups(result.series, result.seriesCategories);
+            }
+            return result;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** Jonction d'une requête parallèle, cause déballée. */
+    private static <T> T await(Future<T> future) throws Exception {
+        try {
+            return future.get();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CatalogFetch.CancelledException();
+        }
+    }
+
+    /** Catégories best-effort : échec = carte vide, jamais fatal. */
+    private static Map<String, String> awaitOptional(
+            Future<Map<String, String>> future) throws Exception {
+        try {
+            Map<String, String> map = await(future);
+            return map == null ? new HashMap<>() : map;
         } catch (CatalogFetch.CancelledException e) {
             throw e;
         } catch (Exception ignored) {
-            result.vodCategories = new HashMap<>();
+            return new HashMap<>();
         }
-        try {
-            result.seriesCategories = categories(s,
-                    "get_series_categories", "Direct",
-                    "catégories séries",
-                    CatalogFetch.MAX_ATTEMPTS_OPTIONAL, live,
-                    cancelled, listener);
-        } catch (CatalogFetch.CancelledException e) {
-            throw e;
-        } catch (Exception ignored) {
-            result.seriesCategories = new HashMap<>();
+    }
+
+    /** Détail d'échec section, sanitisé (messages CatalogFetch). */
+    private static String errorDetail(Exception e) {
+        String message = e.getMessage();
+        return message == null || message.isEmpty()
+                ? "Chargement de la section impossible." : message;
+    }
+
+    /** Noms de catégories assignés après jonction parallèle. */
+    private static void assignGroups(List<Channel> channels,
+                                     Map<String, String> cats) {
+        if (channels == null || cats == null || cats.isEmpty()) return;
+        for (Channel c : channels) {
+            String group = cats.get(c.categoryId);
+            if (group != null) c.group = group;
         }
-        return result;
     }
 
     /** Films d'une catégorie (ou tous si categoryId vide), à la demande. */
@@ -259,14 +392,14 @@ public final class XtreamClient {
                 "get_series", "category_id", categoryId);
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
-                        CatalogFetch.READ_TIMEOUT_MS);
-             JsonReader reader = new JsonReader(new InputStreamReader(
+                        CatalogFetch.READ_TIMEOUT_LARGE_MS);
+             JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
                                      + CatalogFetch.DEADLINE_LARGE_MS),
                              MAX_CATALOG_BYTES),
-                     StandardCharsets.UTF_8))) {
+                     StandardCharsets.UTF_8), 32768))) {
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -371,14 +504,14 @@ public final class XtreamClient {
                 "get_series_info", "series_id", series.seriesId);
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
-                        CatalogFetch.READ_TIMEOUT_MS);
-             JsonReader reader = new JsonReader(new InputStreamReader(
+                        CatalogFetch.READ_TIMEOUT_LARGE_MS);
+             JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
                                      + CatalogFetch.DEADLINE_LARGE_MS),
                              MAX_CATALOG_BYTES),
-                     StandardCharsets.UTF_8))) {
+                     StandardCharsets.UTF_8), 32768))) {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                 reader.skipValue();
@@ -547,13 +680,13 @@ public final class XtreamClient {
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
                         CatalogFetch.READ_TIMEOUT_MS);
-             JsonReader reader = new JsonReader(new InputStreamReader(
+             JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
                                      + CatalogFetch.DEADLINE_SMALL_MS),
                              32L * 1024 * 1024),
-                     StandardCharsets.UTF_8))) {
+                     StandardCharsets.UTF_8), 32768))) {
             reader.setLenient(true);
             if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                 reader.skipValue();
@@ -686,7 +819,7 @@ public final class XtreamClient {
     }
 
     private static class StreamsResult {
-        final List<Channel> channels = new ArrayList<>();
+        final ArrayList<Channel> channels = new ArrayList<>();
         boolean truncated = false;
     }
 
@@ -713,13 +846,13 @@ public final class XtreamClient {
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
                         CatalogFetch.READ_TIMEOUT_MS);
-             JsonReader reader = new JsonReader(new InputStreamReader(
+             JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
                                      + CatalogFetch.DEADLINE_SMALL_MS),
                              MAX_CATALOG_BYTES),
-                     StandardCharsets.UTF_8))) {
+                     StandardCharsets.UTF_8), 32768))) {
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -783,18 +916,24 @@ public final class XtreamClient {
             boolean vod, int maxEntries, String categoryId,
             CatalogFetch.LiveProgress live) throws Exception {
         StreamsResult result = new StreamsResult();
+        result.channels.ensureCapacity(4096);
+        // Préfixes d'URL calculés une fois (1.6.12), pas par item.
+        String streamPrefix = XtreamUrls.streamPrefix(
+                s.server, s.username, s.password, vod);
+        String altPrefix = vod ? "" : XtreamUrls.streamPrefix(
+                s.server, s.username, s.password, false);
         String url = XtreamUrls.apiUrl(s.server, s.username, s.password,
                 action, "category_id", categoryId);
         try (Net.Response response = Net.open(url, null,
                         CatalogFetch.CONNECT_TIMEOUT_MS,
-                        CatalogFetch.READ_TIMEOUT_MS);
-             JsonReader reader = new JsonReader(new InputStreamReader(
+                        CatalogFetch.READ_TIMEOUT_LARGE_MS);
+             JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(
                      Net.bounded(CatalogFetch.deadlineStream(
                              response.stream,
                              System.currentTimeMillis()
                                      + CatalogFetch.DEADLINE_LARGE_MS),
                              MAX_CATALOG_BYTES),
-                     StandardCharsets.UTF_8))) {
+                     StandardCharsets.UTF_8), 32768))) {
             if (live != null) {
                 live.attachStream(response.contentLength,
                         response::bytesRead);
@@ -888,7 +1027,7 @@ public final class XtreamClient {
                 c.name = name.isEmpty() ? "Sans nom" : name;
                 c.logo = logo;
                 c.tvgId = tvgId;
-                String group = cats.get(catId);
+                String group = cats == null ? null : cats.get(catId);
                 c.group = group == null ? "" : group;
                 c.vod = vod;
                 c.streamId = streamId;
@@ -902,13 +1041,12 @@ public final class XtreamClient {
                         year, releaseDate, c.name);
                 c.rating = CatalogFilter.parseRating(rating, rating5);
                 if (vod) {
-                    c.url = XtreamUrls.vodStreamUrl(s.server, s.username, s.password,
-                            streamId, extension);
+                    c.url = streamPrefix + XtreamUrls.encId(streamId)
+                            + "." + XtreamUrls.cleanExt(extension);
                 } else {
-                    c.url = XtreamUrls.liveStreamUrl(
-                            s.server, s.username, s.password, streamId);
-                    c.altUrl = XtreamUrls.liveStreamAltUrl(
-                            s.server, s.username, s.password, streamId);
+                    String encodedId = XtreamUrls.encId(streamId);
+                    c.url = streamPrefix + encodedId + ".m3u8";
+                    c.altUrl = altPrefix + encodedId + ".ts";
                 }
                 result.channels.add(c);
                 if (live != null

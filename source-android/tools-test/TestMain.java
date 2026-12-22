@@ -1912,17 +1912,22 @@ public class TestMain {
 
         String main = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
-        check("Catalogue: Films puis Séries en séquence, écran bloquant",
-                main.contains("preloadCatalogSections(source, generation)")
-                        && main.contains("maybeLoadVod(\"\", true, generation,")
-                        && main.contains("maybeLoadSeries(\"\", true, generation,"));
+        check("Catalogue: sections Xtream en parallèle borné (1.6.12)",
+                !main.contains("preloadCatalogSections")
+                        && main.contains("catalogSectionBegin(")
+                        && java.nio.file.Files.readString(
+                                java.nio.file.Path.of(
+                                        "app/src/main/java/be/"
+                                                + "donbonbon/tv/"
+                                                + "XtreamClient.java"))
+                                .contains("PARALLEL_REQUESTS = 3"));
         check("Catalogue: barre horizontale + libellé par section",
                 main.contains("progressBarStyleHorizontal")
                         && main.contains("Étape 2/2 — Chargement ")
                         && main.contains("catalogProgress.percent()"));
         check("Catalogue: cache complet en repli, jamais interactif pendant",
                 main.contains("isUsableComplete(")
-                        && main.contains("applyCachedCatalogData(cached, source)")
+                        && main.contains("applyCachedCatalogData(cached, source, cachedIndex)")
                         && !main.contains("displayCachedCatalog"));
     }
 
@@ -1949,8 +1954,8 @@ public class TestMain {
                 });
         check("Fetch: succès au 3e essai après 2 délais dépassés",
                 "ok".equals(value) && attempts[0] == 3);
-        check("Fetch: pauses croissantes entre essais (1,5 s, 4 s)",
-                pauses.equals(java.util.Arrays.asList(1500L, 4000L)));
+        check("Fetch: pauses croissantes entre essais (0,8 s, 2 s)",
+                pauses.equals(java.util.Arrays.asList(800L, 2000L)));
 
         // HTTP 401 : jamais réessayé, message clair sans URL.
         attempts[0] = 0;
@@ -2460,6 +2465,17 @@ public class TestMain {
                         && main.contains("loadGate.escalateToBlocking(generation)")
                         && main.contains("forceSectionRefresh = true")
                         && main.contains("cacheFreshHours()"));
+        check("Démarrage 1.6.12: cache/index/chrome protégés, journal",
+                main.contains("applyPhoneChromeInternal()")
+                        && main.contains("journalStartup(\"chrome-smartphone\"")
+                        && main.contains("journalStartup(\"lecture-cache\"")
+                        && main.contains("showCrashJournalIfAny()")
+                        && main.contains("cachedIndex"));
+        check("MAJ 1.6.12: accessible écran connexion et échec",
+                main.contains("loadingUpdateButton")
+                        && main.contains("loadingSourcesButton")
+                        && main.contains("checkForUpdate(true)")
+                        && main.contains("\"Vérifier les mises à jour\""));
         check("Bloquant UI: aucun rendu liste/affiches pendant",
                 main.contains("adapter == null || loadGate.isBlocking()")
                         && main.contains("requestVisiblePosters()")

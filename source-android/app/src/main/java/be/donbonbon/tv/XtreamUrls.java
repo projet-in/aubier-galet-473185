@@ -97,11 +97,48 @@ public final class XtreamUrls {
     }
 
     private static String enc(String v) {
-        try {
-            return URLEncoder.encode(v == null ? "" : v, StandardCharsets.UTF_8.name());
-        } catch (UnsupportedEncodingException e) {
-            return v == null ? "" : v;
+        if (v == null || v.isEmpty()) return "";
+        // Chemin rapide 1.6.12 : identifiants numériques Xtream
+        // (cas dominant, dizaines de milliers d'URL par catalogue)
+        // inchangés par URLEncoder, qui laisse [A-Za-z0-9.-*_].
+        boolean plain = true;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '-'
+                    || c == '*' || c == '_')) {
+                plain = false;
+                break;
+            }
         }
+        if (plain) return v;
+        try {
+            return URLEncoder.encode(v, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException e) {
+            return v;
+        }
+    }
+
+    /**
+     * Préfixe d'URL de flux calculé une fois par catalogue
+     * (1.6.12) : avant, normalizeServer + segment identifiants
+     * étaient recalculés pour chaque chaîne/film. Le résultat est
+     * identique à liveStreamUrl/vodStreamUrl moins « id.ext ».
+     */
+    public static String streamPrefix(String server, String user,
+                                      String pass, boolean vod) {
+        return normalizeServer(server) + (vod ? "/movie" : "/live")
+                + credentialSegment(server, user, pass) + "/";
+    }
+
+    /** Comme {@link #enc(String)}, pour un identifiant de flux. */
+    public static String encId(String id) {
+        return enc(id);
+    }
+
+    /** Extension nettoyée, comme dans vodStreamUrl. */
+    public static String cleanExt(String extension) {
+        return cleanExtension(extension);
     }
 
     /** Ajoute un paramètre à une URL, sans doublon de même nom. */

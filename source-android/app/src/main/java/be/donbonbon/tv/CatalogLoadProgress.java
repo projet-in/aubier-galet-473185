@@ -167,11 +167,12 @@ public final class CatalogLoadProgress {
      */
     public synchronized int percent() {
         double done = finishedSections();
-        int loading = loadingSection();
-        if (loading >= 0 && totalBytes[loading] > 0) {
-            double fraction = Math.min(0.99,
-                    (double) bytes[loading] / totalBytes[loading]);
-            done += fraction;
+        // 1.6.12 : sections en parallèle, fractions additionnées.
+        for (int i = 0; i < SECTIONS; i++) {
+            if (states[i] == LOADING && totalBytes[i] > 0) {
+                done += Math.min(0.99,
+                        (double) bytes[i] / totalBytes[i]);
+            }
         }
         int percent = (int) Math.floor(done * 100 / SECTIONS);
         if (isComplete()) percent = 100;
@@ -230,8 +231,17 @@ public final class CatalogLoadProgress {
      * aucune section n'est en cours.
      */
     public synchronized String detailLabel(long nowMs) {
-        int section = loadingSection();
-        if (section < 0) return "";
+        // 1.6.12 : une ligne par section en cours (parallèle).
+        StringBuilder all = new StringBuilder();
+        for (int section = 0; section < SECTIONS; section++) {
+            if (states[section] != LOADING) continue;
+            if (all.length() > 0) all.append("\n");
+            all.append(detailLine(section, nowMs));
+        }
+        return all.toString();
+    }
+
+    private String detailLine(int section, long nowMs) {
         StringBuilder sb = new StringBuilder();
         sb.append(NAMES[section]);
         if (!stages[section].isEmpty()) {

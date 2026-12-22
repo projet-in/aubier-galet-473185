@@ -88,7 +88,6 @@ public final class CatalogCache {
             if (!file.isFile() || file.length() <= IV_BYTES
                     || file.length() > MAX_FILE_BYTES) return null;
             byte[] iv = new byte[IV_BYTES];
-            String text;
             try (FileInputStream raw = new FileInputStream(file)) {
                 int off = 0;
                 while (off < IV_BYTES) {
@@ -99,25 +98,22 @@ public final class CatalogCache {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(),
                         new GCMParameterSpec(128, iv));
+                // Décodage en flux ligne par ligne (1.6.12) :
+                // plus de texte entier + découpage en mémoire au
+                // démarrage (pic suspect du crash smartphone).
                 try (CipherInputStream in =
-                             new CipherInputStream(raw, cipher)) {
-                    java.io.ByteArrayOutputStream buffer =
-                            new java.io.ByteArrayOutputStream();
-                    byte[] chunk = new byte[16384];
-                    int n;
-                    while ((n = in.read(chunk)) >= 0) {
-                        buffer.write(chunk, 0, n);
-                        if (buffer.size()
-                                > CatalogCacheCodec.MAX_CHARS) {
-                            return null;
-                        }
-                    }
-                    text = buffer.toString(
-                            StandardCharsets.UTF_8.name());
+                             new CipherInputStream(raw, cipher);
+                     java.io.BufferedReader reader =
+                             new java.io.BufferedReader(
+                                     new java.io.InputStreamReader(
+                                             in, StandardCharsets.UTF_8),
+                                     32768)) {
+                    return CatalogCacheCodec.decodeStream(reader, sourceId);
                 }
             }
-            return CatalogCacheCodec.decode(text, sourceId);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Corrompu, clé invalide, mémoire : cache ignoré,
+            // chargement réseau bloquant, jamais un crash.
             return null;
         }
     }
@@ -155,7 +151,7 @@ public final class CatalogCache {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             // Cache best-effort : jamais bloquer le chargement.
         }
     }

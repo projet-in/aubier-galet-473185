@@ -25,9 +25,10 @@ import java.util.function.LongSupplier;
  *
  * <p>Correctif, par requête catalogue :
  * <ul>
- *   <li>délais courts : connexion 8 s, lecture 20 s <b>sans
- *       données</b> (un gros catalogue qui coule n'est jamais
- *       coupé, seul le silence l'est) ;</li>
+ *   <li>délais courts (1.6.12) : connexion 5 s, lecture sans
+ *       données 12 s (petites réponses) / 20 s (gros catalogues,
+ *       génération JSON lente côté panneau) — un catalogue qui
+ *       coule n'est jamais coupé, seul le silence l'est ;</li>
  *   <li>date limite par essai, pour le serveur qui envoie un octet
  *       de temps en temps sans jamais finir ;</li>
  *   <li>réessai automatique limité (3 essais, pauses croissantes),
@@ -49,10 +50,18 @@ public final class CatalogFetch {
 
     private CatalogFetch() {}
 
-    /** Délai de connexion d'une requête catalogue. */
-    public static final int CONNECT_TIMEOUT_MS = 8_000;
-    /** Délai de lecture sans aucune donnée reçue. */
-    public static final int READ_TIMEOUT_MS = 20_000;
+    /** Délai de connexion d'une requête catalogue (1.6.12 :
+     *  8 s -> 5 s, un TCP qui n'aboutit pas en 5 s est mort ;
+     *  le réessai prend le relais). */
+    public static final int CONNECT_TIMEOUT_MS = 5_000;
+    /** Délai de lecture sans aucune donnée, petite réponse
+     *  (auth, catégories) : 20 s -> 12 s (1.6.12). */
+    public static final int READ_TIMEOUT_MS = 12_000;
+    /** Délai de lecture sans aucune donnée, gros catalogue :
+     *  gardé à 20 s (1.6.12) car un panneau Xtream lent peut
+     *  mettre ce temps à générer le JSON avant le premier octet ;
+     *  couper plus tôt créerait de faux échecs répétés. */
+    public static final int READ_TIMEOUT_LARGE_MS = 20_000;
     /** Essais par requête catalogue principale. */
     public static final int MAX_ATTEMPTS = 3;
     /** Essais pour une requête optionnelle (catégories VOD/séries,
@@ -60,11 +69,11 @@ public final class CatalogFetch {
      *  elle ne doit pas retarder le reste. */
     public static final int MAX_ATTEMPTS_OPTIONAL = 2;
     /** Date limite d'un essai « petite réponse » (auth, catégories). */
-    public static final long DEADLINE_SMALL_MS = 45_000;
+    public static final long DEADLINE_SMALL_MS = 30_000;
     /** Date limite d'un essai « gros catalogue » (flux, playlist). */
-    public static final long DEADLINE_LARGE_MS = 150_000;
+    public static final long DEADLINE_LARGE_MS = 120_000;
     /** Pauses avant le 2e puis le 3e essai. */
-    static final long[] BACKOFF_MS = {1_500, 4_000};
+    static final long[] BACKOFF_MS = {800, 2_000};
 
     // ------------------------------------------------------------ Types
 

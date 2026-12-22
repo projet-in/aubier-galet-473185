@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.11 (versionCode 19)
+- Version : 1.6.12 (versionCode 20)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,29 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.12
+
+- Correctif démarrage smartphone (fermeture immédiate 1.6.11) :
+  décodage du cache catalogue en flux ligne par ligne (pic
+  mémoire réduit), index du cache construit hors fil principal,
+  chrome smartphone et reprise cache protégés (échec = écran
+  bloquant + réseau, jamais fermeture), journal de crash
+  sanitisé montré au démarrage suivant. Écran de connexion/
+  chargement : boutons « Vérifier les mises à jour » et
+  « Mes sources » accessibles immédiatement, même si la
+  connexion source échoue ou traîne ; dialogue d'échec avec
+  Réessayer / Mes sources / Vérifier les mises à jour.
+- Connexion plus rapide (source Xtream) : après l'authentification
+  (toujours en premier, écran bloquant au premier lancement et
+  reprise cache immédiate inchangés), les 6 requêtes catalogue
+  Direct/Films/Séries + catégories partent en parallèle borné
+  (3 simultanées, pensé boîtier 2 Go) au lieu de 6 allers-retours
+  séquentiels ; délais resserrés (connexion 5 s, lecture sans
+  données 12 s petites réponses / 20 s gros catalogues, pauses de
+  réessai 0,8 s/2 s), parsing et index accélérés (chemins rapides
+  dates/années/URL/clés). EPG et affiches restent différés après
+  l'affichage utile.
 
 ## Nouveauté 1.6.11
 

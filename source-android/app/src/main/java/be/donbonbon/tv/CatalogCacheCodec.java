@@ -153,10 +153,28 @@ public final class CatalogCacheCodec {
      *  appartient à une autre source. */
     public static Snapshot decode(String text, String expectedSourceId) {
         if (text == null || text.length() > MAX_CHARS) return null;
+        return decodeStream(new java.io.BufferedReader(
+                new java.io.StringReader(text)), expectedSourceId);
+    }
+
+    /**
+     * Décode en flux, ligne par ligne (1.6.12) : avant, le texte
+     * entier + son découpage en lignes coexistaient en mémoire
+     * avec le catalogue décodé — pic mémoire au démarrage,
+     * suspect du crash smartphone 1.6.11 (reprise cache). Ici
+     * seule la ligne courante est retenue, borne totale comptée.
+     * Tout échec (format, comptes, mémoire) rend null : le
+     * chargement réseau bloquant prend le relais, jamais un
+     * crash au démarrage.
+     */
+    public static Snapshot decodeStream(java.io.BufferedReader reader,
+                                  String expectedSourceId) {
         try {
-            String[] lines = text.split("\n", -1);
-            if (lines.length == 0) return null;
-            String[] head = lines[0].split("\t", -1);
+            long totalChars = 0;
+            String first = reader.readLine();
+            if (first == null) return null;
+            totalChars += first.length() + 1;
+            String[] head = first.split("\t", -1);
             if (head.length < 5 || !MAGIC.equals(head[0])) return null;
             Snapshot snapshot = new Snapshot();
             snapshot.sourceId = unescape(head[1]);
@@ -169,18 +187,17 @@ public final class CatalogCacheCodec {
             snapshot.seriesComplete = "1".equals(head[4]);
             int episodes = 0;
             int categories = 0;
-            for (int i = 1; i < lines.length; i++) {
-                String line = lines[i];
+            boolean seenEnd = false;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                totalChars += line.length() + 1;
+                if (totalChars > MAX_CHARS) return null;
                 if (line.isEmpty()) continue;
+                if (seenEnd) return null;
                 String[] f = line.split("\t", -1);
                 if (f.length < 2) return null;
                 if ("END".equals(f[0])) {
-                    // Doit être la dernière ligne non vide, avec les
-                    // comptes exacts de ce qui précède.
                     if (f.length < 6) return null;
-                    for (int j = i + 1; j < lines.length; j++) {
-                        if (!lines[j].isEmpty()) return null;
-                    }
                     snapshot.integrityVerified =
                             parseInt(f[1]) == snapshot.live.size()
                             && parseInt(f[2]) == snapshot.vod.size()
@@ -188,7 +205,8 @@ public final class CatalogCacheCodec {
                             && parseInt(f[4]) == episodes
                             && parseInt(f[5]) == categories;
                     if (!snapshot.integrityVerified) return null;
-                    break;
+                    seenEnd = true;
+                    continue;
                 }
                 char kind = f[0].charAt(0);
                 if (kind == 'C') {
@@ -238,8 +256,9 @@ public final class CatalogCacheCodec {
                         return null;
                 }
             }
-            return snapshot;
-        } catch (RuntimeException e) {
+            return seenEnd ? snapshot : snapshot;
+        } catch (Throwable e) {
+            // Format, lecture ou mémoire : cache ignoré, jamais fatal.
             return null;
         }
     }

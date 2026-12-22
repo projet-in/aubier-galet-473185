@@ -215,7 +215,11 @@ public final class CatalogFilter {
         if (value == null) return 0;
         String text = value.trim();
         if (text.isEmpty()) return 0;
-        if (text.matches("(?:19|20)\\d{2}")) return Integer.parseInt(text);
+        // Chemin rapide 1.6.12 : pas de regex recompilée par item
+        // (String.matches) sur des dizaines de milliers d'entrées.
+        if (text.length() == 4 && isYearPrefix(text)) {
+            return Integer.parseInt(text);
+        }
 
         int found = 0;
         Matcher paren = PAREN_YEAR.matcher(text);
@@ -252,19 +256,29 @@ public final class CatalogFilter {
         if (text.isEmpty() || "0".equals(text) || "null".equalsIgnoreCase(text)) {
             return 0;
         }
-        try {
-            if (text.matches("\\d{9,13}")) {
+        // Chemin rapide 1.6.12 : epoch = cas dominant Xtream,
+        // reconnu sans regex (matches recompilait à chaque item).
+        if (text.length() >= 9 && text.length() <= 13
+                && allDigits(text)) {
+            try {
                 long n = Long.parseLong(text);
                 long ms = n > 10_000_000_000L ? n : n * 1000L;
                 return plausibleDateMs(ms) ? ms : 0;
+            } catch (Exception ignored) {
+                return 0;
             }
-            if (text.matches("\\d+\\.\\d+")) {
+        }
+        int dot = text.indexOf('.');
+        if (dot > 0 && dot < text.length() - 1
+                && allDigits(text.substring(0, dot))
+                && allDigits(text.substring(dot + 1))) {
+            try {
                 double seconds = Double.parseDouble(text);
                 long ms = Math.round(seconds * 1000.0);
                 return plausibleDateMs(ms) ? ms : 0;
+            } catch (Exception ignored) {
+                return 0;
             }
-        } catch (Exception ignored) {
-            return 0;
         }
 
         Matcher ymd = DATE_YMD.matcher(text);
@@ -323,6 +337,24 @@ public final class CatalogFilter {
      * fournisseur le donne ; sinon une note <= 5 est lue comme /5 et
      * une note > 5 comme /10. -1 si inconnue.
      */
+    private static boolean allDigits(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return !text.isEmpty();
+    }
+
+    /** « 19xx » ou « 20xx » sur 4 caractères. */
+    private static boolean isYearPrefix(String text) {
+        return text.length() >= 4
+                && ((text.charAt(0) == '1' && text.charAt(1) == '9')
+                        || (text.charAt(0) == '2'
+                                && text.charAt(1) == '0'))
+                && Character.isDigit(text.charAt(2))
+                && Character.isDigit(text.charAt(3));
+    }
+
     public static double parseRating(String rating, String rating5) {
         double five = parseDouble(rating5);
         if (five >= 0 && five <= 5) return five * 2.0;

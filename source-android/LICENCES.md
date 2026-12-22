@@ -17,10 +17,3 @@ code source correspondant de l'application sous GPL-3.0, ou de
 retirer le composant avant publication. À décider avant toute
 publication ; l'usage personnel/test n'est pas une distribution
 publique.
-
-## Donbonbon TV
-
-Le code source de Donbonbon TV dans ce dossier est distribué sous
-**GNU General Public License v3.0** (voir [LICENSE](LICENSE)),
-conformément à l'obligation ci-dessus pour la distribution publique
-des binaires contenant le décodeur FFmpeg GPL-3.0.

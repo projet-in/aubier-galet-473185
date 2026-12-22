@@ -225,6 +225,10 @@ public class MainActivity extends Activity {
     private TextView loadingConnectionLabel;
     private ProgressBar loadingConnectionBar;
     private TextView loadingCatalogLabel;
+    // Accès MAJ/sources dès l'écran connexion (1.6.12) :
+    // indépendants du catalogue et de la connexion source.
+    private Button loadingUpdateButton;
+    private Button loadingSourcesButton;
     // Progression réelle intra-section (1.6.9 / 1.7.6) : étape,
     // essai, octets reçus, entrées lues, relus chaque seconde par
     // le minuteur d'écran. Un serveur muet ne fige plus l'écran à
@@ -408,6 +412,7 @@ public class MainActivity extends Activity {
         yearFilms = store.catalogYear("films");
         yearSeries = store.catalogYear("series");
         buildUi();
+        showCrashJournalIfAny();
         reloadSourcesAndLoad();
         // Vérification de mise à jour discrète (1.6.1) : au plus une
         // fois par jour, échec silencieux, jamais de harcèlement.
@@ -420,7 +425,13 @@ public class MainActivity extends Activity {
         activityResumed = true;
         // Pendant le chargement bloquant, aucun rendu de liste ni
         // aperçu au retour au premier plan.
-        if (!loadGate.isBlocking()) refreshList();
+        if (!loadGate.isBlocking()) {
+            try {
+                refreshList();
+            } catch (Throwable e) {
+                journalStartup("reprise", e);
+            }
+        }
         // Retour des réglages « installer des apps inconnues » :
         // si l'autorisation vient d'être accordée, lancer l'installeur.
         if (pendingUpdateApk != null && canInstallPackages()) {
@@ -485,21 +496,72 @@ public class MainActivity extends Activity {
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {
-                String msg = error == null ? "?"
-                        : error.getClass().getSimpleName() + ": "
-                                + String.valueOf(error.getMessage());
-                msg = msg.replaceAll("https?://\\S+", "[url]");
-                if (msg.length() > 300) msg = msg.substring(0, 300);
+                // Pile sanitisée (1.6.12) : classe d'erreur et
+                // cadres de l'app seulement (classe/méthode/ligne),
+                // jamais le message (peut contenir URL/identifiant).
+                StringBuilder msg = new StringBuilder(error == null
+                        ? "?" : error.getClass().getName());
+                if (error != null) {
+                    int frames = 0;
+                    for (StackTraceElement frame
+                            : error.getStackTrace()) {
+                        if (!frame.getClassName().startsWith(
+                                "be.donbonbon.tv")) continue;
+                        msg.append("\n  ").append(
+                                frame.getClassName()).append('.')
+                                .append(frame.getMethodName())
+                                .append(':').append(
+                                        frame.getLineNumber());
+                        if (++frames >= 12) break;
+                    }
+                }
                 java.io.File f = new java.io.File(getFilesDir(),
                         "crash.txt");
                 try (java.io.FileWriter w = new java.io.FileWriter(f)) {
-                    w.write(new java.util.Date() + "\n" + msg + "\n");
+                    w.write(new java.util.Date() + "\n" + msg
+                            + "\n");
                 }
             } catch (Throwable ignored) {}
             if (previous != null) {
                 previous.uncaughtException(thread, error);
             }
         });
+    }
+
+    /** Journal du crash précédent, montré une fois au démarrage
+     *  suivant (sanitisé : aucune URL ni identifiant) pour pouvoir
+     *  le signaler, puis effacé. Jamais bloquant. */
+    private void showCrashJournalIfAny() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(),
+                    "crash.txt");
+            if (!f.isFile() || f.length() == 0
+                    || f.length() > 8192) return;
+            String text = new String(java.nio.file.Files
+                    .readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            new AlertDialog.Builder(this)
+                    .setTitle("Fermeture précédente")
+                    .setMessage("L'application s'était fermée "
+                            + "brutalement. Détail technique "
+                            + "(sans adresse ni identifiant) :\n\n"
+                            + text.trim())
+                    .setPositiveButton("OK", null)
+                    .show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Journal sanitisé d'un échec non fatal de démarrage. */
+    private void journalStartup(String where, Throwable error) {
+        try {
+            journalCatalog("demarrage " + where + " erreur="
+                    + (error == null ? "-"
+                            : error.getClass().getSimpleName()));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -1206,7 +1268,39 @@ public class MainActivity extends Activity {
      * fixe masquée. Hors smartphone, tout est restauré comme
      * avant (boîtier/TV/tablette inchangés).
      */
+    /** Chrome smartphone protégé (1.6.12) : un échec de mise en
+     *  page ne doit jamais fermer l'app au démarrage ; repli sur
+     *  le chrome classique visible. */
     private void applyPhoneChrome() {
+        try {
+            applyPhoneChromeInternal();
+        } catch (Throwable e) {
+            journalStartup("chrome-smartphone", e);
+            try {
+                if (bottomNavLayout != null) {
+                    bottomNavLayout.setVisibility(View.GONE);
+                }
+                if (tabsLayout != null) {
+                    tabsLayout.setVisibility(View.VISIBLE);
+                }
+                if (headerButtonsLayout != null) {
+                    headerButtonsLayout.setVisibility(View.VISIBLE);
+                }
+                if (phoneHeaderActions != null) {
+                    phoneHeaderActions.setVisibility(View.GONE);
+                }
+                if (searchRowLayout != null) {
+                    searchRowLayout.setVisibility(View.VISIBLE);
+                }
+                if (heroLayout != null) {
+                    heroLayout.setVisibility(View.VISIBLE);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void applyPhoneChromeInternal() {
         if (mainLayout == null || bottomNavLayout == null) return;
         boolean phone = isPhoneLayout();
         // Boîtier/TV Films/Séries : recherche + catégorie + tri +
@@ -1566,6 +1660,29 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (loadGate.isBlocking()) {
+            View focused = getCurrentFocus();
+            int code = event.getKeyCode();
+            if ((focused == loadingUpdateButton
+                    || focused == loadingSourcesButton)
+                    && (code == KeyEvent.KEYCODE_DPAD_CENTER
+                            || code == KeyEvent.KEYCODE_ENTER
+                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                            || code == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            || code == KeyEvent.KEYCODE_DPAD_UP
+                            || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                return super.dispatchKeyEvent(event);
+            }
+            // D-pad vers les boutons de l'overlay depuis l'overlay.
+            if (focused == loadingOverlay
+                    && (code == KeyEvent.KEYCODE_DPAD_DOWN
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && event.getAction() == KeyEvent.ACTION_DOWN) {
+                Button target = loadingUpdateButton != null
+                        ? loadingUpdateButton : loadingSourcesButton;
+                if (target != null) target.requestFocus();
+                return true;
+            }
             CatalogLoadGate.KeyAction action =
                     loadGate.onKey(event.getKeyCode());
             if (action == CatalogLoadGate.KeyAction.PASS) {
@@ -1586,10 +1703,17 @@ public class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
-    /** Tactile entièrement ignoré pendant le chargement. */
+    /** Tactile pendant le chargement : l'overlay opaque plein
+     *  écran consomme tout, sauf ses boutons MAJ/Mes sources
+     *  (1.6.12) qui doivent rester touchables. */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (!loadGate.touchAllowed()) return true;
+        if (!loadGate.touchAllowed()
+                && (loadingOverlay == null
+                        || loadingOverlay.getVisibility()
+                                != View.VISIBLE)) {
+            return true;
+        }
         return super.dispatchTouchEvent(event);
     }
 
@@ -1685,6 +1809,26 @@ public class MainActivity extends Activity {
         loadingNote = makeLabel("", 14, MUTED);
         loadingNote.setGravity(Gravity.CENTER);
         box.addView(loadingNote);
+        // Même si la connexion source échoue ou traîne : vérifier
+        // une mise à jour ou ouvrir Mes sources sans attendre le
+        // catalogue (retour boîtier 2026-12-22).
+        LinearLayout loadingActions = new LinearLayout(this);
+        loadingActions.setOrientation(LinearLayout.HORIZONTAL);
+        loadingActions.setGravity(Gravity.CENTER);
+        if (!UpdateChecker.LATEST_RELEASE_API.isEmpty()) {
+            loadingUpdateButton = makeButton(
+                    "Vérifier les mises à jour");
+            loadingUpdateButton.setOnClickListener(
+                    v -> checkForUpdate(true));
+            loadingActions.addView(loadingUpdateButton);
+        }
+        loadingSourcesButton = makeButton("Mes sources");
+        loadingSourcesButton.setOnClickListener(v -> {
+            cancelCatalogLoading();
+            showSourcesDialog();
+        });
+        loadingActions.addView(loadingSourcesButton);
+        box.addView(loadingActions);
         loadingOverlay.addView(box);
         root.addView(loadingOverlay,
                 new FrameLayout.LayoutParams(
@@ -1792,7 +1936,11 @@ public class MainActivity extends Activity {
                         + "Retour quitte l'application.";
         loadingNote.setText(note == null || note.isEmpty()
                 ? base : note + "\n" + base);
-        loadingOverlay.requestFocus();
+        View focused = getCurrentFocus();
+        if (focused != loadingUpdateButton
+                && focused != loadingSourcesButton) {
+            loadingOverlay.requestFocus();
+        }
     }
 
     private void hideBlockingOverlay() {
@@ -2291,14 +2439,16 @@ public class MainActivity extends Activity {
         return -1;
     }
 
-    /** Recopie la progression vivante de la section en cours. */
+    /** Recopie la progression vivante des sections en cours
+     *  (1.6.12 : Direct/Films/Séries en parallèle). */
     private void syncLiveProgress() {
-        int section = catalogProgress.loadingSection();
-        if (section < 0) return;
-        CatalogFetch.LiveProgress live = catalogLive[section];
-        catalogProgress.update(section, live.stage(), live.attempt(),
-                live.maxAttempts(), live.bytes(), live.totalBytes(),
-                live.items());
+        for (int section = 0;
+                section < CatalogLoadProgress.SECTIONS; section++) {
+            CatalogFetch.LiveProgress live = catalogLive[section];
+            catalogProgress.update(section, live.stage(),
+                    live.attempt(), live.maxAttempts(), live.bytes(),
+                    live.totalBytes(), live.items());
+        }
     }
 
     private void startCatalogTicker() {
@@ -2402,7 +2552,16 @@ public class MainActivity extends Activity {
                 })
                 .setNeutralButton("Mes sources",
                         (d, w) -> showSourcesDialog())
-                .setNegativeButton("Fermer", null)
+                .setNegativeButton(
+                        UpdateChecker.LATEST_RELEASE_API.isEmpty()
+                                ? "Fermer"
+                                : "Vérifier les mises à jour",
+                        (d, w) -> {
+                            if (!UpdateChecker.LATEST_RELEASE_API
+                                    .isEmpty()) {
+                                checkForUpdate(true);
+                            }
+                        })
                 .show();
     }
 
@@ -2411,6 +2570,12 @@ public class MainActivity extends Activity {
      *  la fin de l'actualisation (ou son échec/annulation). */
     private void applyCachedCatalogData(
             CatalogCacheCodec.Snapshot snapshot, Source source) {
+        applyCachedCatalogData(snapshot, source, null);
+    }
+
+    private void applyCachedCatalogData(
+            CatalogCacheCodec.Snapshot snapshot, Source source,
+            Map<String, Channel> preparedIndex) {
         live = snapshot.live;
         vod = snapshot.vod;
         series = snapshot.series;
@@ -2426,9 +2591,11 @@ public class MainActivity extends Activity {
         vodCatalogComplete = snapshot.vodComplete;
         seriesCatalogComplete = snapshot.seriesComplete;
         catalogFromCache = true;
-        // Index déjà prêt si l'actualisation échoue/est annulée.
-        channelByKey = buildChannelIndex(live, vod, series,
-                m3uEpisodes);
+        // Index construit hors fil principal par l'appelant
+        // (1.6.12 : 30 000+ clés SHA ne gèlent plus le démarrage
+        // smartphone) ; repli local seulement si absent.
+        channelByKey = preparedIndex != null ? preparedIndex
+                : buildChannelIndex(live, vod, series, m3uEpisodes);
         updateReplayTabVisibility();
     }
 
@@ -2458,48 +2625,6 @@ public class MainActivity extends Activity {
         snapshot.vodCategories = new HashMap<>(vodCategories);
         snapshot.seriesCategories = new HashMap<>(seriesCategories);
         io.execute(() -> catalogCache.write(snapshot));
-    }
-
-    /** Chargement Films puis Séries en séquence derrière l'écran
-     *  bloquant (boîtier faible : une requête catalogue à la
-     *  fois). Données seulement, aucune affiche préchargée,
-     *  aucun aperçu. À la fin des trois sections : index construit
-     *  hors fil principal, puis déblocage en un seul rendu. */
-    private void preloadCatalogSections(Source source, int generation) {
-        maybeLoadVod("", true, generation, () ->
-                maybeLoadSeries("", true, generation, () -> {
-                    if (!loadGate.isCurrent(generation)) return;
-                    // Copies pour le fil d'arrière-plan : l'index
-                    // favoris/récents ne bloque pas le fil principal.
-                    final List<Channel> liveCopy = new ArrayList<>(live);
-                    final List<Channel> vodCopy = new ArrayList<>(vod);
-                    final List<Channel> seriesCopy =
-                            new ArrayList<>(series);
-                    final Map<String, List<Channel>> episodesCopy =
-                            new HashMap<>(m3uEpisodes);
-                    io.execute(() -> {
-                        Map<String, Channel> index = buildChannelIndex(
-                                liveCopy, vodCopy, seriesCopy,
-                                episodesCopy);
-                        runOnUiThread(() -> {
-                            if (!loadGate.isCurrent(generation)) {
-                                return;
-                            }
-                            channelByKey = index;
-                            if (source.id.equals(loadingSourceId)) {
-                                loadingSourceId = null;
-                            }
-                            genericLoading = false;
-                            statusView.setText(live.size()
-                                    + " chaîne(s), " + vod.size()
-                                    + " film(s), " + series.size()
-                                    + " série(s)");
-                            updateReplayTabVisibility();
-                            finishCatalogBlocking(generation);
-                            maybeWriteCatalogCache(source);
-                        });
-                    });
-                }));
     }
 
     // ------------------------------------------------------------- Sources
@@ -2619,6 +2744,7 @@ public class MainActivity extends Activity {
             // bloquant. Absent/partiel/corrompu = bloquant seul.
             // On attend l'application sur le fil principal avant
             // de lancer le réseau (ordre d'affichage garanti).
+            try {
             if (!hadCatalog) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
@@ -2629,6 +2755,13 @@ public class MainActivity extends Activity {
                         source.id, System.currentTimeMillis(), freshMs);
                 boolean usable = CatalogCacheCodec.isUsableComplete(
                         cached, source.id);
+                // Index du cache construit ici, hors fil principal.
+                final Map<String, Channel> cachedIndex =
+                        (fresh || usable) && cached != null
+                                ? buildChannelIndex(cached.live,
+                                        cached.vod, cached.series,
+                                        cached.episodes)
+                                : null;
                 java.util.concurrent.CountDownLatch applied =
                         new java.util.concurrent.CountDownLatch(1);
                 runOnUiThread(() -> {
@@ -2647,7 +2780,7 @@ public class MainActivity extends Activity {
                                                 cached.savedAtMs))
                                 : "?";
                         if (fresh) {
-                            applyCachedCatalogData(cached, source);
+                            applyCachedCatalogData(cached, source, cachedIndex);
                             loadGate.markUsableCatalog(generation);
                             forceSectionRefresh = true;
                             refreshCategories();
@@ -2668,7 +2801,7 @@ public class MainActivity extends Activity {
                         } else {
                             loadGate.escalateToBlocking(generation);
                             if (usable) {
-                                applyCachedCatalogData(cached, source);
+                                applyCachedCatalogData(cached, source, cachedIndex);
                                 loadGate.markUsableCatalog(generation);
                                 renderBlockingOverlay(
                                         "Catalogue local complet du "
@@ -2679,6 +2812,12 @@ public class MainActivity extends Activity {
                                 renderBlockingOverlay("");
                             }
                         }
+                    } catch (Throwable e) {
+                        // Reprise cache impossible : écran bloquant
+                        // et chargement réseau, jamais un crash.
+                        journalStartup("reprise-cache", e);
+                        loadGate.escalateToBlocking(generation);
+                        renderBlockingOverlay("");
                     } finally {
                         applied.countDown();
                     }
@@ -2691,6 +2830,13 @@ public class MainActivity extends Activity {
                 }
                 if (!loadGate.isCurrent(generation)) return;
             }
+            } catch (Throwable e) {
+                // Cache/préférences illisibles ou mémoire : écran
+                // bloquant puis réseau, jamais un crash démarrage.
+                journalStartup("lecture-cache", e);
+                loadGate.escalateToBlocking(generation);
+                runOnUiThread(() -> renderBlockingOverlay(""));
+            }
             try {
                 List<Channel> newLive = new ArrayList<>();
                 List<Channel> newVod = new ArrayList<>();
@@ -2701,6 +2847,10 @@ public class MainActivity extends Activity {
                 Map<String, String> newSeriesCats = new HashMap<>();
                 String warning = "";
                 String discoveredEpgUrl = "";
+                boolean sectionVodComplete = true;
+                boolean sectionSeriesComplete = true;
+                String sectionVodError = "";
+                String sectionSeriesError = "";
                 if (FreeSource.isFreeType(source.type)) {
                     // Source gratuite fusionnée, relue à chaque chargement
                     // (auto-mise à jour amont), échec partiel non fatal.
@@ -2732,16 +2882,41 @@ public class MainActivity extends Activity {
                                             () -> !loadGate.isCurrent(
                                                     generation),
                                             catalogFetchListener),
-                                    info -> endConnectionPhase(info),
+                                    info -> {
+                                        endConnectionPhase(info);
+                                        // 1.6.12 : les 3 sections
+                                        // partent en parallèle
+                                        // borné après l'auth.
+                                        catalogSectionBegin(
+                                                CatalogLoadProgress
+                                                        .FILMS);
+                                        catalogSectionBegin(
+                                                CatalogLoadProgress
+                                                        .SERIES);
+                                    },
                                     () -> XtreamClient.loadCatalog(
                                             source,
                                             catalogLive[
                                                     CatalogLoadProgress
                                                             .DIRECT],
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .FILMS],
+                                            catalogLive[
+                                                    CatalogLoadProgress
+                                                            .SERIES],
                                             () -> !loadGate.isCurrent(
                                                     generation),
                                             catalogFetchListener));
                     newLive = r.live;
+                    // Échec Films/Séries : repli (cache/ancien)
+                    // conservé, réessai à l'ouverture de l'onglet.
+                    newVod = r.vodComplete ? r.vod : vod;
+                    newSeries = r.seriesComplete ? r.series : series;
+                    sectionVodComplete = r.vodComplete;
+                    sectionSeriesComplete = r.seriesComplete;
+                    sectionVodError = r.vodError;
+                    sectionSeriesError = r.seriesError;
                     newLiveCats = r.liveCategories;
                     newVodCats = r.vodCategories;
                     newSeriesCats = r.seriesCategories;
@@ -2797,16 +2972,19 @@ public class MainActivity extends Activity {
                 final String loadWarning = warning;
                 final String loadDiscoveredEpgUrl = discoveredEpgUrl;
                 final boolean xtream = "xtream".equals(source.type);
+                final boolean filmsComplete = sectionVodComplete;
+                final boolean seriesComplete = sectionSeriesComplete;
+                final String filmsError = sectionVodError;
+                final String seriesError = sectionSeriesError;
                 if (!xtream) {
                     catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                             "organisation du catalogue", 0, 0);
                 }
-                // Index favoris/récents construit hors fil principal
-                // quand les trois sections sont déjà là (M3U/gratuite).
-                // Xtream : construit à la fin du préchargement.
-                final Map<String, Channel> preparedIndex = xtream
-                        ? null
-                        : buildChannelIndex(loadedLive, loadedVod,
+                // Index favoris/récents construit hors fil principal :
+                // les trois sections sont là (Xtream parallèle
+                // 1.6.12, M3U/gratuite en une lecture).
+                final Map<String, Channel> preparedIndex =
+                        buildChannelIndex(loadedLive, loadedVod,
                                 loadedSeries, loadedEpisodes);
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(generation)) return;
@@ -2814,13 +2992,10 @@ public class MainActivity extends Activity {
                         return;
                     }
                     live = loadedLive;
-                    // Xtream : garder les Films/Séries de repli
-                    // (cache complet ou catalogue précédent) jusqu'à
-                    // leur remplacement, derrière l'écran bloquant.
-                    if (!xtream || vod.isEmpty()) vod = loadedVod;
-                    if (!xtream || series.isEmpty()) {
-                        series = loadedSeries;
-                    }
+                    // loadedVod/loadedSeries portent déjà le repli
+                    // si la section Xtream a échoué (1.6.12).
+                    vod = loadedVod;
+                    series = loadedSeries;
                     m3uSeriesContainers = xtream
                             ? new ArrayList<>() : loadedSeries;
                     if (!xtream) {
@@ -2830,10 +3005,10 @@ public class MainActivity extends Activity {
                     liveCategories = loadedLiveCats;
                     vodCategories = loadedVodCats;
                     seriesCategories = loadedSeriesCats;
-                    loadedVodCategory = xtream ? null : "";
-                    loadedSeriesCategory = xtream ? null : "";
-                    vodCatalogComplete = !xtream;
-                    seriesCatalogComplete = !xtream;
+                    loadedVodCategory = filmsComplete ? "" : null;
+                    loadedSeriesCategory = seriesComplete ? "" : null;
+                    vodCatalogComplete = filmsComplete;
+                    seriesCatalogComplete = seriesComplete;
                     vodCatalogLoading = false;
                     seriesCatalogLoading = false;
                     catalogFromCache = false;
@@ -2846,42 +3021,48 @@ public class MainActivity extends Activity {
                     pendingEpgLoad = () -> loadEpg(source, loadedLive,
                             loadedVod, loadWarning,
                             loadDiscoveredEpgUrl);
-                    if (xtream) {
-                        // Direct prêt mais écran toujours bloquant :
-                        // Films puis Séries en séquence, aucun rendu
-                        // de liste, aucun aperçu avant la fin.
-                        renderBlockingOverlay("");
-                        preloadCatalogSections(source, generation);
-                    } else {
-                        // M3U/gratuite : une seule lecture donne les
-                        // trois sections (Internet Archive reste
-                        // paginé à la demande, hors préchargement).
-                        catalogProgress.done(CatalogLoadProgress.FILMS,
-                                vod.size());
-                        catalogProgress.done(CatalogLoadProgress.SERIES,
-                                series.size());
+                    // Écran bloquant levé seulement ici, les trois
+                    // sections terminées ou en échec signalé
+                    // (Xtream parallèle 1.6.12, M3U/gratuite en une
+                    // lecture ; Internet Archive reste paginé).
+                    if (filmsComplete) {
+                        catalogProgress.done(
+                                CatalogLoadProgress.FILMS, vod.size());
                         catalogErrorDetail[CatalogLoadProgress.FILMS] = "";
-                        catalogErrorDetail[CatalogLoadProgress.SERIES] = "";
-                        if (preparedIndex != null) {
-                            channelByKey = preparedIndex;
-                        }
-                        if (source.id.equals(loadingSourceId)) {
-                            loadingSourceId = null;
-                        }
-                        updateReplayTabVisibility();
-                        genericLoading = false;
-                        statusView.setText(live.size() + " chaîne(s)"
-                                + (vod.isEmpty() ? ""
-                                        : ", " + vod.size() + " film(s)")
-                                + (series.isEmpty() ? ""
-                                        : ", " + series.size()
-                                                + " série(s)")
-                                + (loadWarning.isEmpty() ? ""
-                                        : " — " + loadWarning));
-                        finishCatalogBlocking(generation);
-                        maybeWriteCatalogCache(source);
-                        ensureCatalogLoaded();
+                    } else {
+                        catalogProgress.error(CatalogLoadProgress.FILMS);
+                        catalogErrorDetail[CatalogLoadProgress.FILMS] =
+                                filmsError;
                     }
+                    if (seriesComplete) {
+                        catalogProgress.done(
+                                CatalogLoadProgress.SERIES,
+                                series.size());
+                        catalogErrorDetail[CatalogLoadProgress.SERIES] =
+                                "";
+                    } else {
+                        catalogProgress.error(
+                                CatalogLoadProgress.SERIES);
+                        catalogErrorDetail[CatalogLoadProgress.SERIES] =
+                                seriesError;
+                    }
+                    channelByKey = preparedIndex;
+                    if (source.id.equals(loadingSourceId)) {
+                        loadingSourceId = null;
+                    }
+                    updateReplayTabVisibility();
+                    genericLoading = false;
+                    statusView.setText(live.size() + " chaîne(s)"
+                            + (vod.isEmpty() ? ""
+                                    : ", " + vod.size() + " film(s)")
+                            + (series.isEmpty() ? ""
+                                    : ", " + series.size()
+                                            + " série(s)")
+                            + (loadWarning.isEmpty() ? ""
+                                    : " — " + loadWarning));
+                    finishCatalogBlocking(generation);
+                    maybeWriteCatalogCache(source);
+                    if (!xtream) ensureCatalogLoaded();
                 });
             } catch (CatalogFetch.CancelledException e) {
                 // Retour pendant le chargement : génération déjà
