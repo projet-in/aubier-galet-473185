@@ -64,14 +64,19 @@ public final class CatalogFetch {
     public static final int READ_TIMEOUT_LARGE_MS = 20_000;
     /** Essais par requête catalogue principale. */
     public static final int MAX_ATTEMPTS = 3;
+    /** Essais de l'étape connexion (1.6.30) : 2 maximum, sous
+     *  la date limite globale LoadWatchdog.CONNECTION_MS.
+     *  Avant : 3 essais sans borne globale = écran connexion
+     *  jusqu'à ~90 s, puis catalogue séquentiel en plus. */
+    public static final int MAX_ATTEMPTS_CONNECTION = 2;
     /** Essais pour une requête optionnelle (catégories VOD/séries,
      *  playlist de la source gratuite) : son échec n'est pas fatal,
      *  elle ne doit pas retarder le reste. */
     public static final int MAX_ATTEMPTS_OPTIONAL = 2;
     /** Date limite d'un essai « petite réponse » (auth, catégories). */
-    public static final long DEADLINE_SMALL_MS = 30_000;
+    public static final long DEADLINE_SMALL_MS = 20_000;
     /** Date limite d'un essai « gros catalogue » (flux, playlist). */
-    public static final long DEADLINE_LARGE_MS = 120_000;
+    public static final long DEADLINE_LARGE_MS = 90_000;
     /** Pauses avant le 2e puis le 3e essai. */
     static final long[] BACKOFF_MS = {800, 2_000};
 
@@ -253,11 +258,37 @@ public final class CatalogFetch {
                 listener, SYSTEM_CLOCK, SYSTEM_SLEEPER, operation);
     }
 
+    /** Comme ci-dessus, avec date limite globale absolue
+     *  (1.6.30) : aucun nouvel essai ne démarre après elle,
+     *  même si des essais restent. 0 = pas de borne globale. */
+    public static <T> T withRetry(String section, String stage,
+                                  int maxAttempts, LiveProgress live,
+                                  BooleanSupplier cancelled,
+                                  Listener listener,
+                                  long globalDeadlineMs,
+                                  Operation<T> operation)
+            throws Exception {
+        return withRetry(section, stage, maxAttempts, live, cancelled,
+                listener, SYSTEM_CLOCK, SYSTEM_SLEEPER,
+                globalDeadlineMs, operation);
+    }
+
     /** Variante horloge/pause injectables (tests serveur lent). */
     public static <T> T withRetry(String section, String stage,
                            int maxAttempts, LiveProgress live,
                            BooleanSupplier cancelled, Listener listener,
                            Clock clock, Sleeper sleeper,
+                           Operation<T> operation) throws Exception {
+        return withRetry(section, stage, maxAttempts, live,
+                cancelled, listener, clock, sleeper, 0L, operation);
+    }
+
+    /** Variante horloge/pause/borne globale injectables. */
+    public static <T> T withRetry(String section, String stage,
+                           int maxAttempts, LiveProgress live,
+                           BooleanSupplier cancelled, Listener listener,
+                           Clock clock, Sleeper sleeper,
+                           long globalDeadlineMs,
                            Operation<T> operation) throws Exception {
         int max = Math.max(1, maxAttempts);
         Listener events = listener == null ? NO_LISTENER : listener;
@@ -265,6 +296,18 @@ public final class CatalogFetch {
         for (int attempt = 1; attempt <= max; attempt++) {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 throw new CancelledException();
+            }
+            if (globalDeadlineMs > 0
+                    && clock.nowMs() >= globalDeadlineMs) {
+                // Borne globale atteinte : pas de nouvel essai,
+                // échec terminal clair (anti-boucle 1.6.30).
+                DeadlineException deadline =
+                        new DeadlineException();
+                events.onFailure(section, stage, attempt - 1,
+                        clock.nowMs() - started, deadline);
+                throw new FailureException(section, stage,
+                        Math.max(1, attempt - 1),
+                        clock.nowMs() - started, deadline);
             }
             long attemptStarted = clock.nowMs();
             try {
@@ -277,7 +320,10 @@ public final class CatalogFetch {
                 String stageNow = live != null
                         && !live.stage().isEmpty() ? live.stage() : stage;
                 long attemptMs = clock.nowMs() - attemptStarted;
-                boolean last = attempt >= max;
+                boolean last = attempt >= max
+                        || (globalDeadlineMs > 0
+                                && clock.nowMs()
+                                        >= globalDeadlineMs);
                 if (last || !isRetryable(error)
                         || (cancelled != null
                                 && cancelled.getAsBoolean())) {

@@ -107,9 +107,11 @@ public final class CatalogRestorePolicy {
      * mémoire réelle, sans réintroduire le pic Formuler 2 Go
      * (ancien catalogue + nouveau + requêtes).
      * <ul>
-     *   <li>appareil faible / démarrage sûr : 1 si ancien
-     *       catalogue en mémoire, 2 au premier chargement
-     *       (parsing en flux, réponses bornées) ;</li>
+     *   <li>appareil faible / démarrage sûr : 1 toujours
+     *       (1.6.30 : le 2 au premier chargement de la 1.6.29
+     *       ouvrait deux gros flux simultanés sur Formuler
+     *       2 Go vers un panneau à 1 connexion, qui les
+     *       mettait en attente jusqu'aux réessais) ;</li>
      *   <li>appareil normal : 2 en actualisation (ancien
      *       catalogue conservé), 3 au premier chargement,
      *       4 si grosse mémoire (classe >= 256 Mio ou
@@ -124,7 +126,7 @@ public final class CatalogRestorePolicy {
                 || (totalRamBytes > 0
                         && totalRamBytes <= 2_600_000_000L)
                 || (memoryClassMb > 0 && memoryClassMb <= 128);
-        if (weak) return oldCatalogInMemory ? 1 : 2;
+        if (weak) return 1;
         if (oldCatalogInMemory) return 2;
         return (memoryClassMb >= 256
                 || totalRamBytes >= 6_000_000_000L) ? 4 : 3;

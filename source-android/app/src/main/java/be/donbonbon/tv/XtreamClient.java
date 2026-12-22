@@ -109,8 +109,10 @@ public final class XtreamClient {
         try {
             return CatalogFetch.withRetry("Connexion",
                     "connexion à la source",
-                    CatalogFetch.MAX_ATTEMPTS, live, cancelled,
-                    listener, (attempt, max) -> {
+                    CatalogFetch.MAX_ATTEMPTS_CONNECTION, live,
+                    cancelled, listener,
+                    started + LoadWatchdog.CONNECTION_MS - 5_000L,
+                    (attempt, max) -> {
                         if (live != null) {
                             live.beginStage("connexion à la source",
                                     attempt, max);
@@ -121,8 +123,11 @@ public final class XtreamClient {
                                 200_000,
                                 CatalogFetch.CONNECT_TIMEOUT_MS,
                                 CatalogFetch.READ_TIMEOUT_MS, live,
-                                System.currentTimeMillis()
-                                        + CatalogFetch.DEADLINE_SMALL_MS);
+                                Math.min(System.currentTimeMillis()
+                                        + CatalogFetch.DEADLINE_SMALL_MS,
+                                        started
+                                                + LoadWatchdog.CONNECTION_MS
+                                                - 5_000L));
                         JSONObject auth;
                         try {
                             auth = new JSONObject(authJson);

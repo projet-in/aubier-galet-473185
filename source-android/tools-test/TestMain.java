@@ -111,6 +111,7 @@ public class TestMain {
         testCatalogueCategories1629();
         testStalker1629();
         testPerf1629();
+        testWatchdog1630();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -5092,10 +5093,11 @@ public class TestMain {
                 be.donbonbon.tv.CatalogRestorePolicy
                         .adaptiveParallelism(true, true,
                                 2_000_000_000L, 128) == 1);
-        check("Perf 1.6.29: Formuler premier chargement = 2",
+        check("Perf 1.6.30: Formuler premier chargement = 1 "
+                + "(anti-boucle, était 2 en 1.6.29)",
                 be.donbonbon.tv.CatalogRestorePolicy
                         .adaptiveParallelism(true, false,
-                                2_000_000_000L, 128) == 2);
+                                2_000_000_000L, 128) == 1);
         check("Perf 1.6.29: smartphone actualisation = 2, "
                         + "premier = 3, grosse mémoire = 4",
                 be.donbonbon.tv.CatalogRestorePolicy
@@ -5137,10 +5139,11 @@ public class TestMain {
         String main = java.nio.file.Files.readString(
                 java.nio.file.Path.of("app/src/main/java/be/"
                         + "donbonbon/tv/MainActivity.java"));
-        check("Perf 1.6.29: gzip + keep-alive + pool borné",
+        check("Perf 1.6.30: gzip, connexion fermée à chaque "
+                + "requête (keep-alive 1.6.29 retiré)",
                 net.contains("Accept-Encoding\", \"gzip\"")
-                        && net.contains("http.keepAlive")
-                        && net.contains("if (!eof) conn.disconnect()"));
+                        && !net.contains("http.keepAlive")
+                        && net.contains("conn.disconnect()"));
         check("Perf 1.6.29: sections parallèles + dédoublonnage",
                 client.contains("LINK_IN_FLIGHT")
                         && client.contains("genresThread")
@@ -5411,4 +5414,100 @@ public class TestMain {
         }
         return count;
     }
+    /** 1.6.30 anti-boucle connexion Formuler : borne globale,
+     *  serveur lent/refus simulés, cache ancien, pas de
+     *  réessai automatique, dialogue 3 choix structurel. */
+    private static void testWatchdog1630() throws Exception {
+        check("Watchdog 1.6.30: bornes connexion/total/section",
+                be.donbonbon.tv.LoadWatchdog.CONNECTION_MS == 45_000L
+                        && be.donbonbon.tv.LoadWatchdog.TOTAL_MS
+                                == 240_000L
+                        && be.donbonbon.tv.LoadWatchdog.SECTION_MS
+                                == 150_000L
+                        && CatalogFetch.MAX_ATTEMPTS_CONNECTION == 2
+                        && CatalogFetch.DEADLINE_LARGE_MS == 90_000L);
+        // Serveur lent simulé : l'essai consomme toute la borne
+        // globale puis échoue transitoire -> aucun 2e essai.
+        long[] fakeNow = {1_000_000L};
+        int[] attempts = {0};
+        boolean deadlineFailure = false;
+        try {
+            CatalogFetch.withRetry("Connexion",
+                    "connexion à la source",
+                    CatalogFetch.MAX_ATTEMPTS_CONNECTION, null,
+                    null, null, () -> fakeNow[0], ms -> {},
+                    fakeNow[0] + 40_000L, (attempt, max) -> {
+                        attempts[0]++;
+                        fakeNow[0] += 41_000L;
+                        throw new java.net.SocketTimeoutException(
+                                "lent");
+                    });
+        } catch (CatalogFetch.FailureException e) {
+            deadlineFailure = e.getCause() instanceof
+                    java.net.SocketTimeoutException;
+        }
+        check("Watchdog 1.6.30: serveur lent, pas de réessai "
+                + "après borne globale",
+                deadlineFailure && attempts[0] == 1);
+        // Refus identifiants : immédiat, jamais réessayé.
+        attempts[0] = 0;
+        boolean refused = false;
+        try {
+            SourceConnection.validateXtream(true, "0", "Active",
+                    "", System.currentTimeMillis(), true);
+        } catch (SourceConnection.Failure e) {
+            refused = e.category
+                    == SourceConnection.Category.REFUSED;
+        }
+        check("Watchdog 1.6.30: refus clair distinct", refused);
+        // Cache ancien utilisable + message timeout avec cache.
+        be.donbonbon.tv.CatalogCacheCodec.Snapshot old =
+                new be.donbonbon.tv.CatalogCacheCodec.Snapshot();
+        old.sourceId = "src1";
+        old.savedAtMs = System.currentTimeMillis()
+                - 72L * 3600_000L;
+        old.integrityVerified = true;
+        Channel c = new Channel();
+        c.name = "Chaîne cache";
+        old.live.add(c);
+        String msgCache = be.donbonbon.tv.LoadWatchdog
+                .timeoutMessage(true, false, true, 45_000L);
+        String msgNoCache = be.donbonbon.tv.LoadWatchdog
+                .timeoutMessage(true, false, false, 45_000L);
+        check("Watchdog 1.6.30: cache ancien utilisable, "
+                + "messages timeout cache/sans cache",
+                be.donbonbon.tv.CatalogCacheCodec
+                        .isUsableComplete(old, "src1")
+                        && msgCache.contains("conservé")
+                        && msgCache.contains("45 s")
+                        && msgNoCache.contains("Aucun catalogue"));
+        // Anti-boucle : refroidissement réessai automatique.
+        long t = 5_000_000L;
+        check("Watchdog 1.6.30: pas de réessai auto en "
+                + "refroidissement, autorisé après",
+                !be.donbonbon.tv.LoadWatchdog.autoRetryAllowed(t, t + 1_000L)
+                        && be.donbonbon.tv.LoadWatchdog
+                                .autoRetryAllowed(t, t + 91_000L)
+                        && be.donbonbon.tv.LoadWatchdog
+                                .autoRetryAllowed(0, t));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String net = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Net.java"));
+        check("Watchdog 1.6.30: armé partout, dialogue "
+                + "Réessayer/Utiliser le cache/Sources, "
+                + "Retour annule, plus de keep-alive",
+                main.contains("armLoadWatchdog(generation, "
+                        + "LoadWatchdog.TOTAL_MS")
+                        && main.contains("LoadWatchdog.SECTION_MS")
+                        && main.contains("\"Utiliser le cache\"")
+                        && main.contains("\"Mes sources\"")
+                        && main.contains("loadingCancelButton")
+                        && main.contains("autoRetryAllowed(")
+                        && !net.contains("http.keepAlive")
+                        && net.contains("\"Connection\", \"close\""));
+    }
+
 }

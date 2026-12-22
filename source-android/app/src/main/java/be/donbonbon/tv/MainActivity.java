@@ -318,6 +318,23 @@ public class MainActivity extends Activity {
     // indépendants du catalogue et de la connexion source.
     private Button loadingUpdateButton;
     private Button loadingSourcesButton;
+    private Button loadingCancelButton;
+    // Garde-fou global (1.6.30) : jamais d'écran connexion
+    // infini. Voir LoadWatchdog (connexion 45 s, total 240 s,
+    // section 150 s, lecture cache 90 s) puis déblocage avec
+    // cache conservé + Réessayer/Utiliser le cache/Sources.
+    private final Handler loadWatchdogHandler =
+            new Handler(Looper.getMainLooper());
+    private Runnable loadWatchdogTask;
+    private int loadWatchdogGeneration = -1;
+    private long loadWatchdogStartedMs;
+    private long loadWatchdogTotalMs;
+    private volatile boolean cacheReadPhase;
+    private Runnable pendingLoadFailureDialog;
+    /** Dernier échec Films/Séries : pas de réessai automatique
+     *  (onglet/rendu/recherche) avant refroidissement. */
+    private volatile long vodSectionFailureMs;
+    private volatile long seriesSectionFailureMs;
     // Progression réelle intra-section (1.6.9 / 1.7.6) : étape,
     // essai, octets reçus, entrées lues, relus chaque seconde par
     // le minuteur d'écran. Un serveur muet ne fige plus l'écran à
@@ -619,6 +636,11 @@ public class MainActivity extends Activity {
             } catch (Throwable e) {
                 journalStartup("reprise", e);
             }
+        }
+        if (pendingLoadFailureDialog != null) {
+            Runnable pending = pendingLoadFailureDialog;
+            pendingLoadFailureDialog = null;
+            pending.run();
         }
         // Retour des réglages « installer des apps inconnues » :
         // si l'autorisation vient d'être accordée, lancer l'installeur.
@@ -2831,7 +2853,8 @@ public class MainActivity extends Activity {
             View focused = getCurrentFocus();
             int code = event.getKeyCode();
             if ((focused == loadingUpdateButton
-                    || focused == loadingSourcesButton)
+                    || focused == loadingSourcesButton
+                    || focused == loadingCancelButton)
                     && (code == KeyEvent.KEYCODE_DPAD_CENTER
                             || code == KeyEvent.KEYCODE_ENTER
                             || code == KeyEvent.KEYCODE_NUMPAD_ENTER
@@ -2846,8 +2869,11 @@ public class MainActivity extends Activity {
                     && (code == KeyEvent.KEYCODE_DPAD_DOWN
                             || code == KeyEvent.KEYCODE_DPAD_RIGHT)
                     && event.getAction() == KeyEvent.ACTION_DOWN) {
-                Button target = loadingUpdateButton != null
-                        ? loadingUpdateButton : loadingSourcesButton;
+                Button target = loadingCancelButton != null
+                        ? loadingCancelButton
+                        : loadingUpdateButton != null
+                                ? loadingUpdateButton
+                                : loadingSourcesButton;
                 if (target != null) target.requestFocus();
                 return true;
             }
@@ -2863,7 +2889,11 @@ public class MainActivity extends Activity {
                     cancelCatalogLoading();
                 } else if (action
                         == CatalogLoadGate.KeyAction.CANCEL_AND_EXIT) {
-                    cancelCatalogLoadingAndExit();
+                    // 1.6.30 : Retour annule toujours, sans
+                    // quitter l'app ni relancer la connexion :
+                    // direction Mes sources pour corriger.
+                    cancelCatalogLoading();
+                    showSourcesDialog();
                 }
             }
             return true; // consommée : aucun effet, aucun crash
@@ -3050,6 +3080,15 @@ public class MainActivity extends Activity {
             showSourcesDialog();
         });
         loadingActions.addView(loadingSourcesButton);
+        loadingCancelButton = makeButton("Annuler");
+        loadingCancelButton.setOnClickListener(v -> {
+            boolean usable = loadGate.hasUsableCatalog()
+                    || !live.isEmpty() || !vod.isEmpty()
+                    || !series.isEmpty();
+            cancelCatalogLoading();
+            if (!usable) showSourcesDialog();
+        });
+        loadingActions.addView(loadingCancelButton);
         box.addView(loadingActions);
         loadingOverlay.addView(box);
         root.addView(loadingOverlay,
@@ -3153,7 +3192,10 @@ public class MainActivity extends Activity {
         String base = connectionPhase
                 ? "Si la connexion échoue, un message précis "
                         + "s'affichera et aucun catalogue ne sera "
-                        + "demandé. Retour annule."
+                        + "demandé. Retour annule. Arrêt "
+                        + "automatique dans "
+                        + watchdogRemainingSeconds() + " s si le "
+                        + "serveur ne répond pas."
                 : loadGate.hasUsableCatalog()
                 ? "Patiente la fin du chargement : l'application "
                         + "reste inactive pendant ce temps. "
@@ -3168,7 +3210,8 @@ public class MainActivity extends Activity {
                 ? base : note + "\n" + base);
         View focused = getCurrentFocus();
         if (focused != loadingUpdateButton
-                && focused != loadingSourcesButton) {
+                && focused != loadingSourcesButton
+                && focused != loadingCancelButton) {
             loadingOverlay.requestFocus();
         }
     }
@@ -3195,6 +3238,10 @@ public class MainActivity extends Activity {
     private void finishCatalogBlockingInternal(int generation) {
         boolean wasBlocking = loadGate.isBlocking();
         if (!loadGate.finish(generation)) return;
+        if (generation == loadWatchdogGeneration) {
+            disarmLoadWatchdog();
+        }
+        cacheReadPhase = false;
         forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
@@ -3240,6 +3287,8 @@ public class MainActivity extends Activity {
 
     /** Retour pendant un chargement avec catalogue de repli. */
     private void cancelCatalogLoading() {
+        disarmLoadWatchdog();
+        cacheReadPhase = false;
         if (!loadGate.cancel()) return;
         forceSectionRefresh = false;
         connectionPhase = false;
@@ -3284,6 +3333,8 @@ public class MainActivity extends Activity {
 
     /** Retour pendant le premier chargement : sortie propre. */
     private void cancelCatalogLoadingAndExit() {
+        disarmLoadWatchdog();
+        cacheReadPhase = false;
         connectionPhase = false;
         loadGate.cancel();
         stopCatalogTicker();
@@ -3291,6 +3342,188 @@ public class MainActivity extends Activity {
         pendingEpgLoad = null;
         stopPreview();
         finishAffinity();
+    }
+
+    // ------------------- Garde-fou global (1.6.30)
+
+    /** Arme le garde-fou pour cette génération de chargement.
+     *  Connexion bornée à CONNECTION_MS, total à totalMs. */
+    private void armLoadWatchdog(int generation, long totalMs,
+                                 Runnable retry) {
+        disarmLoadWatchdog();
+        loadWatchdogGeneration = generation;
+        loadWatchdogStartedMs = System.currentTimeMillis();
+        loadWatchdogTotalMs = totalMs;
+        loadWatchdogTask = () -> checkLoadWatchdog(generation,
+                retry);
+        loadWatchdogHandler.postDelayed(loadWatchdogTask,
+                LoadWatchdog.CONNECTION_MS);
+    }
+
+    private void disarmLoadWatchdog() {
+        if (loadWatchdogTask != null) {
+            loadWatchdogHandler.removeCallbacks(loadWatchdogTask);
+            loadWatchdogTask = null;
+        }
+        loadWatchdogGeneration = -1;
+    }
+
+    /** Secondes avant arrêt automatique (affichage honnête). */
+    private long watchdogRemainingSeconds() {
+        if (loadWatchdogStartedMs <= 0) {
+            return LoadWatchdog.CONNECTION_MS / 1000L;
+        }
+        long limit = connectionPhase || cacheReadPhase
+                ? (cacheReadPhase ? LoadWatchdog.CACHE_READ_MS
+                        : LoadWatchdog.CONNECTION_MS)
+                : loadWatchdogTotalMs;
+        return LoadWatchdog.remainingSeconds(
+                System.currentTimeMillis(),
+                LoadWatchdog.deadline(loadWatchdogStartedMs,
+                        limit));
+    }
+
+    private void checkLoadWatchdog(int generation,
+                                   Runnable retry) {
+        if (generation != loadWatchdogGeneration
+                || !loadGate.isCurrent(generation)
+                || (!loadGate.isBlocking()
+                        && !loadGate.isBackground())) {
+            return; // terminé/annulé entre-temps
+        }
+        long now = System.currentTimeMillis();
+        long elapsed = now - loadWatchdogStartedMs;
+        if (cacheReadPhase
+                && elapsed < LoadWatchdog.CACHE_READ_MS) {
+            loadWatchdogHandler.postDelayed(loadWatchdogTask,
+                    5_000L);
+            return;
+        }
+        if (connectionPhase && !cacheReadPhase
+                && elapsed < LoadWatchdog.CONNECTION_MS) {
+            loadWatchdogHandler.postDelayed(loadWatchdogTask,
+                    LoadWatchdog.CONNECTION_MS - elapsed);
+            return;
+        }
+        if (!connectionPhase && !cacheReadPhase
+                && elapsed < loadWatchdogTotalMs) {
+            loadWatchdogHandler.postDelayed(loadWatchdogTask,
+                    loadWatchdogTotalMs - elapsed);
+            return;
+        }
+        onLoadWatchdogTimeout(generation, retry, elapsed);
+    }
+
+    /** Borne globale atteinte : débloquer toujours, conserver
+     *  cache/ancien catalogue, erreur claire + 3 choix. Le fil
+     *  réseau tardif est invalidé (génération) et ses réessais
+     *  s'arrêtent au prochain contrôle d'annulation. */
+    private void onLoadWatchdogTimeout(int generation,
+                                       Runnable retry,
+                                       long elapsedMs) {
+        boolean wasConnection = connectionPhase;
+        boolean wasCacheRead = cacheReadPhase;
+        boolean hasCache = !live.isEmpty() || !vod.isEmpty()
+                || !series.isEmpty();
+        journalCatalog("watchdog timeout phase="
+                + (wasCacheRead ? "cache"
+                        : wasConnection ? "connexion"
+                                : "catalogue")
+                + " duree_ms=" + elapsedMs
+                + " cache=" + (hasCache ? "oui" : "non"));
+        disarmLoadWatchdog();
+        loadGate.cancel();
+        connectionPhase = false;
+        cacheReadPhase = false;
+        stopCatalogTicker();
+        loadingSourceId = null;
+        vodCatalogLoading = false;
+        seriesCatalogLoading = false;
+        pendingEpgLoad = null;
+        genericLoading = false;
+        // Anti-boucle : aucun réessai automatique de section.
+        vodSectionFailureMs = System.currentTimeMillis();
+        seriesSectionFailureMs = System.currentTimeMillis();
+        int[] keptSizes = {live.size(), vod.size(), series.size()};
+        boolean[] keptComplete = {!live.isEmpty(),
+                vodCatalogComplete, seriesCatalogComplete};
+        for (int section = 0;
+                section < CatalogLoadProgress.SECTIONS; section++) {
+            int state = catalogProgress.state(section);
+            if (state == CatalogLoadProgress.PENDING
+                    || state == CatalogLoadProgress.LOADING) {
+                if (keptComplete[section]) {
+                    catalogProgress.done(section,
+                            keptSizes[section]);
+                } else {
+                    catalogProgress.error(section);
+                }
+            }
+        }
+        hideBlockingOverlay();
+        statusView.setText(hasCache
+                ? "Serveur trop lent — catalogue local/ancien "
+                        + "conservé et utilisable."
+                : "Serveur trop lent — aucun catalogue chargé.");
+        renderLoadProgress();
+        refreshCategories();
+        updateCatalogControls();
+        refreshList();
+        showLoadFailureDialog(
+                wasConnection && !wasCacheRead
+                        ? "Connexion au serveur trop lente"
+                        : "Chargement trop lent",
+                LoadWatchdog.timeoutMessage(wasConnection,
+                        wasCacheRead, hasCache, elapsedMs),
+                hasCache, retry);
+    }
+
+    /**
+     * Dialogue d'échec unique (1.6.30) : Réessayer (explicite,
+     * seul relancement), Utiliser le cache si disponible,
+     * Mes sources. Différé si l'app est en arrière-plan.
+     */
+    private void showLoadFailureDialog(String title,
+                                       String message,
+                                       boolean hasCache,
+                                       Runnable retry) {
+        Runnable show = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            AlertDialog.Builder builder =
+                    new AlertDialog.Builder(this)
+                            .setTitle(title)
+                            .setMessage(message)
+                            .setPositiveButton("Réessayer",
+                                    (d, w) -> {
+                                        vodSectionFailureMs = 0;
+                                        seriesSectionFailureMs = 0;
+                                        if (retry != null) {
+                                            retry.run();
+                                        }
+                                    });
+            if (hasCache) {
+                builder.setNeutralButton("Utiliser le cache",
+                        (d, w) -> {
+                            statusView.setText(
+                                    "Catalogue local/ancien "
+                                            + "utilisé. Actualiser "
+                                            + "pour réessayer.");
+                            syncPhoneStatusVisibility();
+                        });
+                builder.setNegativeButton("Mes sources",
+                        (d, w) -> showSourcesDialog());
+            } else {
+                builder.setNeutralButton("Mes sources",
+                        (d, w) -> showSourcesDialog());
+                builder.setNegativeButton("Fermer", null);
+            }
+            builder.show();
+        };
+        if (!activityResumed) {
+            pendingLoadFailureDialog = show;
+        } else {
+            show.run();
+        }
     }
 
 
@@ -3883,8 +4116,22 @@ public class MainActivity extends Activity {
             maybeLoadArchive(false);
             return;
         }
-        if ("films".equals(tab)) maybeLoadVod("");
-        else if ("series".equals(tab)) maybeLoadSeries("");
+        // Anti-boucle 1.6.30 : après un échec de section,
+        // aucun réessai automatique (onglet, rendu, recherche,
+        // tri) avant refroidissement. Réessayer du dialogue
+        // et Actualiser restent immédiats.
+        long now = System.currentTimeMillis();
+        if ("films".equals(tab)) {
+            if (LoadWatchdog.autoRetryAllowed(
+                    vodSectionFailureMs, now)) {
+                maybeLoadVod("");
+            }
+        } else if ("series".equals(tab)) {
+            if (LoadWatchdog.autoRetryAllowed(
+                    seriesSectionFailureMs, now)) {
+                maybeLoadSeries("");
+            }
+        }
     }
 
     private boolean isFreeActive() {
@@ -4107,7 +4354,9 @@ public class MainActivity extends Activity {
                                 connectionStartedMs > 0
                                         ? System.currentTimeMillis()
                                                 - connectionStartedMs
-                                        : -1));
+                                        : -1)
+                        + " · arrêt auto dans "
+                        + watchdogRemainingSeconds() + " s");
             } else {
                 progress.setIndeterminate(false);
                 progress.setProgress(catalogProgress.percent());
@@ -4266,25 +4515,9 @@ public class MainActivity extends Activity {
                         ? "\nL'ancien catalogue est conservé et "
                                 + "reste utilisable."
                         : "");
-        new AlertDialog.Builder(this)
-                .setTitle("Connexion à la source impossible")
-                .setMessage(message)
-                .setPositiveButton("Réessayer", (d, w) -> {
-                    if (retry != null) retry.run();
-                })
-                .setNeutralButton("Mes sources",
-                        (d, w) -> showSourcesDialog())
-                .setNegativeButton(
-                        UpdateChecker.LATEST_RELEASE_API.isEmpty()
-                                ? "Fermer"
-                                : "Vérifier les mises à jour",
-                        (d, w) -> {
-                            if (!UpdateChecker.LATEST_RELEASE_API
-                                    .isEmpty()) {
-                                checkForUpdate(true);
-                            }
-                        })
-                .show();
+        showLoadFailureDialog(
+                "Connexion à la source impossible", message,
+                oldKept, retry);
     }
 
     /** Applique les données du cache local complet comme repli,
@@ -4517,6 +4750,9 @@ public class MainActivity extends Activity {
                         ? "gratuit" : source.type));
         beginConnectionPhase(FreeSource.isFreeType(source.type)
                 ? "gratuit" : source.type);
+        cacheReadPhase = !hadCatalog;
+        armLoadWatchdog(generation, LoadWatchdog.TOTAL_MS,
+                this::loadActiveSource);
         startCatalogTicker();
         renderBlockingOverlay("");
         setLoading(true, hadCatalog
@@ -4626,9 +4862,11 @@ public class MainActivity extends Activity {
                     Thread.currentThread().interrupt();
                     return;
                 }
+                cacheReadPhase = false;
                 if (!loadGate.isCurrent(generation)) return;
             }
             } catch (Throwable e) {
+                cacheReadPhase = false;
                 // Cache/préférences illisibles ou mémoire : écran
                 // bloquant puis réseau, jamais un crash démarrage.
                 journalStartup("lecture-cache", e);
@@ -4981,6 +5219,18 @@ public class MainActivity extends Activity {
                         catalogErrorDetail[CatalogLoadProgress.SERIES] =
                                 seriesError;
                     }
+                    if (!filmsComplete) {
+                        vodSectionFailureMs =
+                                System.currentTimeMillis();
+                    } else {
+                        vodSectionFailureMs = 0;
+                    }
+                    if (!seriesComplete) {
+                        seriesSectionFailureMs =
+                                System.currentTimeMillis();
+                    } else {
+                        seriesSectionFailureMs = 0;
+                    }
                     channelByKey = preparedIndex;
                     if (source.id.equals(loadingSourceId)) {
                         loadingSourceId = null;
@@ -5034,20 +5284,23 @@ public class MainActivity extends Activity {
                                     + "local/ancien conservé."
                             : "Connexion à la source impossible.");
                     finishCatalogBlocking(generation);
-                    // Catalogue ancien/local utilisable : pas de
-                    // dialogue bloquant par-dessus, statut seul
-                    // (Actualiser pour réessayer).
+                    vodSectionFailureMs =
+                            System.currentTimeMillis();
+                    seriesSectionFailureMs =
+                            System.currentTimeMillis();
                     if (keepShown) {
                         statusView.setText("Connexion "
                                 + "impossible — catalogue "
                                 + "local/ancien conservé et "
-                                + "utilisable. Actualiser pour "
-                                + "réessayer.");
+                                + "utilisable.");
                         syncPhoneStatusVisibility();
-                    } else {
-                        showConnectionFailureDialog(e, false,
-                                this::loadActiveSource);
                     }
+                    // 1.6.30 : erreur claire + Réessayer /
+                    // Utiliser le cache / Mes sources, même
+                    // avec cache (avant : statut seul, puis
+                    // réessai automatique en boucle possible).
+                    showConnectionFailureDialog(e, keepShown,
+                            this::loadActiveSource);
                   } catch (Throwable uiError) {
                     journalStartup("echec-connexion-ui", uiError);
                     loadingSourceId = null;
@@ -5103,15 +5356,23 @@ public class MainActivity extends Activity {
                                     + "local/ancien conservé."
                             : "");
                     finishCatalogBlocking(generation);
-                    if (!keepShown) {
-                        showErrorDialog("Impossible de charger la source",
-                                e instanceof Exception
-                                        ? friendlyError((Exception) e)
-                                        : "Erreur interne pendant le "
-                                                + "chargement. Réessaie, "
-                                                + "ou vérifie les mises "
-                                                + "à jour.");
-                    }
+                    vodSectionFailureMs =
+                            System.currentTimeMillis();
+                    seriesSectionFailureMs =
+                            System.currentTimeMillis();
+                    showLoadFailureDialog(
+                            "Impossible de charger la source",
+                            (e instanceof Exception
+                                    ? friendlyError((Exception) e)
+                                    : "Erreur interne pendant le "
+                                            + "chargement.")
+                                    + (keepShown
+                                            ? "\nLe catalogue "
+                                                    + "local/ancien "
+                                                    + "est conservé "
+                                                    + "et utilisable."
+                                            : ""),
+                            keepShown, this::loadActiveSource);
                   } catch (Throwable uiError) {
                     journalStartup("echec-chargement-ui", uiError);
                     loadingSourceId = null;
@@ -5361,6 +5622,10 @@ public class MainActivity extends Activity {
             renderBlockingOverlay("");
         }
         vodCatalogLoading = true;
+        if (!background) {
+            armLoadWatchdog(gen, LoadWatchdog.SECTION_MS,
+                    () -> maybeLoadVod(categoryId));
+        }
         catalogSectionBegin(CatalogLoadProgress.FILMS);
         setLoading(true, "Chargement Films…");
         io.execute(() -> {
@@ -5378,6 +5643,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     vodCatalogLoading = false;
+                    vodSectionFailureMs = 0;
                     if (active != null && source.id.equals(active.id)) {
                         vod = films;
                         loadedVodCategory = "";
@@ -5403,6 +5669,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     vodCatalogLoading = false;
+                    vodSectionFailureMs =
+                            System.currentTimeMillis();
                     catalogProgress.error(CatalogLoadProgress.FILMS);
                     if (background) {
                         // Échec terminal de la section : le
@@ -5454,6 +5722,8 @@ public class MainActivity extends Activity {
             return false;
         } catch (SourceConnection.Failure e) {
             failConnectionPhase(e);
+            vodSectionFailureMs = System.currentTimeMillis();
+            seriesSectionFailureMs = System.currentTimeMillis();
             runOnUiThread(() -> {
                 if (!loadGate.isCurrent(gen)) return;
                 vodCatalogLoading = false;
@@ -5506,6 +5776,10 @@ public class MainActivity extends Activity {
             renderBlockingOverlay("");
         }
         seriesCatalogLoading = true;
+        if (!background) {
+            armLoadWatchdog(gen, LoadWatchdog.SECTION_MS,
+                    () -> maybeLoadSeries(categoryId));
+        }
         catalogSectionBegin(CatalogLoadProgress.SERIES);
         setLoading(true, "Chargement Séries…");
         io.execute(() -> {
@@ -5523,6 +5797,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     seriesCatalogLoading = false;
+                    seriesSectionFailureMs = 0;
                     if (active != null && source.id.equals(active.id)) {
                         series = loaded;
                         loadedSeriesCategory = "";
@@ -5548,6 +5823,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     seriesCatalogLoading = false;
+                    seriesSectionFailureMs =
+                            System.currentTimeMillis();
                     catalogProgress.error(CatalogLoadProgress.SERIES);
                     if (background) {
                         renderBlockingOverlay("");

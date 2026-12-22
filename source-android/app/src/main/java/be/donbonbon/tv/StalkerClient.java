@@ -94,10 +94,17 @@ public final class StalkerClient {
         }
         StalkerProtocol.ProtocolException lastProtocol = null;
         Exception lastNetwork = null;
+        int candidateIndex = 0;
         for (String loadPhp : candidates) {
+            candidateIndex++;
             checkCancelled(cancelled);
+            if (System.currentTimeMillis() - started
+                    >= LoadWatchdog.CONNECTION_MS - 5_000L) {
+                break; // borne globale connexion (1.6.30)
+            }
             if (live != null) {
-                live.beginStage("connexion au portail (MAC)", 1, 1);
+                live.beginStage("connexion au portail (MAC)",
+                        candidateIndex, candidates.size());
             }
             try {
                 String handshake = Net.getTextWithHeaders(

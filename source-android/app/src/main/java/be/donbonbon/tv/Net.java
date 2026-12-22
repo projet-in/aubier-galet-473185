@@ -31,14 +31,13 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Net {
 
-    static {
-        // Keep-alive + pool de connexions (1.6.29) : auth,
-        // catégories et catalogues du même hôte réutilisent
-        // la connexion au lieu de rouvrir TCP/TLS à chaque
-        // requête. Borné à 8 connexions.
-        System.setProperty("http.keepAlive", "true");
-        System.setProperty("http.maxConnections", "8");
-    }
+    // 1.6.30 : keep-alive/pool de la 1.6.29 retirés. Sur
+    // Formuler, une connexion réutilisée périmée ou gardée
+    // ouverte vers un panneau à 1 connexion faisait attendre
+    // l'auth/catalogue jusqu'aux délais+réessais (écran
+    // connexion en boucle). Chaque requête catalogue ferme
+    // sa connexion : un handshake de plus, jamais d'attente
+    // sur un socket mort.
 
     private Net() {}
 
@@ -83,11 +82,9 @@ public final class Net {
                 stream.close();
             } catch (Exception ignored) {
             }
-            // Keep-alive : réponse entièrement lue = connexion
-            // rendue au pool (requête suivante même hôte sans
-            // nouveau handshake). Flux abandonné = disconnect
-            // pour libérer immédiatement.
-            if (!eof) conn.disconnect();
+            // 1.6.30 : toujours disconnect (voir ci-dessus),
+            // même réponse entièrement lue.
+            conn.disconnect();
         }
     }
 
@@ -154,7 +151,7 @@ public final class Net {
         conn.setRequestProperty("Cache-Control", "no-cache");
         conn.setRequestProperty("Pragma", "no-cache");
         conn.setRequestProperty("Accept-Encoding", "gzip");
-        conn.setRequestProperty("Connection", "keep-alive");
+        conn.setRequestProperty("Connection", "close");
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) {
             conn.disconnect();
