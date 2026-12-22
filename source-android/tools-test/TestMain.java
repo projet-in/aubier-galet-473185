@@ -3006,7 +3006,7 @@ public class TestMain {
                         && audio.contains("PASSTHROUGH")
                         && audio.contains("Selection.AUTO")
                         && audio.contains("isTvBox(context)")
-                        && audio.contains("setMaxAudioChannelCount(decode ? 2")
+                        && audio.contains("setMaxAudioChannelCount(Integer.MAX_VALUE)")
                         && player.contains("showAudioDialog()")
                         && player.contains("PlayerAudio.selectTrack"));
         check("Audio: plein écran non muet après aperçu, pistes journalisées",
@@ -3072,10 +3072,24 @@ public class TestMain {
                 main.contains("Importer depuis USB/fichier")
                         && main.contains("REQ_IMPORT")
                         && main.contains("SourceImport.parse(json)"));
-        check("Décodeur: FFmpeg en repli, matériel d'abord",
-                audio.contains("EXTENSION_RENDERER_MODE_ON")
+        check("Décodeur: FFmpeg préféré en décodage boîtier, repli sinon",
+                audio.contains("EXTENSION_RENDERER_MODE_PREFER")
+                        && audio.contains("EXTENSION_RENDERER_MODE_ON")
                         && audio.contains("FfmpegLibrary.isAvailable()")
                         && audio.contains("supportsFormat(MimeTypes.AUDIO_AC3)"));
+        // Régression 1.6.5-1.6.16 : .so sous jni/ dans l'APK,
+        // jamais extrait par Android, boîtier sans son.
+        String buildApk = java.nio.file.Files.readString(
+                java.nio.file.Path.of("scripts/build-apk.sh"));
+        String manifest = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/AndroidManifest.xml"));
+        check("Empaquetage natif: lib/<abi>/ + contrôle bloquant",
+                buildApk.contains("\"$BUILD/native/lib\"")
+                        && buildApk.contains("lib/$abi/libffmpegJNI.so")
+                        && !buildApk.contains("zip -qr \"$BUILD/with-dex.apk\" jni"));
+        check("Empaquetage natif: extractNativeLibs=true au manifeste",
+                manifest.contains("android:extractNativeLibs=\"true\""));
     }
 
     private static void testRefonteStructure() throws IOException {

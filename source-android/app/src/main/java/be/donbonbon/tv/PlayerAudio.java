@@ -205,11 +205,19 @@ public final class PlayerAudio {
             }
         };
         factory.setEnableDecoderFallback(true);
-        // Décodage logiciel FFmpeg en repli (AC3/EAC3/DTS sur
-        // boîtier sans décodeur matériel, ex. Formuler Z10 SE) :
-        // matériel d'abord (smartphone inchangé), FFmpeg ensuite.
-        factory.setExtensionRendererMode(
-                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        // Décodage logiciel FFmpeg (AC3/EAC3/DTS/MP2 sur boîtier
+        // sans décodeur matériel fiable, ex. Formuler Z10 SE).
+        // Mode décodage/stéréo : FFmpeg PRÉFÉRÉ au décodeur
+        // matériel — certains boîtiers déclarent un décodeur
+        // AC3/MP2 qui ne produit aucun son, et le repli matériel
+        // ne se déclenche pas s'il s'initialise sans erreur.
+        // Si la bibliothèque FFmpeg est absente, son renderer se
+        // déclare non supporté et le matériel reprend la main.
+        // Mode passthrough (défaut smartphone, son déjà OK) :
+        // matériel/passthrough d'abord, FFmpeg en repli.
+        factory.setExtensionRendererMode(mode == Mode.DECODE_STEREO
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         ExoPlayer player = new ExoPlayer.Builder(context)
                 .setRenderersFactory(factory)
                 .build();
@@ -220,6 +228,11 @@ public final class PlayerAudio {
                 + " ac3=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC3)
                 + " eac3=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_E_AC3)
                 + " dts=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_DTS));
+        if (mode == Mode.DECODE_STEREO
+                && !FfmpegLibrary.isAvailable()) {
+            Log.w(TAG, "FFmpeg indisponible en mode décodage : "
+                    + "bibliothèque native absente de l'APK ?");
+        }
         Log.i(TAG, "lecteur créé mode=" + mode
                 + " boitier=" + isTvBox(context));
         return player;
@@ -245,10 +258,16 @@ public final class PlayerAudio {
                         .setPreferredAudioLanguages("fr", "fra", "fre")
                         .setPreferredAudioRoleFlags(
                                 C.ROLE_FLAG_MAIN | C.ROLE_FLAG_DUB)
-                        .setMaxAudioChannelCount(decode ? 2 : Integer.MAX_VALUE)
+                        // Pas de plafond de canaux : une piste 5.1
+                        // unique ne doit jamais être écartée par la
+                        // sélection (silence total). Le downmix
+                        // stéréo est fait par l'AudioSink en mode
+                        // décodage (capacités PCM 2 canaux).
+                        .setMaxAudioChannelCount(Integer.MAX_VALUE)
                         .setPreferredAudioMimeTypes(decode
                                 ? new String[]{MimeTypes.AUDIO_AAC,
                                         MimeTypes.AUDIO_MPEG,
+                                        MimeTypes.AUDIO_MPEG_L2,
                                         MimeTypes.AUDIO_OPUS}
                                 : new String[]{MimeTypes.AUDIO_E_AC3,
                                         MimeTypes.AUDIO_AC3,

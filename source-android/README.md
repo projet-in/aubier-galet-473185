@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.16 (versionCode 24)
+- Version : 1.6.17 (versionCode 25)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,23 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.17
+
+Correctif son boîtier Android (Formuler Z10 SE sans son sur
+chaînes, films et séries, smartphone OK) : la bibliothèque
+native FFmpeg (`libffmpegJNI.so`) était empaquetée sous
+`jni/<abi>/` dans l'APK au lieu de `lib/<abi>/`, seul dossier
+extrait par Android — le décodage audio logiciel
+AC3/EAC3/DTS/MP2 n'a donc jamais été actif dans l'APK
+(1.6.5 à 1.6.16 ; l'AAB Play Store était correct). Correctifs :
+empaquetage `lib/<abi>/` avec contrôle bloquant dans
+`scripts/build-apk.sh`, `extractNativeLibs="true"` au
+manifeste, FFmpeg préféré au décodeur matériel en mode
+décodage/stéréo (défaut boîtier ; smartphone inchangé),
+suppression du plafond de sélection à 2 canaux qui pouvait
+écarter une piste 5.1 unique (downmix stéréo par l'AudioSink).
+Inclut le cadrage vidéo 1.6.16 (VideoLayout inchangé).
 
 ## Nouveauté 1.6.16
 

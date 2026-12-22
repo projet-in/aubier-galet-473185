@@ -125,8 +125,8 @@ for zip in "${COMPILED_RES[@]}"; do RES_ARGS+=(-R "$zip"); done
   --auto-add-overlay \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 24 \
-  --version-name 1.6.16
+  --version-code 25 \
+  --version-name 1.6.17
 
 # --- Compilation Java ------------------------------------------------------
 find app/src/main/java "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
@@ -152,11 +152,22 @@ for jar in "$DEPS"/*.jar; do DEX_INPUTS+=("$jar"); done
 # --- Assemblage APK ----------------------------------------------------------
 cp "$BUILD/unsigned.apk" "$BUILD/with-dex.apk"
 (cd "$BUILD/dex" && zip -q "$BUILD/with-dex.apk" ./*.dex)
-# Bibliothèques natives éventuelles des AAR
+# Bibliothèques natives des AAR : dans un APK elles doivent être
+# sous lib/<abi>/ (Android n'extrait que ce dossier). Les mettre
+# sous jni/<abi>/ (structure des AAR) les rend invisibles :
+# libffmpegJNI.so n'était jamais chargé, donc aucun décodage
+# audio logiciel AC3/EAC3/DTS/MP2 sur boîtier (bug 1.6.5-1.6.16,
+# corrigé en 1.6.17). extractNativeLibs="true" (manifeste)
+# autorise les .so compressés.
+rm -rf "$BUILD/native"
+mkdir -p "$BUILD/native/lib"
 for jni in "$BUILD"/aar/*/jni; do
   [ -d "$jni" ] || continue
-  (cd "$(dirname "$jni")" && zip -qr "$BUILD/with-dex.apk" jni)
+  cp -r "$jni"/* "$BUILD/native/lib/"
 done
+if [ -n "$(find "$BUILD/native/lib" -name '*.so' -print -quit)" ]; then
+  (cd "$BUILD/native" && zip -qr "$BUILD/with-dex.apk" lib)
+fi
 # Assets éventuels des AAR
 for assets in "$BUILD"/aar/*/assets; do
   [ -d "$assets" ] || continue
@@ -181,5 +192,20 @@ KEY_PASS="$(grep '^keyPassword=' signing/signing.properties | cut -d= -f2-)"
   "$BUILD/aligned.apk"
 
 "$BUILD_TOOLS/apksigner" verify --verbose "$BUILD/donbonbon-tv.apk"
+
+# Contrôle bloquant empaquetage natif (régression 1.6.5-1.6.16) :
+# libffmpegJNI.so doit être sous lib/<abi>/, jamais sous jni/.
+APK_LIST="$(unzip -l "$BUILD/donbonbon-tv.apk")"
+for abi in arm64-v8a armeabi-v7a; do
+  if ! printf '%s\n' "$APK_LIST" | grep -q "lib/$abi/libffmpegJNI.so"; then
+    echo "ERREUR : lib/$abi/libffmpegJNI.so absent de l'APK" >&2
+    exit 1
+  fi
+done
+if printf '%s\n' "$APK_LIST" | grep -q ' jni/'; then
+  echo "ERREUR : bibliothèques natives sous jni/ dans l'APK" >&2
+  exit 1
+fi
+echo "Contrôle natif OK : lib/<abi>/libffmpegJNI.so présent, aucun jni/"
 echo "APK signé : $BUILD/donbonbon-tv.apk"
 ls -lh "$BUILD/donbonbon-tv.apk"
