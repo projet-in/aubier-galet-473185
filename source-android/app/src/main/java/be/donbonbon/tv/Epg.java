@@ -59,9 +59,18 @@ public final class Epg {
         Programme current;
         Programme next;
         final List<Programme> past = new ArrayList<>();
+        boolean coverageCounted;
+    }
+
+    /** Instantanés partiels pendant le parsing (affichage
+     *  progressif, 1.6.25) : copie sûre à lire sur l'UI
+     *  pendant que le parsing continue en arrière-plan. */
+    public interface ProgressListener {
+        void onProgress(Epg snapshot);
     }
 
     private int pastTotal = 0;
+    private int coveredChannels = 0;
 
     private final Map<String, NowNext> byChannel = new HashMap<>();
 
@@ -69,6 +78,11 @@ public final class Epg {
     public int scanned = 0;
     /** Vrai si une borne a été atteinte et le balayage arrêté proprement. */
     public boolean truncated = false;
+    /** Arrêté par annulation (changement de source) : à jeter. */
+    public boolean cancelled = false;
+    /** Toutes les chaînes voulues ont en-cours + suivant :
+     *  arrêt anticipé, guide utilisable tel quel. */
+    public boolean completeCoverage = false;
 
     private Epg() {}
 
@@ -91,6 +105,26 @@ public final class Epg {
     /** Variante Reader, utilisée par les tests avec de gros flux synthétiques. */
     public static Epg parse(Reader reader, Set<String> wantedIds, long nowMs)
             throws IOException {
+        return parse(reader, wantedIds, nowMs, 0, null, true, null);
+    }
+
+    /**
+     * Parsing borné et progressif (1.6.25) : date limite
+     * totale, annulation (changement de source), instantanés
+     * partiels toutes ~2 s, arrêt dès que chaque chaîne
+     * voulue a son en-cours + suivant (sauf si
+     * {@code needPast} : replay, on continue pour les
+     * programmes passés). Dépassement de délai = guide
+     * partiel utilisable ({@code truncated}), pas un échec.
+     * À appeler hors fil principal, sur un fil dédié basse
+     * priorité : ne bloque ni chaînes ni recherche.
+     */
+    public static Epg parse(Reader reader, Set<String> wantedIds,
+                            long nowMs, long deadlineMs,
+                            java.util.function.BooleanSupplier cancelled,
+                            boolean needPast,
+                            ProgressListener progress)
+            throws IOException {
         Epg epg = new Epg();
         Set<String> wanted = null;
         if (wantedIds != null && !wantedIds.isEmpty()) {
@@ -103,6 +137,9 @@ public final class Epg {
             if (wanted.isEmpty()) wanted = null;
         }
 
+        long lastProgressMs = System.currentTimeMillis();
+        int lastProgressChannels = 0;
+        long charsSeen = 0;
         CharSource src = new CharSource(reader);
         String channel = null;      // tvg-id (minuscules) du programme courant
         long start = 0;
@@ -113,6 +150,17 @@ public final class Epg {
 
         int c;
         while ((c = src.read()) != -1) {
+            if ((++charsSeen & 0xFFFF) == 0) {
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    epg.cancelled = true;
+                    break;
+                }
+                if (deadlineMs > 0
+                        && System.currentTimeMillis() > deadlineMs) {
+                    epg.truncated = true;
+                    break;
+                }
+            }
             if (c != '<') {
                 if (inTitle && keep && title.length() < MAX_TITLE_CHARS) {
                     if (c == '&') {
@@ -169,13 +217,39 @@ public final class Epg {
                 String channelAttr = attribute(body, "channel");
                 channel = channelAttr == null ? null
                         : channelAttr.trim().toLowerCase(Locale.ROOT);
-                start = parseDate(attribute(body, "start"));
-                stop = parseDate(attribute(body, "stop"));
                 title.setLength(0);
                 inTitle = false;
-                keep = channel != null
-                        && (wanted == null || wanted.contains(channel))
-                        && isRelevant(start, stop, nowMs);
+                // Dates parsées seulement pour les chaînes
+                // voulues (avant : 2 dates par programme du
+                // guide entier, même hors catalogue).
+                if (channel != null
+                        && (wanted == null || wanted.contains(channel))) {
+                    start = parseDate(attribute(body, "start"));
+                    stop = parseDate(attribute(body, "stop"));
+                    keep = isRelevant(start, stop, nowMs);
+                } else {
+                    start = 0;
+                    stop = 0;
+                    keep = false;
+                }
+                if ((epg.scanned & 4095) == 0) {
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        epg.cancelled = true;
+                        break;
+                    }
+                    long now = System.currentTimeMillis();
+                    if (deadlineMs > 0 && now > deadlineMs) {
+                        epg.truncated = true;
+                        break;
+                    }
+                    if (progress != null
+                            && epg.channelCount() != lastProgressChannels
+                            && now - lastProgressMs >= 2000) {
+                        lastProgressMs = now;
+                        lastProgressChannels = epg.channelCount();
+                        progress.onProgress(epg.snapshot());
+                    }
+                }
                 if (selfClosing) {
                     if (keep) epg.offer(channel, start, stop, "", nowMs);
                     channel = null;
@@ -190,6 +264,11 @@ public final class Epg {
                 if (keep && channel != null) {
                     epg.offer(channel, start, stop,
                             title.toString().trim(), nowMs);
+                    if (!needPast && wanted != null
+                            && epg.coveredChannels >= wanted.size()) {
+                        epg.completeCoverage = true;
+                        break;
+                    }
                 }
                 channel = null;
                 keep = false;
@@ -239,6 +318,11 @@ public final class Epg {
         } else if (start > nowMs) {
             if (nn.next == null || start < nn.next.start) nn.next = p;
         }
+        if (!nn.coverageCounted && nn.current != null
+                && nn.next != null) {
+            nn.coverageCounted = true;
+            coveredChannels++;
+        }
         if (stop != 0 && stop <= nowMs && start >= nowMs - PAST_WINDOW_MS
                 && !p.title.isEmpty()) {
             if (pastTotal >= MAX_PAST_TOTAL) {
@@ -252,6 +336,27 @@ public final class Epg {
                 }
             }
         }
+    }
+
+    /** Copie instantanée sûre entre fils (programmes
+     *  immuables partagés, listes copiées). */
+    public Epg snapshot() {
+        Epg copy = new Epg();
+        copy.scanned = scanned;
+        copy.truncated = truncated;
+        copy.cancelled = cancelled;
+        copy.completeCoverage = completeCoverage;
+        copy.pastTotal = pastTotal;
+        copy.coveredChannels = coveredChannels;
+        for (Map.Entry<String, NowNext> e : byChannel.entrySet()) {
+            NowNext nn = new NowNext();
+            nn.current = e.getValue().current;
+            nn.next = e.getValue().next;
+            nn.past.addAll(e.getValue().past);
+            nn.coverageCounted = e.getValue().coverageCounted;
+            copy.byChannel.put(e.getKey(), nn);
+        }
+        return copy;
     }
 
     /** "En cours : …  •  Ensuite : …" ou chaîne vide. */
@@ -313,9 +418,16 @@ public final class Epg {
 
     // ------------------------------------------------------------ XML flux
 
-    /** Lecture caractère par caractère sur un Reader déjà tamponné. */
+    /**
+     * Lecture tamponnée par blocs de 32 K caractères
+     * (1.6.25 : avant, Reader.read() caractère par
+     * caractère sur des centaines de Mio de XMLTV).
+     */
     private static class CharSource {
         private final Reader reader;
+        private final char[] buffer = new char[32768];
+        private int pos = 0;
+        private int length = 0;
         private int pushed = -2; // -2 = rien, sinon caractère repoussé
 
         CharSource(Reader reader) {
@@ -328,7 +440,12 @@ public final class Epg {
                 pushed = -2;
                 return c;
             }
-            return reader.read();
+            if (pos >= length) {
+                length = reader.read(buffer);
+                pos = 0;
+                if (length == -1) return -1;
+            }
+            return buffer[pos++];
         }
 
         void unread(int c) {

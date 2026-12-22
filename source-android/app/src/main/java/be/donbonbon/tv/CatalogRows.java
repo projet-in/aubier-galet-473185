@@ -72,8 +72,18 @@ public final class CatalogRows {
             rows.add(new Row("Récemment ajoutés",
                     capped(dated, maxSpecial)));
         }
-        addIntersection(rows, "Favoris", favorites, displayed, maxSpecial);
-        addIntersection(rows, "Récents", recents, displayed, maxSpecial);
+        // Clés affichées calculées une fois pour les deux
+        // intersections (avant : un balayage par rangée).
+        Set<String> displayedKeys = null;
+        if ((favorites != null && !favorites.isEmpty())
+                || (recents != null && !recents.isEmpty())) {
+            displayedKeys = new HashSet<>();
+            for (Channel c : displayed) displayedKeys.add(c.key());
+        }
+        addIntersection(rows, "Favoris", favorites,
+                displayedKeys, maxSpecial);
+        addIntersection(rows, "Récents", recents,
+                displayedKeys, maxSpecial);
         // Rangées par catégorie (tri par langue ci-dessous).
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
         for (Channel c : displayed) {
@@ -90,12 +100,11 @@ public final class CatalogRows {
         // sélecteur (1.6.24) : français d'abord, italien,
         // arabe, autres langues regroupées, alphabétique
         // dans chaque groupe. Contenu des rangées inchangé.
-        List<Map.Entry<String, List<Channel>>> categories =
-                new ArrayList<>(byCategory.entrySet());
-        categories.sort((a, b) -> CategoryLanguageSort
-                .comparator().compare(a.getKey(), b.getKey()));
-        for (Map.Entry<String, List<Channel>> e : categories) {
-            rows.add(new Row(e.getKey(), e.getValue()));
+        // Tri catégories une fois, clés en cache
+        // (CategoryLanguageSort.sorted, 1.6.25).
+        for (String category : CategoryLanguageSort.sorted(
+                new ArrayList<>(byCategory.keySet()))) {
+            rows.add(new Row(category, byCategory.get(category)));
         }
         return rows;
     }
@@ -104,11 +113,10 @@ public final class CatalogRows {
      *  dans leur ordre d'origine, sans doublon. */
     private static void addIntersection(List<Row> rows, String title,
                                         List<Channel> candidates,
-                                        List<Channel> displayed,
+                                        Set<String> displayedKeys,
                                         int maxSpecial) {
-        if (candidates == null || candidates.isEmpty()) return;
-        Set<String> displayedKeys = new HashSet<>();
-        for (Channel c : displayed) displayedKeys.add(c.key());
+        if (candidates == null || candidates.isEmpty()
+                || displayedKeys == null) return;
         List<Channel> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Channel c : candidates) {

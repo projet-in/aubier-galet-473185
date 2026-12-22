@@ -63,15 +63,35 @@ public final class CatalogFilter {
         return out.toString().trim();
     }
 
-    /** Tous les mots de la recherche doivent être présents. */
-    public static boolean matchesQuery(Channel channel, String query) {
-        String normalizedQuery = normalize(query);
-        if (normalizedQuery.isEmpty()) return true;
-        String haystack = " " + channel.searchText() + " ";
-        for (String token : normalizedQuery.split(" ")) {
-            if (!token.isEmpty() && !haystack.contains(token)) return false;
+    /**
+     * Jetons normalisés d'une recherche, calculés UNE fois
+     * par frappe (1.6.25). Avant : normalize(query) + split +
+     * concaténation du haystack étaient refaits pour CHAQUE
+     * élément du catalogue, sur le fil principal — blocage
+     * dès la première lettre sur gros catalogue.
+     */
+    public static String[] queryTokens(String query) {
+        String normalized = normalize(query);
+        if (normalized.isEmpty()) return new String[0];
+        return normalized.split(" ");
+    }
+
+    /** Tous les jetons présents dans l'index pré-calculé. */
+    public static boolean matchesTokens(Channel channel,
+                                        String[] tokens) {
+        if (tokens == null || tokens.length == 0) return true;
+        String haystack = channel.searchText();
+        for (String token : tokens) {
+            if (!token.isEmpty() && !haystack.contains(token)) {
+                return false;
+            }
         }
         return true;
+    }
+
+    /** Tous les mots de la recherche doivent être présents. */
+    public static boolean matchesQuery(Channel channel, String query) {
+        return matchesTokens(channel, queryTokens(query));
     }
 
     /**
@@ -86,21 +106,101 @@ public final class CatalogFilter {
                                               int yearFilter,
                                               String sort,
                                               boolean recentUsesReverseOrder) {
+        return filterAndSort(source, category, query, yearFilter,
+                sort, recentUsesReverseOrder, null);
+    }
+
+    /**
+     * Variante annulable (1.6.25, fil d'arrière-plan) :
+     * {@code cancelled} est relu régulièrement pendant le
+     * balayage ET pendant le tri ; si vrai, rend {@code null}
+     * (résultat périmé à jeter, jamais appliqué à l'écran).
+     * L'entrée est un instantané immuable de l'appelant :
+     * aucune mutation de la source.
+     */
+    public static List<Channel> filterAndSort(
+            List<Channel> source, String category, String query,
+            int yearFilter, String sort,
+            boolean recentUsesReverseOrder,
+            java.util.function.BooleanSupplier cancelled) {
+        String[] tokens = queryTokens(query);
+        String wantedCategory = category == null ? "" : category;
         List<Channel> out = new ArrayList<>();
         if (source != null) {
+            int seen = 0;
             for (Channel c : source) {
-                if (category != null && !category.isEmpty()
-                        && !category.equals(c.group == null ? "" : c.group.trim())) {
+                if (cancelled != null && (++seen & 1023) == 0
+                        && cancelled.getAsBoolean()) {
+                    return null;
+                }
+                if (!wantedCategory.isEmpty()
+                        && !wantedCategory.equals(
+                                c.group == null ? "" : c.group.trim())) {
                     continue;
                 }
                 if (yearFilter == YEAR_NONE && c.releaseYear > 0) continue;
                 if (yearFilter > 0 && !yearInRange(c, yearFilter)) continue;
-                if (!matchesQuery(c, query)) continue;
+                if (!matchesTokens(c, tokens)) continue;
                 out.add(c);
             }
         }
-        out.sort(comparator(sort, recentUsesReverseOrder));
+        if (cancelled != null && cancelled.getAsBoolean()) return null;
+        try {
+            out.sort(cancellable(comparator(sort,
+                    recentUsesReverseOrder), cancelled));
+        } catch (java.util.concurrent.CancellationException e) {
+            return null;
+        }
         return out;
+    }
+
+    /**
+     * Filtre simple Direct/Replay/Favoris/Récents (sans tri),
+     * même discipline : jetons une fois, annulable, null si
+     * périmé. {@code replayOnly} restreint aux chaînes avec
+     * replay (onglet Replay sans copie préalable sur l'UI).
+     */
+    public static List<Channel> filterPlain(
+            List<Channel> source, String category, String query,
+            boolean replayOnly,
+            java.util.function.BooleanSupplier cancelled) {
+        String[] tokens = queryTokens(query);
+        String wantedCategory = category == null ? "" : category;
+        List<Channel> out = new ArrayList<>();
+        if (source == null) return out;
+        int seen = 0;
+        for (Channel c : source) {
+            if (cancelled != null && (++seen & 1023) == 0
+                    && cancelled.getAsBoolean()) {
+                return null;
+            }
+            if (replayOnly && !c.hasReplay()) continue;
+            if (!wantedCategory.isEmpty()
+                    && !wantedCategory.equals(
+                            c.group == null ? "" : c.group.trim())) {
+                continue;
+            }
+            if (!matchesTokens(c, tokens)) continue;
+            out.add(c);
+        }
+        return out;
+    }
+
+    /** Comparateur qui abandonne le tri si la demande est
+     *  périmée (nouvelle frappe) : la liste jetée n'est
+     *  jamais affichée, l'exception est interne. */
+    private static Comparator<Channel> cancellable(
+            Comparator<Channel> base,
+            java.util.function.BooleanSupplier cancelled) {
+        if (cancelled == null) return base;
+        int[] compares = {0};
+        return (a, b) -> {
+            if ((++compares[0] & 4095) == 0
+                    && cancelled.getAsBoolean()) {
+                throw new java.util.concurrent.CancellationException();
+            }
+            return base.compare(a, b);
+        };
     }
 
     /** Année dans la plage connue (séries regroupées : début-fin). */
@@ -123,7 +223,10 @@ public final class CatalogFilter {
                     result = compareKnownIntAsc(a.releaseYear, b.releaseYear);
                     break;
                 case SORT_ALPHA:
-                    result = normalize(a.name).compareTo(normalize(b.name));
+                    // Nom normalisé en cache (index catalogue),
+                    // plus de normalize() par comparaison.
+                    result = a.normalizedName()
+                            .compareTo(b.normalizedName());
                     break;
                 case SORT_RATING:
                     result = compareKnownDoubleDesc(a.rating, b.rating);
@@ -137,7 +240,7 @@ public final class CatalogFilter {
             // Ordre stable et déterministe à égalité.
             result = Integer.compare(a.catalogIndex, b.catalogIndex);
             if (result != 0) return result;
-            return normalize(a.name).compareTo(normalize(b.name));
+            return a.normalizedName().compareTo(b.normalizedName());
         };
     }
 

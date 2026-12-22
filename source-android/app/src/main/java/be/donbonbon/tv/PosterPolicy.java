@@ -97,8 +97,12 @@ public final class PosterPolicy {
             memoryCacheBytes = 6 * 1024 * 1024;
             diskCacheBytes = 16 * 1024 * 1024;
             maxCards = 180;
-            initialRows = Integer.MAX_VALUE;
-            rowsPerAppend = Integer.MAX_VALUE;
+            // Rendu incrémental aussi hors mode léger
+            // (1.6.25) : 4 rangées d'abord, suite au
+            // défilement/focus — la recherche ne construit
+            // plus ~180 cartes d'un coup sur smartphone.
+            initialRows = 4;
+            rowsPerAppend = 4;
             maxSpecial = CatalogRows.MAX_SPECIAL;
             maxCategory = CatalogRows.MAX_CATEGORY;
             maxSingle = CatalogRows.MAX_SINGLE;

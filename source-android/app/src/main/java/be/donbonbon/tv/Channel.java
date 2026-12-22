@@ -78,8 +78,9 @@ public class Channel {
                 }
             });
 
-    private String cachedKey;
-    private String searchText;
+    private volatile String cachedKey;
+    private volatile String searchText;
+    private volatile String normalizedName;
 
     public Channel() {}
 
@@ -102,13 +103,50 @@ public class Channel {
         return Math.max(archiveDays, catchupDays);
     }
 
-    /** Texte de recherche pré-calculé une fois (listes fluides). */
-    public String searchText() {
+    /**
+     * Index de recherche normalisé (1.6.25) : construit une
+     * fois au chargement du catalogue, en arrière-plan (voir
+     * buildChannelIndex / chargements de section), jamais à
+     * la première frappe sur le fil principal. Ne contient
+     * volontairement ni acteurs ni réalisateur : la recherche
+     * par acteur reste réservée à la fiche (clic acteur).
+     * Idempotent et sûr entre fils (valeurs volatiles,
+     * recalcul concurrent bénin à résultat identique).
+     */
+    public void prepareSearchIndex() {
+        if (normalizedName == null) {
+            normalizedName = CatalogFilter.normalize(name);
+        }
         if (searchText == null) {
             searchText = CatalogFilter.normalize(name + " " + group
                     + (releaseYear > 0 ? " " + releaseYear : ""));
         }
-        return searchText;
+    }
+
+    /** Index déjà construit ? (tests / diagnostic). */
+    public boolean searchIndexReady() {
+        return searchText != null && normalizedName != null;
+    }
+
+    /** Texte de recherche pré-calculé une fois (listes fluides). */
+    public String searchText() {
+        String value = searchText;
+        if (value == null) {
+            prepareSearchIndex();
+            value = searchText;
+        }
+        return value;
+    }
+
+    /** Nom normalisé en cache (tri A→Z et égalités sans
+     *  re-normaliser à chaque comparaison, 1.6.25). */
+    public String normalizedName() {
+        String value = normalizedName;
+        if (value == null) {
+            prepareSearchIndex();
+            value = normalizedName;
+        }
+        return value;
     }
 
     /** Clé stable et non réversible (hash) pour favoris/récents :
@@ -126,7 +164,8 @@ public class Channel {
     }
 
     public String key() {
-        if (cachedKey != null) return cachedKey;
+        String cached = cachedKey;
+        if (cached != null) return cached;
         // Internet Archive : identité stable avant et après résolution
         // de l'URL (catalogue, copie jouable, favoris, récents).
         String identity = groupedSeries && !groupKey.isEmpty()
@@ -150,10 +189,11 @@ public class Channel {
                 hex[i * 2] = HEX[(h[i] >> 4) & 0xF];
                 hex[i * 2 + 1] = HEX[h[i] & 0xF];
             }
-            cachedKey = new String(hex);
+            cached = new String(hex);
         } catch (Exception e) {
-            cachedKey = Integer.toHexString((sourceId + identity).hashCode());
+            cached = Integer.toHexString((sourceId + identity).hashCode());
         }
-        return cachedKey;
+        cachedKey = cached;
+        return cached;
     }
 }

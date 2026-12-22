@@ -102,6 +102,76 @@ public class MainActivity extends Activity {
 
     private Store store;
     private final ExecutorService io = Executors.newFixedThreadPool(3);
+    // Perf 1.6.25 : fils dédiés basse priorité, séparés du
+    // catalogue/réseau (io) et des affiches (logoIo).
+    // - listIo : filtrage/tri/rangées/recherche acteur, un
+    //   seul fil (les demandes périmées s'annulent par
+    //   génération, jamais de file de résultats obsolètes) ;
+    // - epgIo : guide des programmes, ne peut ni retarder
+    //   les chaînes ni concurrencer la recherche.
+    private final ExecutorService listIo = Executors
+            .newSingleThreadExecutor(task -> {
+                Thread t = new Thread(task, "donbonbon-listes");
+                t.setPriority(Math.max(Thread.MIN_PRIORITY,
+                        Thread.NORM_PRIORITY - 1));
+                t.setDaemon(true);
+                return t;
+            });
+    private final ExecutorService epgIo = Executors
+            .newSingleThreadExecutor(task -> {
+                Thread t = new Thread(task, "donbonbon-epg");
+                t.setPriority(Math.max(Thread.MIN_PRIORITY,
+                        Thread.NORM_PRIORITY - 2));
+                t.setDaemon(true);
+                return t;
+            });
+    /** Génération de la liste affichée : incrémentée à
+     *  chaque frappe et chaque demande de rafraîchissement ;
+     *  seul le résultat de la dernière génération est
+     *  appliqué sur le fil principal. */
+    private final java.util.concurrent.atomic.AtomicInteger
+            listGeneration =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger
+            actorGeneration =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger
+            epgGeneration =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** Anti-rebond recherche (1.6.25). */
+    private static final long SEARCH_DEBOUNCE_MS = 300;
+    /** Délai total recherche acteur (fiche), borné. */
+    private static final long ACTOR_SEARCH_TIMEOUT_MS = 15_000;
+    /** EPG : délai total et volume décompressé bornés. */
+    private static final long EPG_TIMEOUT_MS = 60_000;
+    private static final long EPG_MAX_BYTES = 256L * 1024 * 1024;
+    /** Cache EPG mémoire (30 min, par source+guide haché :
+     *  aucune URL/identifiant conservé en clair). */
+    private static final long EPG_CACHE_TTL_MS = 30 * 60_000L;
+    private String epgCacheKey = "";
+    private Epg epgCacheValue;
+    private long epgCacheAtMs = 0;
+    /** Cache résultat acteur (personne+source+catalogue). */
+    private String actorCacheKey = "";
+    private List<Channel> actorCacheResults;
+    private boolean actorCacheComplete;
+    /** Caches UI anti-rebalayage : catégories/années par
+     *  identité de liste catalogue (1.6.25). */
+    private List<String> cachedCategoryItems;
+    private List<String> appliedCategoryItems;
+    private boolean updatingCategorySpinner;
+    private List<String> appliedYearLabels;
+    private Object cachedCategorySource;
+    private String cachedCategoryTab = "";
+    private int cachedCategorySize = -1;
+    private List<String> cachedYearLabels;
+    private List<Integer> cachedYearValues;
+    private Object cachedYearSource;
+    private int cachedYearSize = -1;
+    /** Anti-relayout : dernier état chrome/contenu appliqué. */
+    private String lastChromeKey = "";
+    private String lastContentLayoutKey = "";
+    private int posterPruneCounter = 0;
     // Affiches/logos (1.6.7) : politique selon l'appareil — mode
     // léger automatique sur boîtier faible (RAM + écran TV compact),
     // réglages normaux sur smartphone/tablette. Voir PosterPolicy.
@@ -598,6 +668,11 @@ public class MainActivity extends Activity {
         try {
             stopCatalogTicker();
             if (logoIo != null) logoIo.shutdownNow();
+            listGeneration.incrementAndGet();
+            actorGeneration.incrementAndGet();
+            epgGeneration.incrementAndGet();
+            listIo.shutdownNow();
+            epgIo.shutdownNow();
             stopPreview();
             if (previewPlayer != null) {
                 previewPlayer.release();
@@ -893,9 +968,12 @@ public class MainActivity extends Activity {
                             q.isEmpty() ? View.GONE : View.VISIBLE);
                 }
                 styleSearchField();
-                // Recherche locale débouncée ; sur Films/Séries elle
-                // déclenche au besoin le catalogue complet (borné, en
-                // flux), puis réutilise le cache mémoire.
+                // Recherche locale débouncée 300 ms (1.6.25) ;
+                // chaque frappe périme immédiatement tout
+                // filtrage en cours (génération), même avant
+                // l'échéance du debounce : aucun résultat
+                // d'une lettre précédente ne s'applique.
+                listGeneration.incrementAndGet();
                 if (loadGate.isBlocking()) return;
                 searchHandler.removeCallbacksAndMessages(null);
                 searchHandler.postDelayed(() -> {
@@ -909,7 +987,7 @@ public class MainActivity extends Activity {
                     // catalogue classique paginé).
                     if (isCatalogTab()) ensureCatalogLoaded();
                     refreshList();
-                }, 250);
+                }, SEARCH_DEBOUNCE_MS);
             }
             public void afterTextChanged(Editable s) {}
         });
@@ -992,6 +1070,10 @@ public class MainActivity extends Activity {
         categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
         categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                // Reconstruction de l'adaptateur (refreshCategories)
+                // : ne pas redéclencher un filtrage ni perdre la
+                // catégorie courante (1.6.25).
+                if (updatingCategorySpinner) return;
                 String sel = String.valueOf(parent.getItemAtPosition(pos));
                 category = "Toutes les catégories".equals(sel) ? "" : sel;
                 styleTopBarSpinners();
@@ -1730,6 +1812,17 @@ public class MainActivity extends Activity {
     private void applyPhoneChromeInternal() {
         if (mainLayout == null || bottomNavLayout == null) return;
         boolean phone = isPhoneLayout();
+        // Anti-relayout (1.6.25) : état inchangé = aucun
+        // setLayoutParams/setPadding (chaque frappe de
+        // recherche repassait ici et relayoutait tout).
+        android.content.res.Configuration cfg =
+                getResources().getConfiguration();
+        String chromeKey = phone + "|" + tab + "|" + phoneSearchOpen
+                + "|" + (query == null || query.isEmpty())
+                + "|" + cfg.screenWidthDp + "x" + cfg.screenHeightDp
+                + "|" + posterPolicy.light;
+        if (chromeKey.equals(lastChromeKey)) return;
+        lastChromeKey = chromeKey;
         // Boîtier/TV Films/Séries : recherche + catégorie + tri +
         // année sur une seule ligne (retour David 2026-12-22),
         // au lieu de trois rangées qui écrasaient les affiches.
@@ -2940,7 +3033,9 @@ public class MainActivity extends Activity {
         if (pendingEpgLoad != null) {
             Runnable epgLoad = pendingEpgLoad;
             pendingEpgLoad = null;
-            io.execute(epgLoad);
+            // Fil dédié basse priorité : l'EPG ne retarde ni
+            // catalogue, ni recherche, ni affiches.
+            epgIo.execute(epgLoad);
         }
         if (pendingUpdateCheck) {
             pendingUpdateCheck = false;
@@ -3331,19 +3426,35 @@ public class MainActivity extends Activity {
     /** Récents de la rangée catalogue : films tels quels ;
      *  épisodes rattachés à leur série (carte série), dédoublonnés. */
     private List<Channel> catalogRecents() {
+        return catalogRecents(
+                store.recentsForSource(activeSourceId()), tab,
+                channelByKey, series, active);
+    }
+
+    /** Variante instantané (fil d'arrière-plan, 1.6.25) :
+     *  aucun accès aux champs mutables de l'activité. Le
+     *  balayage séries par récent (jusqu'à 50 × catalogue)
+     *  ne se fait plus sur le fil principal. */
+    private List<Channel> catalogRecents(
+            List<Store.Entry> entries, String tabSnapshot,
+            Map<String, Channel> index,
+            List<Channel> seriesSnapshot, Source source) {
         List<Channel> out = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (Store.Entry e : store.recentsForSource(activeSourceId())) {
-            Channel c = resolveEntry(e);
+        if (entries == null) return out;
+        for (Store.Entry e : entries) {
+            Channel c = resolveEntry(e, source, index);
             if (c == null) continue;
-            if ("series".equals(tab)
+            if ("series".equals(tabSnapshot)
                     && Library.KIND_EPISODE.equals(Library.kindOf(c))) {
                 Channel container = null;
-                if (e.parentKey != null && !e.parentKey.isEmpty()) {
-                    container = channelByKey.get(e.parentKey);
+                if (e.parentKey != null && !e.parentKey.isEmpty()
+                        && index != null) {
+                    container = index.get(e.parentKey);
                 }
-                if (container == null && !e.seriesId.isEmpty()) {
-                    for (Channel s : series) {
+                if (container == null && !e.seriesId.isEmpty()
+                        && seriesSnapshot != null) {
+                    for (Channel s : seriesSnapshot) {
                         if (e.seriesId.equals(s.seriesId)) {
                             container = s;
                             break;
@@ -3505,23 +3616,41 @@ public class MainActivity extends Activity {
     private void refreshYearOptions() {
         if (yearSpinner == null || !isCatalogTab()) return;
         List<Channel> catalog = "films".equals(tab) ? vod : series;
-        List<String> labels = new ArrayList<>();
-        yearOptionValues.clear();
-        labels.add("Année : Toutes");
-        yearOptionValues.add(CatalogFilter.YEAR_ALL);
-        for (int year : CatalogFilter.years(catalog)) {
-            labels.add("Année : " + year);
-            yearOptionValues.add(year);
-        }
-        if (CatalogFilter.hasUnknownYear(catalog)) {
-            labels.add("Année : Sans année");
-            yearOptionValues.add(CatalogFilter.YEAR_NONE);
+        List<String> labels;
+        // Cache par identité de catalogue (1.6.25) : plus de
+        // balayage des années à chaque ouverture d'onglet.
+        if (catalog == cachedYearSource
+                && catalog.size() == cachedYearSize
+                && cachedYearLabels != null) {
+            labels = cachedYearLabels;
+            yearOptionValues.clear();
+            yearOptionValues.addAll(cachedYearValues);
+        } else {
+            labels = new ArrayList<>();
+            yearOptionValues.clear();
+            labels.add("Année : Toutes");
+            yearOptionValues.add(CatalogFilter.YEAR_ALL);
+            for (int year : CatalogFilter.years(catalog)) {
+                labels.add("Année : " + year);
+                yearOptionValues.add(year);
+            }
+            if (CatalogFilter.hasUnknownYear(catalog)) {
+                labels.add("Année : Sans année");
+                yearOptionValues.add(CatalogFilter.YEAR_NONE);
+            }
+            cachedYearSource = catalog;
+            cachedYearSize = catalog.size();
+            cachedYearLabels = labels;
+            cachedYearValues = new ArrayList<>(yearOptionValues);
         }
         boolean wasUpdating = updatingCatalogControls;
         updatingCatalogControls = true;
         try {
-            yearSpinner.setAdapter(makeSpinnerAdapter(labels,
-                    () -> yearSpinner.getSelectedItemPosition()));
+            if (labels != appliedYearLabels) {
+                yearSpinner.setAdapter(makeSpinnerAdapter(labels,
+                        () -> yearSpinner.getSelectedItemPosition()));
+                appliedYearLabels = labels;
+            }
             int selected = yearOptionValues.indexOf(currentYear());
             boolean complete = "films".equals(tab)
                     ? vodCatalogComplete : seriesCatalogComplete;
@@ -3641,6 +3770,9 @@ public class MainActivity extends Activity {
                 InternetArchive.SearchResult result =
                         InternetArchive.parseSearch(
                                 json, seriesTab, source.id, page);
+                for (Channel c : result.channels) {
+                    c.prepareSearchIndex();
+                }
                 runOnUiThread(() -> {
                     if (seriesTab) iaSeriesLoading = false;
                     else iaFilmsLoading = false;
@@ -4052,6 +4184,7 @@ public class MainActivity extends Activity {
         vodCategories = new HashMap<>();
         seriesCategories = new HashMap<>();
         channelByKey.clear();
+        epgGeneration.incrementAndGet();
         epg = null;
         category = "";
         query = "";
@@ -4766,11 +4899,27 @@ public class MainActivity extends Activity {
         Map<String, Channel> index = new HashMap<>(
                 Math.max(16, (liveList.size() + vodList.size()
                         + seriesList.size()) * 2));
-        for (Channel c : liveList) index.putIfAbsent(c.key(), c);
-        for (Channel c : vodList) index.putIfAbsent(c.key(), c);
-        for (Channel c : seriesList) index.putIfAbsent(c.key(), c);
+        // Index de recherche normalisé construit ici, au
+        // chargement du catalogue en arrière-plan (1.6.25),
+        // jamais à la première frappe. Idempotent : les
+        // reconstructions d'index ne repaient rien.
+        for (Channel c : liveList) {
+            c.prepareSearchIndex();
+            index.putIfAbsent(c.key(), c);
+        }
+        for (Channel c : vodList) {
+            c.prepareSearchIndex();
+            index.putIfAbsent(c.key(), c);
+        }
+        for (Channel c : seriesList) {
+            c.prepareSearchIndex();
+            index.putIfAbsent(c.key(), c);
+        }
         for (List<Channel> list : episodes.values()) {
-            for (Channel c : list) index.putIfAbsent(c.key(), c);
+            for (Channel c : list) {
+                c.prepareSearchIndex();
+                index.putIfAbsent(c.key(), c);
+            }
         }
         return index;
     }
@@ -4852,6 +5001,7 @@ public class MainActivity extends Activity {
                         catalogLive[CatalogLoadProgress.FILMS],
                         () -> !loadGate.isCurrent(gen),
                         catalogFetchListener);
+                for (Channel c : films) c.prepareSearchIndex();
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     vodCatalogLoading = false;
@@ -4995,6 +5145,7 @@ public class MainActivity extends Activity {
                         catalogLive[CatalogLoadProgress.SERIES],
                         () -> !loadGate.isCurrent(gen),
                         catalogFetchListener);
+                for (Channel c : loaded) c.prepareSearchIndex();
                 runOnUiThread(() -> {
                     if (!loadGate.isCurrent(gen)) return;
                     seriesCatalogLoading = false;
@@ -5237,13 +5388,17 @@ public class MainActivity extends Activity {
             };
 
     private String titleInfoKey(Channel channel) {
+        return titleInfoKey(channel, activeSourceId());
+    }
+
+    private String titleInfoKey(Channel channel, String sourceId) {
         String id = Library.isSeriesContainer(channel)
                 && !channel.seriesId.isEmpty()
                 ? "series:" + channel.seriesId
                 : !channel.streamId.isEmpty()
                         ? "vod:" + channel.streamId
                         : channel.key();
-        return activeSourceId() + "|" + id;
+        return sourceId + "|" + id;
     }
 
     private TitleInfo cachedTitleInfo(Channel channel) {
@@ -5642,85 +5797,209 @@ public class MainActivity extends Activity {
     /**
      * Films ET séries du catalogue de la source active avec
      * cette personne, d'après les métadonnées disponibles
-     * (cast/director du catalogue + fiches en cache). Aucun
-     * titre inventé ; si les métadonnées sont limitées, le
-     * dialogue le dit. Clic = fiche du titre, Retour =
-     * retour à la fiche d'origine.
+     * (cast/director du catalogue + fiches en cache).
+     *
+     * 1.6.25 (ANR clic acteur) : AUCUN balayage synchrone
+     * sur le fil principal. Dialogue affiché immédiatement
+     * (Retour/Fermer annule), balayage borné sur listIo
+     * (délai 15 s, plafond 200 résultats, annulable par
+     * génération), résultats progressifs, cache mémoire
+     * par personne/source/catalogue. Jamais d'appel
+     * get_vod_info/get_series_info en masse : seules les
+     * métadonnées déjà présentes sont lues. Aucun titre
+     * inventé ; métadonnées limitées = dit dans le dialogue.
      */
     private void showActorResults(String person, Channel origin) {
-        List<Channel> candidates = new ArrayList<>();
+        final int generation = actorGeneration.incrementAndGet();
+        final String sourceId = activeSourceId();
+        final List<Channel> candidates = new ArrayList<>(
+                vod.size() + series.size() + 1);
         candidates.addAll(vod);
         candidates.addAll(series);
         if (origin != null && !candidates.contains(origin)) {
             candidates.add(origin);
         }
-        List<Channel> results = TitleInfo.searchPerson(person,
-                candidates,
-                c -> {
-                    TitleInfo cached = cachedTitleInfo(c);
-                    return cached != null && cached.hasCast()
-                            ? String.join(", ", cached.cast)
-                            : c.cast;
-                },
-                c -> {
-                    TitleInfo cached = cachedTitleInfo(c);
-                    return cached != null
-                            && !cached.director.isEmpty()
-                            ? cached.director : c.director;
-                });
-        // Films d'abord, puis séries, ordre catalogue conservé.
-        List<Channel> ordered = new ArrayList<>();
-        for (Channel c : results) {
-            if (!Library.isSeriesContainer(c)) ordered.add(c);
-        }
-        for (Channel c : results) {
-            if (Library.isSeriesContainer(c)) ordered.add(c);
-        }
-        boolean limited = !vodCatalogComplete
+        final Map<String, TitleInfo> infoSnapshot =
+                new HashMap<>(titleInfoCache);
+        final boolean limited = !vodCatalogComplete
                 || !seriesCatalogComplete;
-        String note = ordered.size() + " titre"
-                + (ordered.size() > 1 ? "s" : "")
-                + " dans le catalogue de ta source, d'après les "
-                + "métadonnées acteurs disponibles"
-                + (limited
-                        ? " (catalogue pas entièrement chargé : "
-                                + "résultats possiblement partiels)."
-                        : ".");
-        if (ordered.isEmpty()) {
-            showItemsDialog(new AlertDialog.Builder(this)
-                    .setTitle("Avec " + person)
-                    .setMessage("Aucun titre trouvé. " + note)
-                    .setNegativeButton("Fermer", null));
-            return;
-        }
-        String[] labels = new String[ordered.size()];
-        for (int i = 0; i < ordered.size(); i++) {
-            Channel c = ordered.get(i);
-            labels[i] = (Library.isSeriesContainer(c)
-                    ? "📺 " : "🎬 ") + c.name
-                    + (c.releaseYear > 0
-                            ? " (" + c.releaseYear + ")" : "")
-                    + (origin != null
-                            && c.key().equals(origin.key())
-                            ? "  •  titre actuel" : "");
-        }
+        final String cacheKey = TitleInfo.normalizeName(person)
+                + "|" + sourceId
+                + "|" + System.identityHashCode(vod) + ":" + vod.size()
+                + "|" + System.identityHashCode(series)
+                + ":" + series.size()
+                + "|" + infoSnapshot.size();
+        final View actorFocus = getCurrentFocus();
+
+        // Dialogue immédiat : l'utilisateur peut toujours
+        // revenir en arrière pendant la recherche.
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(16), dp(8), dp(16), dp(8));
+        TextView status = makeLabel(
+                "Recherche dans le catalogue…", 14, MUTED);
+        box.addView(status);
+        ListView resultsList = new ListView(this);
+        resultsList.setBackgroundColor(BG);
+        resultsList.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+        box.addView(resultsList);
+        Button close = makeButton("Fermer");
+        close.setMinHeight(dp(52));
+        box.addView(close);
+        final List<Channel> shown = new ArrayList<>();
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_list_item_1,
+                new ArrayList<>());
+        resultsList.setAdapter(adapter);
         boolean[] opened = {false};
-        View actorFocus = getCurrentFocus();
-        AlertDialog dialog = showItemsDialog(
-                new AlertDialog.Builder(this)
-                        .setTitle("Avec " + person)
-                        .setMessage(note)
-                        .setItems(labels, (d, which) -> {
-                            opened[0] = true;
-                            showTitleDetail(ordered.get(which));
-                        })
-                        .setNegativeButton("Fermer", null));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Avec " + person)
+                .setView(box)
+                .setCancelable(true)
+                .create();
+        Runnable renderResults = () -> {
+            List<String> labels = new ArrayList<>(shown.size());
+            for (Channel c : shown) {
+                labels.add((Library.isSeriesContainer(c)
+                        ? "📺 " : "🎬 ") + c.name
+                        + (c.releaseYear > 0
+                                ? " (" + c.releaseYear + ")" : "")
+                        + (origin != null
+                                && c.key().equals(origin.key())
+                                ? "  •  titre actuel" : ""));
+            }
+            adapter.clear();
+            adapter.addAll(labels);
+            adapter.notifyDataSetChanged();
+        };
+        resultsList.setOnItemClickListener((parent, view, pos, id) -> {
+            if (pos < 0 || pos >= shown.size()) return;
+            opened[0] = true;
+            Channel chosen = shown.get(pos);
+            dialog.dismiss();
+            showTitleDetail(chosen);
+        });
+        close.setOnClickListener(v -> dialog.dismiss());
         dialog.setOnDismissListener(d -> {
-            if (!opened[0] && actorFocus != null
-                    && actorFocus.isShown()) {
-                actorFocus.requestFocus();
+            // Retour/Fermer pendant la recherche = annulation
+            // immédiate du balayage (génération périmée).
+            if (!opened[0]) {
+                actorGeneration.incrementAndGet();
+                if (actorFocus != null && actorFocus.isShown()) {
+                    actorFocus.requestFocus();
+                }
             }
         });
+        dialog.show();
+        close.requestFocus();
+
+        // Cache mémoire : même personne, même catalogue.
+        if (cacheKey.equals(actorCacheKey)
+                && actorCacheResults != null) {
+            shown.addAll(actorCacheResults);
+            renderResults.run();
+            status.setText(actorResultNote(shown.size(), limited,
+                    actorCacheComplete, false, false));
+            if (!shown.isEmpty()) resultsList.requestFocus();
+            return;
+        }
+
+        final long deadline = System.currentTimeMillis()
+                + ACTOR_SEARCH_TIMEOUT_MS;
+        listIo.execute(() -> {
+            TitleInfo.PersonSearchResult result;
+            try {
+                result = TitleInfo.searchPersonBounded(person,
+                        candidates,
+                        c -> {
+                            TitleInfo cached = infoSnapshot.get(
+                                    titleInfoKey(c, sourceId));
+                            return cached != null && cached.hasCast()
+                                    ? String.join(", ", cached.cast)
+                                    : c.cast;
+                        },
+                        c -> {
+                            TitleInfo cached = infoSnapshot.get(
+                                    titleInfoKey(c, sourceId));
+                            return cached != null
+                                    && !cached.director.isEmpty()
+                                    ? cached.director : c.director;
+                        },
+                        () -> generation != actorGeneration.get(),
+                        deadline, TitleInfo.ACTOR_MAX_RESULTS,
+                        partial -> runOnUiThread(() -> {
+                            if (generation != actorGeneration.get()
+                                    || !dialog.isShowing()) {
+                                return;
+                            }
+                            shown.clear();
+                            shown.addAll(partial);
+                            renderResults.run();
+                            status.setText("Recherche… "
+                                    + shown.size()
+                                    + " titre(s) trouvé(s) "
+                                    + "(Retour pour annuler)");
+                        }));
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (generation == actorGeneration.get()
+                            && dialog.isShowing()) {
+                        status.setText("Recherche acteur "
+                                + "indisponible pour le moment — "
+                                + "la fiche reste utilisable.");
+                    }
+                });
+                return;
+            }
+            final TitleInfo.PersonSearchResult finalResult = result;
+            runOnUiThread(() -> {
+                if (generation != actorGeneration.get()
+                        || !dialog.isShowing()) {
+                    return;
+                }
+                shown.clear();
+                shown.addAll(finalResult.results);
+                renderResults.run();
+                status.setText(actorResultNote(shown.size(),
+                        limited, finalResult.complete,
+                        finalResult.timedOut, finalResult.capped));
+                if (finalResult.complete || finalResult.capped) {
+                    actorCacheKey = cacheKey;
+                    actorCacheResults =
+                            new ArrayList<>(finalResult.results);
+                    actorCacheComplete = finalResult.complete;
+                }
+                if (!shown.isEmpty()) resultsList.requestFocus();
+            });
+        });
+    }
+
+    private String actorResultNote(int count, boolean limited,
+                                   boolean complete,
+                                   boolean timedOut, boolean capped) {
+        if (count == 0) {
+            return "Aucun titre trouvé dans le catalogue de ta "
+                    + "source, d'après les métadonnées acteurs "
+                    + "disponibles"
+                    + (limited ? " (catalogue pas entièrement "
+                            + "chargé : résultats possiblement "
+                            + "partiels)." : ".");
+        }
+        return count + " titre" + (count > 1 ? "s" : "")
+                + " dans le catalogue de ta source, d'après les "
+                + "métadonnées acteurs disponibles"
+                + (capped ? " (plafond de "
+                        + TitleInfo.ACTOR_MAX_RESULTS
+                        + " résultats atteint)."
+                        : timedOut ? " (recherche interrompue "
+                                + "après le délai, résultats "
+                                + "partiels)."
+                        : limited ? " (catalogue pas entièrement "
+                                + "chargé : résultats "
+                                + "possiblement partiels)."
+                                : ".");
     }
 
     /**
@@ -6969,10 +7248,20 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * EPG best-effort et non fatal : parsing en flux borné, uniquement
-     * pour les tvg-id des chaînes chargées. Tout échec (réseau, taille,
-     * format, mémoire) laisse les chaînes utilisables, avec un message
-     * clair dans la barre de statut.
+     * EPG best-effort, asynchrone séparé et non fatal
+     * (1.6.25) : fil dédié basse priorité (epgIo), après le
+     * catalogue seulement — les chaînes sont utilisables
+     * avant, pendant et après, la recherche n'est jamais
+     * concurrencée. Délai total 60 s, volume décompressé
+     * borné 256 Mio, lecture sans données 15 s, annulation
+     * au changement de source (génération), instantanés
+     * partiels appliqués au fil de l'eau (simple
+     * notifyDataSetChanged, jamais refreshList complet),
+     * arrêt dès couverture en-cours+suivant complète (hors
+     * replay), cache mémoire 30 min par source/guide.
+     * Échec = message discret, chaînes inchangées.
+     * Avant : 180 s / 1 Gio sur le pool catalogue partagé,
+     * aucun partiel, refresh complet à la fin.
      */
     private void loadEpg(Source source, List<Channel> loadedLive,
                          List<Channel> loadedVod, String loadWarning,
@@ -6983,6 +7272,7 @@ public class MainActivity extends Activity {
                     loadedVod, loadWarning, discoveredEpgUrl);
             return;
         }
+        final int generation = epgGeneration.incrementAndGet();
         String epgUrl = null;
         String epgAuth = null;
         if ("xtream".equals(source.type) && source.xtreamEpg) {
@@ -7005,56 +7295,165 @@ public class MainActivity extends Activity {
         if (epgUrl == null) return;
 
         Set<String> wantedIds = new LinkedHashSet<>();
+        boolean needPast = false;
         for (Channel c : loadedLive) {
             if (c.tvgId != null && !c.tvgId.trim().isEmpty()) {
                 wantedIds.add(c.tvgId.trim());
             }
+            if (c.hasReplay()) needPast = true;
         }
-        String baseStatus = loadedLive.size() + " chaîne(s)"
-                + (loadedVod.isEmpty() ? "" : ", " + loadedVod.size() + " film(s)")
-                + (loadWarning.isEmpty() ? "" : " — " + loadWarning);
         if (wantedIds.isEmpty()) {
-            // Aucun tvg-id : le guide ne pourrait rien afficher, inutile
-            // de télécharger un XMLTV potentiellement énorme.
+            // Aucun tvg-id : le guide ne pourrait rien afficher,
+            // inutile de télécharger un XMLTV potentiellement
+            // énorme. Message discret, chaînes utilisables.
             runOnUiThread(() -> {
-                if (active != null && source.id.equals(active.id)) {
-                    statusView.setText(baseStatus
-                            + " — guide des programmes non chargé "
-                            + "(aucun identifiant de chaîne dans la source)");
+                if (generation == epgGeneration.get()
+                        && active != null
+                        && source.id.equals(active.id)) {
+                    statusView.setText("Guide des programmes "
+                            + "indisponible (aucun identifiant de "
+                            + "chaîne) — les chaînes restent "
+                            + "utilisables.");
                 }
             });
             return;
         }
+        // Cache mémoire : réouverture/actualisation même
+        // source dans les 30 min sans re-télécharger le guide.
+        final String cacheKey = epgCacheKeyFor(source.id, epgUrl);
+        Epg cached = null;
+        synchronized (this) {
+            if (cacheKey.equals(epgCacheKey)
+                    && epgCacheValue != null
+                    && System.currentTimeMillis() - epgCacheAtMs
+                            < EPG_CACHE_TTL_MS) {
+                cached = epgCacheValue;
+            }
+        }
+        if (cached != null && !cached.isEmpty()) {
+            final Epg fromCache = cached;
+            runOnUiThread(() -> applyEpg(generation, source,
+                    fromCache, null));
+            return;
+        }
+        final long deadline = System.currentTimeMillis()
+                + EPG_TIMEOUT_MS;
+        final java.util.concurrent.atomic.AtomicReference<Epg>
+                lastPartial =
+                new java.util.concurrent.atomic.AtomicReference<>();
         try (Net.Response response = Net.open(epgUrl, epgAuth,
-                CatalogFetch.CONNECT_TIMEOUT_MS, 30_000)) {
+                CatalogFetch.CONNECT_TIMEOUT_MS, 15_000)) {
             Epg loadedEpg = Epg.parse(
-                    Net.bounded(CatalogFetch.deadlineStream(
-                            response.stream,
-                            System.currentTimeMillis() + 180_000),
-                            1024L * 1024 * 1024),
-                    wantedIds, System.currentTimeMillis());
-            runOnUiThread(() -> {
-                if (active == null || !source.id.equals(active.id)) return;
-                epg = loadedEpg;
-                statusView.setText(baseStatus + (!loadedEpg.isEmpty()
-                        ? ", guide des programmes chargé"
-                                + (loadedEpg.truncated
-                                        ? " (guide très volumineux, lecture partielle)"
-                                        : "")
-                        : " — guide des programmes vide ou illisible, "
-                                + "les chaînes restent utilisables"));
-                refreshList();
-            });
+                    new java.io.BufferedReader(
+                            new java.io.InputStreamReader(
+                                    Net.bounded(
+                                            CatalogFetch.deadlineStream(
+                                                    response.stream,
+                                                    deadline),
+                                            EPG_MAX_BYTES),
+                                    java.nio.charset.StandardCharsets
+                                            .UTF_8), 32768),
+                    wantedIds, System.currentTimeMillis(), deadline,
+                    () -> generation != epgGeneration.get(),
+                    needPast,
+                    snapshot -> {
+                        lastPartial.set(snapshot);
+                        if (!snapshot.isEmpty()) {
+                            runOnUiThread(() -> applyEpg(
+                                    generation, source, snapshot,
+                                    null));
+                        }
+                    });
+            if (loadedEpg.cancelled
+                    || generation != epgGeneration.get()) {
+                return; // source quittée : rien à appliquer
+            }
+            if (!loadedEpg.isEmpty()) {
+                synchronized (this) {
+                    epgCacheKey = cacheKey;
+                    epgCacheValue = loadedEpg;
+                    epgCacheAtMs = System.currentTimeMillis();
+                }
+            }
+            String note = loadedEpg.isEmpty()
+                    ? "Guide des programmes indisponible — les "
+                            + "chaînes restent utilisables."
+                    : loadedEpg.truncated
+                            ? "Guide des programmes partiel "
+                                    + "(très volumineux) — les "
+                                    + "chaînes restent utilisables."
+                            : null;
+            runOnUiThread(() -> applyEpg(generation, source,
+                    loadedEpg.isEmpty() ? null : loadedEpg, note));
         } catch (Throwable t) {
-            // Exception, OutOfMemoryError… : jamais fatal pour les chaînes.
-            runOnUiThread(() -> {
-                if (active == null || !source.id.equals(active.id)) return;
-                epg = null;
-                statusView.setText(baseStatus
-                        + " — guide des programmes non chargé "
-                        + "(trop volumineux ou illisible), "
-                        + "les chaînes restent utilisables");
-            });
+            // Réseau, délai, volume, mémoire… : jamais fatal.
+            // Un partiel déjà reçu reste affiché.
+            Epg partial = lastPartial.get();
+            if (partial != null && !partial.isEmpty()
+                    && generation == epgGeneration.get()) {
+                synchronized (this) {
+                    epgCacheKey = cacheKey;
+                    epgCacheValue = partial;
+                    epgCacheAtMs = System.currentTimeMillis();
+                }
+                runOnUiThread(() -> applyEpg(generation, source,
+                        partial, "Guide des programmes partiel — "
+                                + "les chaînes restent "
+                                + "utilisables."));
+            } else {
+                runOnUiThread(() -> applyEpg(generation, source,
+                        null, "Guide des programmes indisponible "
+                                + "— les chaînes restent "
+                                + "utilisables."));
+            }
+        }
+    }
+
+    /** Clé cache EPG : source + empreinte du guide (jamais
+     *  l'URL, qui peut contenir des identifiants). */
+    private static String epgCacheKeyFor(String sourceId,
+                                         String epgUrl) {
+        try {
+            byte[] hash = java.security.MessageDigest
+                    .getInstance("SHA-256").digest(epgUrl.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(sourceId);
+            sb.append('|');
+            for (int i = 0; i < 8 && i < hash.length; i++) {
+                sb.append(String.format(java.util.Locale.ROOT,
+                        "%02x", hash[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return sourceId + "|" + epgUrl.hashCode();
+        }
+    }
+
+    /**
+     * Application EPG sur le fil principal : simple
+     * rafraîchissement des lignes visibles + aperçu, aucun
+     * re-filtrage/re-tri, aucun vol de focus/scroll.
+     * {@code value} null = guide indisponible (message
+     * discret seulement, liste inchangée).
+     */
+    private void applyEpg(int generation, Source source,
+                          Epg value, String note) {
+        if (generation != epgGeneration.get() || active == null
+                || !source.id.equals(active.id)
+                || loadGate.isBlocking()) {
+            return;
+        }
+        if (value != null) {
+            epg = value;
+            if (adapter != null) adapter.notifyDataSetChanged();
+            if (previewChannel != null && previewStatus != null) {
+                showPreviewInfo(previewChannel,
+                        String.valueOf(previewStatus.getText()));
+            }
+        }
+        if (note != null && statusView != null) {
+            statusView.setText(note);
+            syncPhoneStatusVisibility();
         }
     }
 
@@ -8527,30 +8926,43 @@ public class MainActivity extends Activity {
      *  catalogue pas encore complet) est reconstruit depuis son
      *  id fournisseur — jamais depuis une URL stockée. */
     private List<Channel> resolve(List<Store.Entry> entries) {
+        return resolve(entries, active, channelByKey);
+    }
+
+    /** Variante instantané (arrière-plan, 1.6.25). */
+    private List<Channel> resolve(List<Store.Entry> entries,
+                                  Source source,
+                                  Map<String, Channel> index) {
         List<Channel> out = new ArrayList<>();
+        if (entries == null) return out;
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (Store.Entry e : entries) {
-            Channel c = resolveEntry(e);
+            Channel c = resolveEntry(e, source, index);
             if (c != null && seen.add(c.key())) out.add(c);
         }
         return out;
     }
 
     private Channel resolveEntry(Store.Entry e) {
-        if (e == null || active == null
-                || !active.id.equals(e.sourceId)) {
+        return resolveEntry(e, active, channelByKey);
+    }
+
+    private Channel resolveEntry(Store.Entry e, Source source,
+                                 Map<String, Channel> index) {
+        if (e == null || source == null
+                || !source.id.equals(e.sourceId)) {
             return null;
         }
-        Channel c = channelByKey.get(e.key);
+        Channel c = index == null ? null : index.get(e.key);
         if (c != null) return c;
-        return reconstructEntry(e);
+        return reconstructEntry(e, source);
     }
 
     /** Reconstruction sans URL stockée : id Xtream + extension,
      *  ou identifiant Internet Archive. La clé reconstruite
      *  doit égaler la clé enregistrée (identité stable) ; sinon
      *  l'entrée est ignorée plutôt que dupliquée. */
-    private Channel reconstructEntry(Store.Entry e) {
+    private Channel reconstructEntry(Store.Entry e, Source source) {
         Channel c = new Channel();
         c.name = e.name;
         c.logo = e.logo;
@@ -8580,7 +8992,7 @@ public class MainActivity extends Activity {
                             e.archiveId, e.streamId);
                 }
             }
-        } else if ("xtream".equals(active.type)) {
+        } else if ("xtream".equals(source.type)) {
             switch (e.kind == null ? "" : e.kind) {
                 case Library.KIND_SERIES:
                     if (e.seriesId.isEmpty()) return null;
@@ -8589,25 +9001,25 @@ public class MainActivity extends Activity {
                 case Library.KIND_EPISODE:
                     if (e.streamId.isEmpty()) return null;
                     c.series = true;
-                    c.url = XtreamUrls.seriesEpisodeUrl(active.server,
-                            active.username, active.password,
+                    c.url = XtreamUrls.seriesEpisodeUrl(source.server,
+                            source.username, source.password,
                             e.streamId, ext);
                     break;
                 case Library.KIND_FILM:
                     if (e.streamId.isEmpty()) return null;
                     c.vod = true;
-                    c.url = XtreamUrls.vodStreamUrl(active.server,
-                            active.username, active.password,
+                    c.url = XtreamUrls.vodStreamUrl(source.server,
+                            source.username, source.password,
                             e.streamId, ext);
                     break;
                 default:
                     if (e.streamId.isEmpty()) return null;
-                    c.url = XtreamUrls.liveStreamUrl(active.server,
-                            active.username, active.password,
+                    c.url = XtreamUrls.liveStreamUrl(source.server,
+                            source.username, source.password,
                             e.streamId);
                     c.altUrl = XtreamUrls.liveStreamAltUrl(
-                            active.server, active.username,
-                            active.password, e.streamId);
+                            source.server, source.username,
+                            source.password, e.streamId);
                     break;
             }
         } else {
@@ -8626,38 +9038,79 @@ public class MainActivity extends Activity {
 
     private void refreshCategoriesInternal() {
         if (loadGate.isBlocking()) return;
-        Set<String> groups = new LinkedHashSet<>();
+        // Cache par identité de catalogue (1.6.25) : le
+        // balayage des groupes + tri par langue ne se refait
+        // qu'au changement de catalogue/onglet, pas à chaque
+        // retour d'écran ou page Internet Archive.
+        Object sourceKey;
+        int sourceSize;
         if ("films".equals(tab) && !vodCategories.isEmpty()) {
-            groups.addAll(vodCategories.values());
-        } else if ("series".equals(tab) && !seriesCategories.isEmpty()) {
-            groups.addAll(seriesCategories.values());
+            sourceKey = vodCategories;
+            sourceSize = vodCategories.size();
+        } else if ("series".equals(tab)
+                && !seriesCategories.isEmpty()) {
+            sourceKey = seriesCategories;
+            sourceSize = seriesCategories.size();
+        } else if ("direct".equals(tab) || "replay".equals(tab)) {
+            sourceKey = live;
+            sourceSize = live.size();
         } else {
-            for (Channel c : baseList()) {
-                if (c.group != null && !c.group.trim().isEmpty()) {
-                    groups.add(c.group.trim());
+            sourceKey = null; // favoris/récents : petit, pas de cache
+            sourceSize = -1;
+        }
+        List<String> items;
+        if (sourceKey != null && sourceKey == cachedCategorySource
+                && tab.equals(cachedCategoryTab)
+                && sourceSize == cachedCategorySize
+                && cachedCategoryItems != null) {
+            items = cachedCategoryItems;
+        } else {
+            Set<String> groups = new LinkedHashSet<>();
+            if (sourceKey == vodCategories) {
+                groups.addAll(vodCategories.values());
+            } else if (sourceKey == seriesCategories) {
+                groups.addAll(seriesCategories.values());
+            } else {
+                for (Channel c : baseList()) {
+                    if (c.group != null
+                            && !c.group.trim().isEmpty()) {
+                        groups.add(c.group.trim());
+                    }
                 }
             }
+            items = new ArrayList<>();
+            items.add("Toutes les catégories");
+            // Films/Séries (1.6.24) : catégories triées par
+            // langue (français d'abord, italien, arabe,
+            // autres regroupées) ; Direct inchangé.
+            items.addAll(isCatalogTab()
+                    ? CategoryLanguageSort.sorted(
+                            new ArrayList<>(groups))
+                    : groups);
+            if (sourceKey != null) {
+                cachedCategorySource = sourceKey;
+                cachedCategoryTab = tab;
+                cachedCategorySize = sourceSize;
+                cachedCategoryItems = items;
+            }
         }
-        List<String> items = new ArrayList<>();
-        items.add("Toutes les catégories");
-        // Films/Séries (1.6.24) : catégories triées par langue
-        // (français d'abord, italien, arabe, autres regroupées)
-        // ; Direct inchangé. La catégorie sélectionnée est
-        // retrouvée par son nom juste après, recherche/filtres
-        // inchangés.
-        items.addAll(isCatalogTab()
-                ? CategoryLanguageSort.sorted(
-                        new ArrayList<>(groups))
-                : groups);
-        ArrayAdapter<String> spinnerAdapter = makeSpinnerAdapter(
-                items,
-                () -> categorySpinner.getSelectedItemPosition());
-        categorySpinner.setAdapter(spinnerAdapter);
-        // Catégorie courante préservée (ex. arrivée d'une page
-        // Internet Archive) ; bascule d'onglet/source = category ""
-        // déjà remise à zéro par l'appelant.
-        int selected = category.isEmpty() ? 0 : items.indexOf(category);
-        categorySpinner.setSelection(Math.max(0, selected));
+        updatingCategorySpinner = true;
+        try {
+            if (items != appliedCategoryItems) {
+                categorySpinner.setAdapter(makeSpinnerAdapter(
+                        items,
+                        () -> categorySpinner.getSelectedItemPosition()));
+                appliedCategoryItems = items;
+            }
+            // Catégorie courante préservée (ex. arrivée d'une
+            // page Internet Archive) ; bascule d'onglet/source
+            // = category "" déjà remise à zéro par l'appelant.
+            int selected = category.isEmpty()
+                    ? 0 : items.indexOf(category);
+            categorySpinner.setSelection(Math.max(0, selected));
+        } finally {
+            updatingCategorySpinner = false;
+        }
     }
 
     private void refreshList() {
@@ -8668,151 +9121,358 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Demande de liste (1.6.25) : instantané immuable pris
+     * sur le fil principal (copies de listes, paramètres,
+     * entrées favoris/récents), filtrage/tri/dédoublonnage/
+     * rangées calculés sur listIo, application du seul
+     * résultat de la dernière génération sur le fil
+     * principal. Avant : tout se faisait sur le fil
+     * principal à chaque frappe débouncée — blocage dès
+     * 1 lettre sur gros catalogue (ANR boîtier faible).
+     * L'ancienne liste reste affichée pendant le calcul :
+     * l'interface ne gèle jamais, le résultat remplace
+     * d'un coup, rendu initial borné inchangé (PAGE_SIZE,
+     * rangées par tranches PosterPolicy).
+     */
+    private static final class ListRequest {
+        int generation;
+        String tab;
+        String category;
+        String query;
+        String sort;
+        int year;
+        int displayLimit;
+        boolean catalog;
+        boolean freeActive;
+        boolean m3u;
+        boolean favoritesOnly;
+        java.util.Set<String> favoriteKeys;
+        List<Channel> base;               // copie immuable, ou null
+        List<Store.Entry> baseEntries;    // favoris/récents, ou null
+        List<Store.Entry> favoriteEntries;
+        List<Store.Entry> recentEntries;
+        List<Channel> seriesSnapshot;
+        Map<String, Channel> channelIndex;
+        Source source;
+        String singleTitle;
+        int maxSpecial;
+        int maxCategory;
+        int maxSingle;
+        boolean vodEmpty;
+        boolean seriesEmpty;
+        boolean catalogComplete;
+        boolean catalogLoading;
+        int iaTotal;
+        boolean iaLoading;
+        int iaSeriesLoaded;
+    }
+
+    private static final class ListResult {
+        List<Channel> displayed;
+        int total;
+        List<CatalogRows.Row> rows;
+        boolean moreVisible;
+        String moreText = "";
+        String resultText = "";
+        String emptyStatus;
+    }
+
     private void refreshListInternal() {
         // Aucun filtrage/tri/rendu de liste pendant le chargement
         // bloquant : un seul rendu à la fin (finishCatalogBlocking).
         if (adapter == null || loadGate.isBlocking()) return;
+        final ListRequest req = new ListRequest();
+        req.generation = listGeneration.incrementAndGet();
+        req.tab = tab;
+        req.category = category;
+        req.query = query;
+        req.sort = currentSort();
+        req.year = currentYear();
+        req.displayLimit = displayLimit;
+        req.catalog = isCatalogTab();
+        req.freeActive = isFreeActive();
+        req.m3u = active != null && !"xtream".equals(active.type);
+        req.favoritesOnly = favoritesOnlyCurrent();
+        if (req.favoritesOnly) {
+            req.favoriteKeys = "series".equals(tab)
+                    ? seriesFavoriteContainerKeys()
+                    : store.favoriteKeysForSource(activeSourceId());
+        }
+        req.source = active;
+        req.channelIndex = channelByKey;
+        req.vodEmpty = vod.isEmpty();
+        req.seriesEmpty = series.isEmpty();
+        switch (tab) {
+            case "films":
+                req.base = immutableCopy(vod);
+                break;
+            case "series":
+                req.base = immutableCopy(series);
+                req.seriesSnapshot = req.base;
+                break;
+            case "favoris":
+                req.baseEntries = new ArrayList<>(
+                        store.favoritesForSource(activeSourceId()));
+                break;
+            case "recents":
+                req.baseEntries = new ArrayList<>(
+                        store.recentsForSource(activeSourceId()));
+                break;
+            default: // direct + replay (filtré en arrière-plan)
+                req.base = immutableCopy(live);
+                break;
+        }
+        if (req.catalog) {
+            req.favoriteEntries = new ArrayList<>(
+                    store.favoritesForSource(activeSourceId()));
+            req.recentEntries = new ArrayList<>(
+                    store.recentsForSource(activeSourceId()));
+            if (req.seriesSnapshot == null
+                    && "series".equals(tab)) {
+                req.seriesSnapshot = immutableCopy(series);
+            }
+            req.singleTitle = !query.isEmpty()
+                    ? "Résultats pour « " + query + " »"
+                    : !category.isEmpty() ? category : null;
+            req.maxSpecial = posterPolicy.maxSpecial;
+            req.maxCategory = posterPolicy.maxCategory;
+            req.maxSingle = posterPolicy.maxSingle;
+            boolean seriesTab = "series".equals(tab);
+            req.catalogComplete = seriesTab
+                    ? seriesCatalogComplete : vodCatalogComplete;
+            req.catalogLoading = seriesTab
+                    ? seriesCatalogLoading : vodCatalogLoading;
+            req.iaTotal = seriesTab ? iaSeriesTotal : iaFilmsTotal;
+            req.iaLoading = seriesTab
+                    ? iaSeriesLoading : iaFilmsLoading;
+            req.iaSeriesLoaded = iaSeriesItems.size();
+        }
+        listIo.execute(() -> {
+            ListResult result;
+            try {
+                result = computeList(req);
+            } catch (Throwable e) {
+                runOnUiThread(() -> journalStartup(
+                        "refresh-list-fond", e));
+                return;
+            }
+            if (result == null) return; // périmé : jeté
+            runOnUiThread(() -> {
+                // Seule la dernière génération s'applique.
+                if (req.generation != listGeneration.get()
+                        || loadGate.isBlocking()) {
+                    return;
+                }
+                try {
+                    applyListResult(req, result);
+                } catch (Throwable e) {
+                    journalStartup("refresh-list-apply", e);
+                }
+            });
+        });
+    }
+
+    private static List<Channel> immutableCopy(List<Channel> list) {
+        return java.util.Collections.unmodifiableList(
+                new ArrayList<>(list));
+    }
+
+    /** Calcul complet hors fil principal ; null si périmé. */
+    private ListResult computeList(ListRequest req) {
+        java.util.function.BooleanSupplier cancelled =
+                () -> req.generation != listGeneration.get();
+        if (cancelled.getAsBoolean()) return null;
+        List<Channel> base = req.baseEntries != null
+                ? resolve(req.baseEntries, req.source,
+                        req.channelIndex)
+                : req.base;
         List<Channel> filtered;
-        if (isCatalogTab()) {
-            boolean m3u = active != null && !"xtream".equals(active.type);
-            if ("series".equals(tab) && isFreeActive()) {
+        if (req.catalog) {
+            if ("series".equals(req.tab) && req.freeActive) {
                 // Séries gratuites regroupées : recherche/tri/année
                 // sur les séries ; les séries Internet Archive ont
                 // déjà été cherchées par titre côté API, le filtre
                 // local ne doit pas les écarter si le mot cherché
                 // était dans un titre d'épisode.
-                filtered = CatalogFilter.filterAndSort(baseList(),
-                        category, "", currentYear(), currentSort(), m3u);
-                filtered.removeIf(c -> !c.groupedArchive
-                        && !CatalogFilter.matchesQuery(c, query));
+                filtered = CatalogFilter.filterAndSort(base,
+                        req.category, "", req.year, req.sort,
+                        req.m3u, cancelled);
+                if (filtered == null) return null;
+                String[] tokens = CatalogFilter.queryTokens(req.query);
+                if (tokens.length > 0) {
+                    List<Channel> kept = new ArrayList<>();
+                    for (Channel c : filtered) {
+                        if (c.groupedArchive
+                                || CatalogFilter.matchesTokens(
+                                        c, tokens)) {
+                            kept.add(c);
+                        }
+                    }
+                    filtered = kept;
+                }
             } else {
-                filtered = CatalogFilter.filterAndSort(baseList(), category,
-                        query, currentYear(), currentSort(), m3u);
+                filtered = CatalogFilter.filterAndSort(base,
+                        req.category, req.query, req.year,
+                        req.sort, req.m3u, cancelled);
+                if (filtered == null) return null;
             }
         } else {
-            filtered = new ArrayList<>();
-            for (Channel c : baseList()) {
-                if (!category.isEmpty()
-                        && !category.equals(c.group == null ? "" : c.group.trim())) {
-                    continue;
-                }
-                if (!CatalogFilter.matchesQuery(c, query)) continue;
-                filtered.add(c);
-            }
+            filtered = CatalogFilter.filterPlain(base, req.category,
+                    req.query, "replay".equals(req.tab), cancelled);
+            if (filtered == null) return null;
         }
         // Dédoublonnage (même flux répété par le fournisseur) puis
         // filtre « Favoris seulement » de la section (1.6.20).
         filtered = Library.dedupe(filtered);
-        if (favoritesOnlyCurrent()) {
-            java.util.Set<String> keys = "series".equals(tab)
-                    ? seriesFavoriteContainerKeys()
-                    : store.favoriteKeysForSource(activeSourceId());
-            filtered = Library.filterFavorites(filtered, keys);
+        if (req.favoritesOnly) {
+            filtered = Library.filterFavorites(
+                    filtered, req.favoriteKeys);
         }
-        updateFavoritesFilterButton();
-        // Rendu borné : on n'affiche qu'une page à la fois, bouton
-        // « Afficher plus » pour la suite (gros catalogues fluides).
-        int total = filtered.size();
-        lastFilteredTotal = total;
-        displayed = total > displayLimit
-                ? new ArrayList<>(filtered.subList(0, displayLimit))
+        if (cancelled.getAsBoolean()) return null;
+        ListResult result = new ListResult();
+        result.total = filtered.size();
+        result.displayed = result.total > req.displayLimit
+                ? new ArrayList<>(filtered.subList(
+                        0, req.displayLimit))
                 : filtered;
+        if (req.catalog) {
+            // Rangées aussi en arrière-plan (résolution
+            // favoris/récents incluse) : l'UI ne construit
+            // que les cartes de la première tranche.
+            result.rows = CatalogRows.build(result.displayed,
+                    catalogTypeOnly(resolve(req.favoriteEntries,
+                            req.source, req.channelIndex), req.tab),
+                    catalogTypeOnly(catalogRecents(
+                            req.recentEntries, req.tab,
+                            req.channelIndex, req.seriesSnapshot,
+                            req.source), req.tab),
+                    req.singleTitle, req.maxSpecial,
+                    req.maxCategory, req.maxSingle);
+            if (cancelled.getAsBoolean()) return null;
+        }
+        // Libellés calculés ici (comptages Internet Archive
+        // inclus : plus de balayage catalogue sur l'UI).
+        boolean seriesTab = "series".equals(req.tab);
+        int archiveLoaded = 0;
+        int iaGrouped = 0;
+        if (req.catalog && req.freeActive) {
+            if (seriesTab) {
+                archiveLoaded = req.iaSeriesLoaded;
+                if (req.seriesSnapshot != null) {
+                    for (Channel c : req.seriesSnapshot) {
+                        if (c.groupedArchive) iaGrouped++;
+                    }
+                }
+            } else if (req.base != null) {
+                for (Channel c : req.base) {
+                    if (!c.archiveId.isEmpty()) archiveLoaded++;
+                }
+            }
+        }
+        String iaGroup = seriesTab
+                ? InternetArchive.SERIES_GROUP
+                : InternetArchive.FILMS_GROUP;
+        boolean iaMore = req.freeActive && req.catalog
+                && (req.category.isEmpty()
+                        || iaGroup.equals(req.category))
+                && req.iaTotal > archiveLoaded && !req.iaLoading;
+        if (result.total > req.displayLimit) {
+            result.moreVisible = true;
+            result.moreText = "Afficher plus ("
+                    + result.displayed.size() + " / "
+                    + result.total + ")";
+        } else if (iaMore) {
+            result.moreVisible = true;
+            result.moreText = "Charger plus Internet Archive ("
+                    + archiveLoaded + " / " + req.iaTotal + ")";
+        }
+        String label = "films".equals(req.tab) ? "film(s)"
+                : "series".equals(req.tab) ? "série(s)"
+                : "élément(s)";
+        String scope = "";
+        if (req.catalog && req.freeActive) {
+            if (req.iaLoading) {
+                scope = " — Internet Archive en chargement…";
+            } else if (req.iaTotal >= 0) {
+                scope = " — Internet Archive : " + archiveLoaded
+                        + " / " + req.iaTotal + " chargé(s)"
+                        + (seriesTab ? ", regroupés en " + iaGrouped
+                                + " série(s)" : "");
+            }
+        } else if (req.catalog && req.source != null
+                && "xtream".equals(req.source.type)) {
+            scope = req.catalogLoading
+                    ? " — catalogue complet en chargement…"
+                    : req.catalogComplete
+                            ? " — catalogue complet"
+                            : " — catalogue pas encore chargé";
+        }
+        result.resultText = result.total + " résultat(s) " + label
+                + (result.displayed.size() < result.total
+                        ? ", " + result.displayed.size()
+                                + " affiché(s)" : "")
+                + scope;
+        if (req.source != null && result.displayed.isEmpty()) {
+            if ("films".equals(req.tab)) {
+                result.emptyStatus = req.vodEmpty
+                        ? "Aucun film chargé pour l'instant (catalogue en chargement, ou source sans films)."
+                        : "Aucun film ne correspond à la recherche ou aux filtres.";
+            } else if ("series".equals(req.tab)) {
+                result.emptyStatus = req.seriesEmpty
+                        ? "Aucune série chargée pour l'instant (catalogue en chargement, ou source sans séries)."
+                        : "Aucune série ne correspond à la recherche ou aux filtres.";
+            } else if ("replay".equals(req.tab)) {
+                result.emptyStatus =
+                        "Aucune chaîne avec replay dans cette source.";
+            } else if (req.favoritesOnly) {
+                result.emptyStatus = "Aucun favori dans cette section "
+                        + "pour cette source. Touche ☆ sur un élément "
+                        + "pour l'ajouter, ou désactive le filtre "
+                        + "« Favoris ».";
+            } else if ("favoris".equals(req.tab)) {
+                result.emptyStatus = "Aucun favori pour cette source. "
+                        + "Touche ☆ sur une chaîne, un film ou une "
+                        + "série pour l'ajouter.";
+            } else if ("recents".equals(req.tab)) {
+                result.emptyStatus = "Aucun élément récent pour cette "
+                        + "source. Les films et épisodes commencés "
+                        + "apparaîtront ici avec leur reprise.";
+            }
+        }
+        return cancelled.getAsBoolean() ? null : result;
+    }
+
+    /** Application UI du résultat (dernière génération). */
+    private void applyListResult(ListRequest req, ListResult result) {
+        displayed = result.displayed;
+        lastFilteredTotal = result.total;
+        updateFavoritesFilterButton();
         if (moreButton != null) {
-            boolean seriesTab = "series".equals(tab);
-            String iaGroup = seriesTab
-                    ? InternetArchive.SERIES_GROUP
-                    : InternetArchive.FILMS_GROUP;
-            boolean iaMore = isFreeActive() && isCatalogTab()
-                    && (category.isEmpty() || iaGroup.equals(category))
-                    && archiveHasMore(seriesTab)
-                    && !(seriesTab ? iaSeriesLoading : iaFilmsLoading);
-            if (total > displayLimit) {
-                moreButton.setVisibility(View.VISIBLE);
-                moreButton.setText("Afficher plus (" + displayed.size()
-                        + " / " + total + ")");
-            } else if (iaMore) {
-                moreButton.setVisibility(View.VISIBLE);
-                moreButton.setText("Charger plus Internet Archive ("
-                        + archiveLoadedCount(seriesTab) + " / "
-                        + (seriesTab ? iaSeriesTotal : iaFilmsTotal) + ")");
-            } else {
-                moreButton.setVisibility(View.GONE);
+            moreButton.setVisibility(result.moreVisible
+                    ? View.VISIBLE : View.GONE);
+            if (result.moreVisible) {
+                moreButton.setText(result.moreText);
             }
         }
         if (resultCountView != null) {
-            String label = "films".equals(tab) ? "film(s)"
-                    : "series".equals(tab) ? "série(s)" : "élément(s)";
-            String scope = "";
-            if (isCatalogTab() && isFreeActive()) {
-                boolean seriesTab = "series".equals(tab);
-                int iaTotal = seriesTab ? iaSeriesTotal : iaFilmsTotal;
-                boolean iaLoading = seriesTab
-                        ? iaSeriesLoading : iaFilmsLoading;
-                if (iaLoading) {
-                    scope = " — Internet Archive en chargement…";
-                } else if (iaTotal >= 0) {
-                    scope = " — Internet Archive : "
-                            + archiveLoadedCount(seriesTab)
-                            + " / " + iaTotal + " chargé(s)"
-                            + (seriesTab
-                                    ? ", regroupés en "
-                                            + iaGroupedSeriesCount()
-                                            + " série(s)"
-                                    : "");
-                }
-            } else if (isCatalogTab() && active != null
-                    && "xtream".equals(active.type)) {
-                boolean complete = "films".equals(tab)
-                        ? vodCatalogComplete : seriesCatalogComplete;
-                boolean loading = "films".equals(tab)
-                        ? vodCatalogLoading : seriesCatalogLoading;
-                scope = loading ? " — catalogue complet en chargement…"
-                        : complete ? " — catalogue complet"
-                        : " — catalogue pas encore chargé";
-            }
-            resultCountView.setText(total + " résultat(s) " + label
-                    + (displayed.size() < total
-                            ? ", " + displayed.size() + " affiché(s)" : "")
-                    + scope);
+            resultCountView.setText(result.resultText);
         }
         adapter.notifyDataSetChanged();
         updateContentLayout();
-        if (isCatalogTab()) {
+        if (req.catalog) {
             stopPreview();
-            buildCatalogRows();
-        } else if ("direct".equals(tab)) {
+            buildCatalogRows(result.rows);
+        } else if ("direct".equals(req.tab)) {
             schedulePreviewForSelection();
         } else {
             stopPreview();
         }
-        if (active != null && displayed.isEmpty()
+        if (result.emptyStatus != null
                 && (loadProgressLayout == null
                         || loadProgressLayout.getVisibility()
                                 != View.VISIBLE)) {
-            if ("films".equals(tab)) {
-                statusView.setText(vod.isEmpty()
-                        ? "Aucun film chargé pour l'instant (catalogue en chargement, ou source sans films)."
-                        : "Aucun film ne correspond à la recherche ou aux filtres.");
-            } else if ("series".equals(tab)) {
-                statusView.setText(series.isEmpty()
-                        ? "Aucune série chargée pour l'instant (catalogue en chargement, ou source sans séries)."
-                        : "Aucune série ne correspond à la recherche ou aux filtres.");
-            } else if ("replay".equals(tab)) {
-                statusView.setText("Aucune chaîne avec replay dans cette source.");
-            } else if (favoritesOnlyCurrent()) {
-                statusView.setText("Aucun favori dans cette section "
-                        + "pour cette source. Touche ☆ sur un élément "
-                        + "pour l'ajouter, ou désactive le filtre "
-                        + "« Favoris ».");
-            } else if ("favoris".equals(tab)) {
-                statusView.setText("Aucun favori pour cette source. "
-                        + "Touche ☆ sur une chaîne, un film ou une "
-                        + "série pour l'ajouter.");
-            } else if ("recents".equals(tab)) {
-                statusView.setText("Aucun élément récent pour cette "
-                        + "source. Les films et épisodes commencés "
-                        + "apparaîtront ici avec leur reprise.");
-            }
+            statusView.setText(result.emptyStatus);
         }
         syncPhoneStatusVisibility();
     }
@@ -8964,6 +9624,18 @@ public class MainActivity extends Activity {
     private void updateContentLayout() {
         if (directLayout == null || catalogLayout == null) return;
         boolean catalog = isCatalogTab();
+        // Anti-relayout (1.6.25) : même état = rien à refaire
+        // (avant : LayoutParams recréés à chaque refresh).
+        android.content.res.Configuration cfg =
+                getResources().getConfiguration();
+        String layoutKey = tab + "|" + catalog + "|"
+                + cfg.screenWidthDp + "x" + cfg.screenHeightDp
+                + "|" + previewEnabled() + "|" + isPhoneLayout();
+        if (layoutKey.equals(lastContentLayoutKey)) {
+            applyPhoneChrome();
+            return;
+        }
+        lastContentLayoutKey = layoutKey;
         catalogLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
         directLayout.setVisibility(catalog ? View.GONE : View.VISIBLE);
         // Boîtier TV (720p/1080p densité 2.0 = 360/540 dp de haut) :
@@ -9307,9 +9979,15 @@ public class MainActivity extends Activity {
     // --------------------------------- Rangées Films/Séries (refonte)
 
     private List<Channel> catalogTypeOnly(List<Channel> channels) {
+        return catalogTypeOnly(channels, tab);
+    }
+
+    private List<Channel> catalogTypeOnly(List<Channel> channels,
+                                          String tabSnapshot) {
         List<Channel> out = new ArrayList<>();
+        if (channels == null) return out;
         for (Channel c : channels) {
-            boolean keep = "films".equals(tab) ? c.vod
+            boolean keep = "films".equals(tabSnapshot) ? c.vod
                     : c.groupedSeries
                             || (c.series && c.url.isEmpty());
             if (keep) out.add(c);
@@ -9326,6 +10004,13 @@ public class MainActivity extends Activity {
      *  que visibles + petite marge (requestVisiblePosters), plus
      *  les 180 d'un coup qui faisaient ramer le Formuler. */
     private void buildCatalogRows() {
+        buildCatalogRows(null);
+    }
+
+    /** Rangées pré-calculées en arrière-plan (1.6.25) ;
+     *  null = calcul local de repli (anciens appels). */
+    private void buildCatalogRows(
+            List<CatalogRows.Row> prebuiltRows) {
         if (catalogRowsLayout == null
                 || loadGate.isBlocking()) return;
         boolean hadFocus = false;
@@ -9345,7 +10030,8 @@ public class MainActivity extends Activity {
         String singleTitle = !query.isEmpty()
                 ? "Résultats pour « " + query + " »"
                 : !category.isEmpty() ? category : null;
-        pendingCatalogRows = CatalogRows.build(displayed,
+        pendingCatalogRows = prebuiltRows != null ? prebuiltRows
+                : CatalogRows.build(displayed,
                 catalogTypeOnly(resolve(store.favoritesForSource(
                         activeSourceId()))),
                 catalogTypeOnly(catalogRecents()),
@@ -10215,8 +10901,13 @@ public class MainActivity extends Activity {
                 }
                 if (off != data.length) return null;
             }
-            //noinspection ResultOfMethodCallIgnored
-            file.setLastModified(System.currentTimeMillis());
+            // Toucher au plus une fois par jour (LRU approx.) :
+            // pas d'écriture disque à chaque affiche relue.
+            if (System.currentTimeMillis() - file.lastModified()
+                    > 24L * 3600_000L) {
+                //noinspection ResultOfMethodCallIgnored
+                file.setLastModified(System.currentTimeMillis());
+            }
             return data;
         } catch (Exception e) {
             return null;
@@ -10239,7 +10930,12 @@ public class MainActivity extends Activity {
                 tmp.delete();
                 return;
             }
-            pruneDiskCache(dir);
+            // Élagage amorti : listFiles+tri toutes les 16
+            // écritures, pas à chaque affiche (1.6.25). Le
+            // dépassement temporaire reste borné (~16 images).
+            if ((++posterPruneCounter & 15) == 0) {
+                pruneDiskCache(dir);
+            }
         } catch (Exception ignored) {
             // Cache disque best-effort : l'affiche est déjà en mémoire.
         }

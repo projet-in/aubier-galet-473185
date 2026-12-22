@@ -90,6 +90,51 @@ public final class CategoryLanguageSort {
                 "multilingual");
     }
 
+    /** Code délimité, compilé une fois (avant : Pattern.compile
+     *  à CHAQUE comparaison du tri des catégories, 1.6.25). */
+    private static final java.util.regex.Pattern DELIMITED =
+            java.util.regex.Pattern.compile(
+                    "[\\[\\(\\|\\{]\\s*([a-z]{2,12})\\s*[\\]\\)\\|\\}]");
+
+    /**
+     * Clé de tri pré-calculée par catégorie (groupe, langue,
+     * clé alphabétique), mise en cache : le tri ne recalcule
+     * plus normalize/regex/langue à chaque comparaison.
+     * Cache borné (les catégories se comptent en centaines).
+     */
+    private static final class Key {
+        final int tier;
+        final String language;
+        final String sortKey;
+        Key(String category) {
+            this.language = languageOf(category);
+            this.tier = "francais".equals(language)
+                    ? (isFrenchAll(category)
+                            ? TIER_FRENCH_ALL : TIER_FRENCH)
+                    : language.isEmpty() ? TIER_UNKNOWN
+                    : "italien".equals(language) ? TIER_ITALIAN
+                    : "arabe".equals(language) ? TIER_ARABIC
+                    : TIER_OTHER;
+            this.sortKey = sortKey(category);
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<
+            String, Key> KEY_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Key keyOf(String category) {
+        String name = category == null ? "" : category;
+        Key key = KEY_CACHE.get(name);
+        if (key == null) {
+            if (KEY_CACHE.size() > 4096) KEY_CACHE.clear();
+            key = new Key(name);
+            KEY_CACHE.putIfAbsent(name, key);
+            key = KEY_CACHE.get(name);
+        }
+        return key;
+    }
+
     private static void put(String language, String... keys) {
         LANGUAGES.put(language, language);
         for (String key : keys) LANGUAGES.put(key, language);
@@ -115,10 +160,20 @@ public final class CategoryLanguageSort {
     /** Minuscules sans accents, espaces normalisés. */
     public static String normalize(String s) {
         if (s == null) return "";
-        String n = Normalizer.normalize(s, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "")
-                .toLowerCase(Locale.ROOT);
-        return n.trim();
+        // Sans regex (replaceAll recompilait par appel).
+        String decomposed = Normalizer.normalize(s, Normalizer.Form.NFD);
+        StringBuilder out = new StringBuilder(decomposed.length());
+        for (int i = 0; i < decomposed.length(); i++) {
+            char ch = decomposed.charAt(i);
+            int type = Character.getType(ch);
+            if (type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK
+                    || type == Character.ENCLOSING_MARK) {
+                continue;
+            }
+            out.append(Character.toLowerCase(ch));
+        }
+        return out.toString().trim();
     }
 
     /**
@@ -136,9 +191,7 @@ public final class CategoryLanguageSort {
         }
         String n = normalize(category);
         // Codes délimités : [fr], (it), |ar|, {en}…
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("[\\[\\(\\|\\{]\\s*([a-z]{2,12})\\s*[\\]\\)\\|\\}]")
-                .matcher(n);
+        java.util.regex.Matcher m = DELIMITED.matcher(n);
         while (m.find()) {
             String lang = LANGUAGES.get(m.group(1));
             if (lang != null) return lang;
@@ -200,22 +253,47 @@ public final class CategoryLanguageSort {
      * (autres langues regroupées), puis alphabétique stable.
      */
     public static Comparator<String> comparator() {
+        // Clés en cache : chaque comparaison ne fait plus que
+        // comparer des chaînes déjà calculées.
         return (a, b) -> {
-            int tier = Integer.compare(tierOf(a), tierOf(b));
+            Key ka = keyOf(a);
+            Key kb = keyOf(b);
+            int tier = Integer.compare(ka.tier, kb.tier);
             if (tier != 0) return tier;
-            int lang = languageOf(a).compareTo(languageOf(b));
+            int lang = ka.language.compareTo(kb.language);
             if (lang != 0) return lang;
-            int alpha = sortKey(a).compareTo(sortKey(b));
+            int alpha = ka.sortKey.compareTo(kb.sortKey);
             if (alpha != 0) return alpha;
             return String.valueOf(a).compareTo(String.valueOf(b));
         };
     }
 
-    /** Copie triée, entrée inchangée. */
+    /**
+     * Copie triée, entrée inchangée. Décoration explicite :
+     * la clé de chaque catégorie est calculée (ou relue du
+     * cache) une seule fois avant le tri, jamais par
+     * comparaison.
+     */
     public static List<String> sorted(List<String> categories) {
-        List<String> out = categories == null
-                ? new ArrayList<>() : new ArrayList<>(categories);
-        out.sort(comparator());
+        if (categories == null || categories.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> out = new ArrayList<>(categories);
+        java.util.Map<String, Key> keys = new HashMap<>();
+        for (String category : out) {
+            keys.put(category, keyOf(category));
+        }
+        out.sort((a, b) -> {
+            Key ka = keys.get(a);
+            Key kb = keys.get(b);
+            int tier = Integer.compare(ka.tier, kb.tier);
+            if (tier != 0) return tier;
+            int lang = ka.language.compareTo(kb.language);
+            if (lang != 0) return lang;
+            int alpha = ka.sortKey.compareTo(kb.sortKey);
+            if (alpha != 0) return alpha;
+            return String.valueOf(a).compareTo(String.valueOf(b));
+        });
         return out;
     }
 }

@@ -20,6 +20,14 @@ import java.util.function.Function;
 public final class TitleInfo {
 
     public final List<String> cast = new ArrayList<>();
+    /** Séparateurs cast, motif compilé une fois (1.6.25 :
+     *  String.split recompilait à chaque titre balayé). */
+    private static final java.util.regex.Pattern CAST_SPLIT =
+            java.util.regex.Pattern.compile("[,;/|•\n\r]+");
+
+    /** Plafond résultats recherche acteur (dialogue borné). */
+    public static final int ACTOR_MAX_RESULTS = 200;
+
     public String director = "";
     public String plot = "";
     public String genre = "";
@@ -106,11 +114,16 @@ public final class TitleInfo {
         List<String> out = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) return out;
         Set<String> seen = new LinkedHashSet<>();
-        for (String part : raw.split("[,;/|•\n\r]+")) {
+        for (String part : CAST_SPLIT.split(raw)) {
             String name = part.trim();
             int paren = name.indexOf('(');
             if (paren > 0) name = name.substring(0, paren).trim();
-            name = name.replaceAll("^[-–—*]+\\s*", "").trim();
+            int dash = 0;
+            while (dash < name.length()
+                    && "-–—*".indexOf(name.charAt(dash)) >= 0) {
+                dash++;
+            }
+            if (dash > 0) name = name.substring(dash).trim();
             if (name.isEmpty() || name.length() > 120) continue;
             if (seen.add(normalizeName(name))) {
                 out.add(name);
@@ -124,11 +137,31 @@ public final class TitleInfo {
      *  accents, espaces/punctuations réduits. */
     public static String normalizeName(String name) {
         if (name == null) return "";
-        String n = Normalizer.normalize(name, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "")
-                .toLowerCase(Locale.ROOT);
-        return n.replaceAll("[^a-z0-9]+", " ").trim()
-                .replaceAll(" +", " ");
+        // Sans regex : ce chemin est appelé par titre lors
+        // d'une recherche acteur sur gros catalogue.
+        String decomposed = Normalizer.normalize(
+                name, Normalizer.Form.NFD);
+        StringBuilder out = new StringBuilder(decomposed.length());
+        boolean lastSpace = true;
+        for (int i = 0; i < decomposed.length(); i++) {
+            char ch = decomposed.charAt(i);
+            int type = Character.getType(ch);
+            if (type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK
+                    || type == Character.ENCLOSING_MARK) {
+                continue;
+            }
+            ch = Character.toLowerCase(ch);
+            if ((ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')) {
+                out.append(ch);
+                lastSpace = false;
+            } else if (!lastSpace) {
+                out.append(' ');
+                lastSpace = true;
+            }
+        }
+        return out.toString().trim();
     }
 
     /**
@@ -142,15 +175,38 @@ public final class TitleInfo {
     public static boolean personMatches(String castRaw,
                                         String director,
                                         String person) {
-        String wanted = normalizeName(person);
-        if (wanted.isEmpty()) return false;
-        List<String> names = parseCast(castRaw);
-        if (director != null && !director.trim().isEmpty()) {
-            names.addAll(parseCast(director));
+        return personMatchesNormalized(castRaw, director,
+                normalizeName(person));
+    }
+
+    /** Variante nom cherché déjà normalisé (une fois par
+     *  recherche, pas une fois par titre — 1.6.25). */
+    static boolean personMatchesNormalized(String castRaw,
+                                           String director,
+                                           String wanted) {
+        if (wanted == null || wanted.isEmpty()) return false;
+        boolean hasCast = castRaw != null
+                && !castRaw.trim().isEmpty();
+        boolean hasDirector = director != null
+                && !director.trim().isEmpty();
+        if (!hasCast && !hasDirector) return false;
+        // Rejet rapide sûr : un mot du nom absent (même en
+        // sous-chaîne) du texte normalisé = pas de match.
+        // Évite parseCast/normalisations nom par nom sur la
+        // quasi-totalité d'un gros catalogue.
+        String rawNormalized = normalizeName(
+                (hasCast ? castRaw : "")
+                        + " " + (hasDirector ? director : ""));
+        for (String token : wanted.split(" ")) {
+            if (!rawNormalized.contains(token)) return false;
         }
+        List<String> names = hasCast
+                ? parseCast(castRaw) : new ArrayList<>();
+        if (hasDirector) names.addAll(parseCast(director));
         for (String name : names) {
             String candidate = normalizeName(name);
             if (candidate.equals(wanted)) return true;
+            if (!wanted.contains(" ")) continue;
             Set<String> candidateWords = new LinkedHashSet<>();
             for (String w : candidate.split(" ")) {
                 candidateWords.add(w);
@@ -162,35 +218,110 @@ public final class TitleInfo {
                     break;
                 }
             }
-            if (all && wanted.contains(" ")) return true;
+            if (all) return true;
         }
         return false;
+    }
+
+    /** Résultat borné d'une recherche acteur. */
+    public static final class PersonSearchResult {
+        public final List<Channel> results = new ArrayList<>();
+        public int scanned = 0;
+        /** Balayage terminé (ni annulé, ni délai, ni plafond). */
+        public boolean complete = false;
+        public boolean timedOut = false;
+        public boolean capped = false;
     }
 
     /**
      * Titres du catalogue (films + séries fournis) où la
      * personne figure dans les métadonnées disponibles.
      * castOf/directorOf donnent le casting effectif de chaque
-     * titre (champ catalogue ou fiche déjà en cache).
-     * Dédoublonné par clé, ordre d'entrée conservé.
+     * titre (champ catalogue ou fiche déjà en cache — jamais
+     * d'appel réseau par titre). Dédoublonné par clé, ordre
+     * d'entrée conservé.
      */
     public static List<Channel> searchPerson(
             String person, List<Channel> candidates,
             Function<Channel, String> castOf,
             Function<Channel, String> directorOf) {
-        List<Channel> out = new ArrayList<>();
-        if (person == null || candidates == null) return out;
+        return searchPersonBounded(person, candidates, castOf,
+                directorOf, null, 0, Integer.MAX_VALUE, null)
+                .results;
+    }
+
+    /**
+     * Recherche acteur bornée et annulable (1.6.25, ANR clic
+     * acteur) : à appeler HORS fil principal. Arrêt dès
+     * annulation, date limite ou plafond de résultats ;
+     * {@code progress} reçoit des instantanés partiels
+     * (copies) au fil de l'eau pour un affichage progressif.
+     * Les titres sans métadonnées acteurs sont sautés sans
+     * calcul de clé ni parsing.
+     */
+    public static PersonSearchResult searchPersonBounded(
+            String person, List<Channel> candidates,
+            Function<Channel, String> castOf,
+            Function<Channel, String> directorOf,
+            java.util.function.BooleanSupplier cancelled,
+            long deadlineMs, int maxResults,
+            java.util.function.Consumer<List<Channel>> progress) {
+        PersonSearchResult result = new PersonSearchResult();
+        String wanted = normalizeName(person);
+        if (wanted.isEmpty() || candidates == null) {
+            result.complete = true;
+            return result;
+        }
         Set<String> seen = new LinkedHashSet<>();
+        int sinceProgress = 0;
+        long lastProgressMs = System.currentTimeMillis();
         for (Channel c : candidates) {
-            if (c == null || !seen.add(c.key())) continue;
+            result.scanned++;
+            if ((result.scanned & 511) == 0) {
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    return result;
+                }
+                if (deadlineMs > 0
+                        && System.currentTimeMillis() > deadlineMs) {
+                    result.timedOut = true;
+                    return result;
+                }
+                long now = System.currentTimeMillis();
+                if (progress != null && sinceProgress > 0
+                        && now - lastProgressMs >= 250) {
+                    progress.accept(new ArrayList<>(result.results));
+                    sinceProgress = 0;
+                    lastProgressMs = now;
+                }
+            }
+            if (c == null) continue;
             String cast = castOf == null ? c.cast : castOf.apply(c);
             String director = directorOf == null
                     ? c.director : directorOf.apply(c);
-            if (personMatches(cast, director, person)) {
-                out.add(c);
+            if (!personMatchesNormalized(cast, director, wanted)) {
+                continue;
+            }
+            if (!seen.add(c.key())) continue;
+            result.results.add(c);
+            sinceProgress++;
+            if (result.results.size() >= maxResults) {
+                result.capped = true;
+                if (progress != null) {
+                    progress.accept(new ArrayList<>(result.results));
+                }
+                return result;
+            }
+            if (progress != null && sinceProgress >= 20) {
+                progress.accept(new ArrayList<>(result.results));
+                sinceProgress = 0;
+                lastProgressMs = System.currentTimeMillis();
             }
         }
-        return out;
+        result.complete = true;
+        if (progress != null && sinceProgress > 0) {
+            progress.accept(new ArrayList<>(result.results));
+        }
+        return result;
     }
 
     /** Durée lisible « 1 h 47 » / « 52 min », ou "". */

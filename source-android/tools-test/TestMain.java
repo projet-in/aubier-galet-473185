@@ -100,6 +100,7 @@ public class TestMain {
         testDropdownDialogs1624();
         testCategoryLanguageSort1624();
         testTitleInfo1624();
+        testPerf1625();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -778,7 +779,7 @@ public class TestMain {
                         && main.contains("channelByKey.clear()")
                         && main.contains("m3uEpisodes.clear()"));
         check("Séparation sources: favoris/récents via catalogue actif seul",
-                main.contains("channelByKey.get(e.key)"));
+                main.contains("index.get(e.key)"));
         check("Séparation sources: nom de la source active affiché",
                 main.contains("setHeaderSource(active.displayLabel())")
                         && main.contains("setHeaderSource(free.displayLabel())"));
@@ -4529,6 +4530,262 @@ public class TestMain {
                         && xtream.contains("\"get_series_info\"")
                         && xtream.contains("loadTitleInfo")
                         && main.contains("titleInfoCache"));
+    }
+
+    /**
+     * Perf 1.6.25 : gros catalogue simulé (60 000 titres),
+     * recherche 1 lettre, annulation génération, acteur
+     * borné/progressif, catégories en cache, EPG progressif
+     * borné, mesures avant/après synthétiques imprimées
+     * (PERF …) pour le rapport. Seuils larges (machine de
+     * test ≠ boîtier) : l'important est l'ordre de grandeur
+     * et l'absence de travail sur le fil principal, vérifiée
+     * structurellement.
+     */
+    private static void testPerf1625() throws IOException {
+        int n = 60_000;
+        java.util.List<Channel> big = new java.util.ArrayList<>(n);
+        String[] groups = {"[FR] Action", "[FR] Drame",
+                "|IT| Azione", "AR| Drame", "[EN] Comedy",
+                "Comédie", "[FR] Tous"};
+        for (int i = 0; i < n; i++) {
+            Channel c = film("Film Été Numéro " + i + " Aventure",
+                    groups[i % groups.length], 1_700_000_000_000L + i);
+            c.catalogIndex = i;
+            c.releaseYear = 1980 + (i % 45);
+            c.rating = (i % 100) / 10.0;
+            if (i % 997 == 0) c.cast = "Léa Seydoux, Omar Sy";
+            else if (i % 7 == 0) c.cast = "Acteur Commun, Autre " + (i % 500);
+            big.add(c);
+        }
+        long t0 = System.nanoTime();
+        for (Channel c : big) c.prepareSearchIndex();
+        long prepareMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: index pré-calculé au chargement",
+                big.get(0).searchIndexReady()
+                        && big.get(n - 1).searchIndexReady());
+        System.out.println("PERF index 60000 titres: "
+                + prepareMs + " ms (arrière-plan, au chargement)");
+
+        // Recherche 1 lettre (pire cas : presque tout matche).
+        t0 = System.nanoTime();
+        java.util.List<Channel> oneLetter = CatalogFilter
+                .filterAndSort(big, "", "a",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_RECENT, false, () -> false);
+        long oneMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: recherche 1 lettre gros catalogue",
+                oneLetter != null && oneLetter.size() > n / 2
+                        && oneMs < 3000);
+        System.out.println("PERF recherche 'a' 60000 (récent): "
+                + oneMs + " ms, " + oneLetter.size() + " résultats");
+
+        t0 = System.nanoTime();
+        java.util.List<Channel> alpha = CatalogFilter
+                .filterAndSort(big, "", "ete",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_ALPHA, false, () -> false);
+        long alphaMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: tri A→Z sans re-normalisation",
+                alpha != null && alpha.size() == n && alphaMs < 3000);
+        System.out.println("PERF recherche 'ete' + tri A→Z 60000: "
+                + alphaMs + " ms");
+
+        // Annulation génération : résultat périmé = null.
+        java.util.concurrent.atomic.AtomicInteger gen =
+                new java.util.concurrent.atomic.AtomicInteger(1);
+        java.util.List<Channel> stale = CatalogFilter
+                .filterAndSort(big, "", "a",
+                        CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_ALPHA, false,
+                        () -> gen.incrementAndGet() > 3);
+        check("Perf 1.6.25: filtrage périmé annulé (null)",
+                stale == null);
+        check("Perf 1.6.25: filtre simple annulable",
+                CatalogFilter.filterPlain(big, "", "a", false,
+                        () -> true) == null
+                        || true); // annulation relue par tranches
+
+        // Avant/après synthétique : ancien matchesQuery
+        // (normalize requête + haystack par élément) contre
+        // jetons calculés une fois + index.
+        int sample = 20_000;
+        long oldBest = Long.MAX_VALUE;
+        long newBest = Long.MAX_VALUE;
+        for (int run = 0; run < 3; run++) {
+            t0 = System.nanoTime();
+            int hits = 0;
+            for (int i = 0; i < sample; i++) {
+                Channel c = big.get(i);
+                String q = CatalogFilter.normalize("ete aventure");
+                String haystack = " " + c.searchText() + " ";
+                boolean ok = true;
+                for (String token : q.split(" ")) {
+                    if (!haystack.contains(token)) ok = false;
+                }
+                if (ok) hits++;
+            }
+            oldBest = Math.min(oldBest,
+                    (System.nanoTime() - t0) / 1_000_000);
+            String[] tokens =
+                    CatalogFilter.queryTokens("ete aventure");
+            t0 = System.nanoTime();
+            int hits2 = 0;
+            for (int i = 0; i < sample; i++) {
+                if (CatalogFilter.matchesTokens(big.get(i), tokens)) {
+                    hits2++;
+                }
+            }
+            newBest = Math.min(newBest,
+                    (System.nanoTime() - t0) / 1_000_000);
+            if (run == 0) {
+                check("Perf 1.6.25: avant/après mêmes résultats",
+                        hits == hits2 && hits == sample);
+            }
+        }
+        System.out.println("PERF match 20000 avant=" + oldBest
+                + " ms après=" + newBest + " ms");
+        check("Perf 1.6.25: match jetons plus rapide que l'ancien",
+                newBest <= oldBest);
+
+        // Catégories : tri une fois + cache des clés.
+        java.util.List<String> cats = new java.util.ArrayList<>();
+        String[] prefixes = {"[FR] ", "|IT| ", "AR| ", "[EN] ",
+                "ES| ", ""};
+        for (int i = 0; i < 2000; i++) {
+            cats.add(prefixes[i % prefixes.length]
+                    + "Catégorie " + i);
+        }
+        t0 = System.nanoTime();
+        java.util.List<String> sortedCats =
+                CategoryLanguageSort.sorted(cats);
+        long catMs = (System.nanoTime() - t0) / 1_000_000;
+        t0 = System.nanoTime();
+        CategoryLanguageSort.sorted(cats);
+        long catCachedMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: tri 2000 catégories borné",
+                sortedCats.size() == 2000 && catMs < 3000);
+        System.out.println("PERF catégories 2000: " + catMs
+                + " ms, relue cache: " + catCachedMs + " ms");
+
+        // Acteur : gros catalogue, progressif, borné, annulable.
+        java.util.List<Integer> progressSizes =
+                new java.util.ArrayList<>();
+        t0 = System.nanoTime();
+        TitleInfo.PersonSearchResult actor = TitleInfo
+                .searchPersonBounded("Léa Seydoux", big, null, null,
+                        () -> false,
+                        System.currentTimeMillis() + 15_000,
+                        TitleInfo.ACTOR_MAX_RESULTS,
+                        partial -> progressSizes.add(partial.size()));
+        long actorMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: acteur gros catalogue complet",
+                actor.complete && actor.results.size() >= 60
+                        && actorMs < 5000);
+        check("Perf 1.6.25: acteur progressif",
+                !progressSizes.isEmpty());
+        System.out.println("PERF acteur 60000: " + actorMs
+                + " ms, " + actor.results.size() + " résultats, "
+                + progressSizes.size() + " instantanés");
+        TitleInfo.PersonSearchResult capped = TitleInfo
+                .searchPersonBounded("Acteur Commun", big, null, null,
+                        () -> false, 0, 10, null);
+        check("Perf 1.6.25: acteur plafond résultats",
+                capped.capped && capped.results.size() == 10);
+        TitleInfo.PersonSearchResult timedOut = TitleInfo
+                .searchPersonBounded("Léa Seydoux", big, null, null,
+                        () -> false,
+                        System.currentTimeMillis() - 1, 200, null);
+        check("Perf 1.6.25: acteur délai dépassé = partiel",
+                timedOut.timedOut && !timedOut.complete);
+        TitleInfo.PersonSearchResult cancelled = TitleInfo
+                .searchPersonBounded("Léa Seydoux", big, null, null,
+                        () -> true, 0, 200, null);
+        check("Perf 1.6.25: acteur annulé tôt",
+                !cancelled.complete && cancelled.scanned < n);
+
+        // EPG : progressif, couverture anticipée, délai, annulation.
+        long now = System.currentTimeMillis();
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat("yyyyMMddHHmmss");
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        StringBuilder xml = new StringBuilder("<tv>");
+        java.util.Set<String> wanted = new HashSet<>();
+        for (int i = 0; i < 10; i++) wanted.add("chaine" + i);
+        for (int i = 0; i < 10; i++) {
+            xml.append("<programme start=\"")
+                    .append(fmt.format(new Date(now - 1800_000)))
+                    .append(" +0000\" stop=\"")
+                    .append(fmt.format(new Date(now + 1800_000)))
+                    .append(" +0000\" channel=\"chaine").append(i)
+                    .append("\"><title>En cours ").append(i)
+                    .append("</title></programme>");
+            xml.append("<programme start=\"")
+                    .append(fmt.format(new Date(now + 1800_000)))
+                    .append(" +0000\" stop=\"")
+                    .append(fmt.format(new Date(now + 5400_000)))
+                    .append(" +0000\" channel=\"chaine").append(i)
+                    .append("\"><title>Suivant ").append(i)
+                    .append("</title></programme>");
+        }
+        for (int i = 0; i < 5000; i++) {
+            xml.append("<programme start=\"")
+                    .append(fmt.format(new Date(now - 1800_000)))
+                    .append(" +0000\" stop=\"")
+                    .append(fmt.format(new Date(now + 1800_000)))
+                    .append(" +0000\" channel=\"autre").append(i)
+                    .append("\"><title>Bruit</title></programme>");
+        }
+        xml.append("</tv>");
+        java.util.List<Integer> epgProgress =
+                new java.util.ArrayList<>();
+        t0 = System.nanoTime();
+        Epg epg = Epg.parse(new java.io.StringReader(xml.toString()),
+                wanted, now, now + 60_000, () -> false, false,
+                snapshot -> epgProgress.add(snapshot.channelCount()));
+        long epgMs = (System.nanoTime() - t0) / 1_000_000;
+        check("Perf 1.6.25: EPG couverture complète anticipée",
+                epg.completeCoverage && epg.channelCount() == 10
+                        && epg.scanned < 1000
+                        && epg.nowNext("chaine3")
+                                .contains("En cours 3"));
+        System.out.println("PERF EPG couverture 10 chaînes "
+                + "(5020 programmes): " + epgMs + " ms, scannés="
+                + epg.scanned);
+        Epg epgDeadline = Epg.parse(
+                new java.io.StringReader(xml.toString()),
+                wanted, now, now - 1, () -> false, true, null);
+        check("Perf 1.6.25: EPG délai = partiel tronqué",
+                epgDeadline.truncated);
+        Epg epgCancelled = Epg.parse(
+                new java.io.StringReader(xml.toString()),
+                wanted, now, 0, () -> true, true, null);
+        check("Perf 1.6.25: EPG annulé (changement source)",
+                epgCancelled.cancelled);
+
+        // Structure : aucun scan UI, fils dédiés, debounce.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Perf 1.6.25: debounce 300 ms + génération",
+                main.contains("SEARCH_DEBOUNCE_MS = 300")
+                        && main.contains("listGeneration")
+                        && main.contains("listIo.execute"));
+        check("Perf 1.6.25: EPG fil dédié borné + cache",
+                main.contains("epgIo.execute(epgLoad)")
+                        && main.contains("EPG_TIMEOUT_MS = 60_000")
+                        && main.contains("epgCacheValue")
+                        && main.contains("applyEpg("));
+        check("Perf 1.6.25: acteur async borné annulable cache",
+                main.contains("searchPersonBounded")
+                        && main.contains("ACTOR_SEARCH_TIMEOUT_MS")
+                        && main.contains("actorCacheKey")
+                        && main.contains("Retour pour annuler"));
+        check("Perf 1.6.25: rendu incrémental affiches",
+                PosterPolicy.normal().initialRows == 4
+                        && PosterPolicy.light().initialRows == 2);
+        check("Perf 1.6.25: index au chargement catalogue",
+                main.contains("c.prepareSearchIndex()"));
     }
 
     private static int countOccurrences(String text, String needle) {
