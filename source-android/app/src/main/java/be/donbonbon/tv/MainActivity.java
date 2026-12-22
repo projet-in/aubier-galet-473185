@@ -192,6 +192,12 @@ public class MainActivity extends Activity {
     private LinearLayout catalogFiltersLayout;
     private Spinner sortSpinner;
     private Spinner yearSpinner;
+    /** Filtre « Favoris seulement » (1.6.20), par section. */
+    private Button favoritesFilterButton;
+    private Button previewFavoriteButton;
+    private Button heroFavoriteButton;
+    private Channel heroChannel;
+    private boolean preserveCatalogScrollOnce;
     private TextView resultCountView;
     // Chargement catalogue en arrière-plan (1.6.7 / 1.7.4) :
     // progression par section Direct/Films/Séries, cache local
@@ -518,6 +524,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        // Le lecteur écrit favoris/récents/reprise via sa propre
+        // instance : relire avant tout réaffichage (1.6.20).
+        if (store != null) store.reloadFavoritesRecents();
         // Pendant le chargement bloquant, aucun rendu de liste ni
         // aperçu au retour au premier plan.
         if (!loadGate.isBlocking()) {
@@ -942,6 +951,18 @@ public class MainActivity extends Activity {
         filtersScroll.addView(filtersRow);
         mainLayout.addView(filtersScroll);
 
+        // Filtre « Favoris seulement » (1.6.20) : visible et
+        // focusable télécommande dans Direct/Films/Séries, en
+        // tête des filtres (smartphone : visible sans défiler).
+        favoritesFilterButton = makeButton("☆ Favoris");
+        favoritesFilterButton.setContentDescription(
+                "Afficher seulement les favoris de cette section");
+        favoritesFilterButton.setSingleLine(true);
+        favoritesFilterButton.setMinHeight(dp(42));
+        favoritesFilterButton.setOnClickListener(
+                v -> toggleFavoritesFilter());
+        filtersRow.addView(favoritesFilterButton);
+
         categorySpinner = new Spinner(this);
         categorySpinner.setBackgroundColor(PANEL);
         categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
@@ -1055,11 +1076,8 @@ public class MainActivity extends Activity {
             public void onNothingSelected(AdapterView<?> parent) {}
         });
         listView.setOnItemLongClickListener((parent, view, pos, id) -> {
-            if (pos < displayed.size()
-                    && displayed.get(pos).isFavoriteable()) {
-                store.toggleFavorite(displayed.get(pos));
-                refreshList();
-                Toast.makeText(this, "Favoris mis à jour", Toast.LENGTH_SHORT).show();
+            if (pos < displayed.size()) {
+                toggleFavoriteUi(displayed.get(pos), null);
             }
             return true;
         });
@@ -1138,6 +1156,18 @@ public class MainActivity extends Activity {
         previewStatus.setEllipsize(TextUtils.TruncateAt.END);
         previewTexts.addView(previewStatus);
         previewInfo.addView(previewTexts);
+        // Favori visible de la chaîne en aperçu : tactile et
+        // focusable télécommande (en plus de l'étoile de ligne,
+        // de l'appui long et de la touche Favoris/Jaune/F).
+        previewFavoriteButton = makeButton("☆ Favori");
+        previewFavoriteButton.setSingleLine(true);
+        previewFavoriteButton.setMinHeight(dp(48));
+        previewFavoriteButton.setOnClickListener(v -> {
+            if (previewChannel != null) {
+                toggleFavoriteUi(previewChannel, null);
+            }
+        });
+        previewInfo.addView(previewFavoriteButton);
         previewPanel.addView(previewInfo);
 
         directLayout = new LinearLayout(this);
@@ -1179,6 +1209,18 @@ public class MainActivity extends Activity {
         heroMeta.setMaxLines(5);
         heroMeta.setEllipsize(TextUtils.TruncateAt.END);
         heroTexts.addView(heroMeta);
+        // Favori visible de l'affiche au focus : tactile et
+        // focusable télécommande (étoile de carte + appui long
+        // + touche Favoris/Jaune/F en plus).
+        heroFavoriteButton = makeButton("☆ Ajouter aux favoris");
+        heroFavoriteButton.setSingleLine(true);
+        heroFavoriteButton.setMinHeight(dp(42));
+        heroFavoriteButton.setOnClickListener(v -> {
+            if (heroChannel != null) {
+                toggleFavoriteUi(heroChannel, null);
+            }
+        });
+        heroTexts.addView(heroFavoriteButton);
         hero.addView(heroTexts);
         catalogLayout.addView(hero);
         catalogScroll = new ScrollView(this);
@@ -1273,6 +1315,7 @@ public class MainActivity extends Activity {
         focusCatalogOnNextBuild = isCatalogTab();
         displayLimit = PAGE_SIZE;
         updateTabStyles();
+        updateFavoritesFilterButton();
         refreshCategories();
         updateCatalogControls();
         refreshList();
@@ -1654,6 +1697,16 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        if (favoritesFilterButton != null) {
+            favoritesFilterButton.setLayoutParams(phone
+                    ? new LinearLayout.LayoutParams(dp(118), dp(42))
+                    : tvCatalogLine
+                    ? new LinearLayout.LayoutParams(dp(128), dp(42))
+                    : new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            dp(42)));
+            favoritesFilterButton.setTextSize(phone ? 13 : 14);
+        }
         if (catalogFiltersLayout != null) {
             catalogFiltersLayout.setLayoutParams(oneLine
                     ? new LinearLayout.LayoutParams(
@@ -1744,21 +1797,21 @@ public class MainActivity extends Activity {
                 .setTitle(channel.name)
                 .setView(box)
                 .setPositiveButton(seriesItem
-                        ? "Saisons et épisodes" : "▶ Lire",
+                        ? "Saisons et épisodes"
+                        : resumeLabel(channel).isEmpty()
+                                ? "▶ Lire"
+                                : "▶ Reprendre à "
+                                        + Library.formatPosition(
+                                                store.resumePositionMs(
+                                                        channel)),
                         (d, w) -> {
                             int pos = displayed.indexOf(channel);
                             if (pos >= 0) playAt(pos);
                         })
                 .setNegativeButton("Fermer", null);
         if (channel.isFavoriteable()) {
-            builder.setNeutralButton(store.isFavorite(channel)
-                    ? "★ Retirer des favoris" : "☆ Ajouter aux favoris",
-                    (d, w) -> {
-                        store.toggleFavorite(channel);
-                        Toast.makeText(this, "Favoris mis à jour",
-                                Toast.LENGTH_SHORT).show();
-                        refreshList();
-                    });
+            builder.setNeutralButton(favoriteButtonLabel(channel),
+                    (d, w) -> toggleFavoriteUi(channel, null));
         }
         builder.show();
     }
@@ -1791,6 +1844,12 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append("  •  ");
             sb.append("★ Favori");
         }
+        String resume = Library.isSeriesContainer(channel)
+                ? seriesResumeLabel(channel) : resumeLabel(channel);
+        if (!resume.isEmpty()) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(resume);
+        }
         return sb.toString();
     }
 
@@ -1811,7 +1870,8 @@ public class MainActivity extends Activity {
         sideMenu.addView(title);
         String[][] items = {
                 {"direct", "Chaînes"}, {"films", "Films"},
-                {"series", "Séries"}, {"sources", "Sources"},
+                {"series", "Séries"}, {"favoris", "★ Favoris"},
+                {"recents", "◷ Récents"}, {"sources", "Sources"},
                 {"settings", "Paramètres"},
                 {"quit", "Quitter l'application"}};
         for (String[] item : items) {
@@ -1944,6 +2004,21 @@ public class MainActivity extends Activity {
                 }
             }
             return true; // consommée : aucun effet, aucun crash
+        }
+        // Touche favori télécommande (Favoris/étoile, bouton
+        // jaune, F au clavier) : bascule l'élément sélectionné
+        // ou au focus, Direct/Films/Séries. Jamais pendant une
+        // saisie de recherche (F doit taper la lettre).
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && isFavoriteKey(event.getKeyCode())
+                && !(getCurrentFocus() instanceof EditText)
+                && !sideMenuOpen()) {
+            Channel target = favoriteKeyTarget();
+            if (target != null && target.isFavoriteable()) {
+                toggleFavoriteUi(target, null);
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -2300,6 +2375,229 @@ public class MainActivity extends Activity {
         finishAffinity();
     }
 
+
+    // ------------------- Favoris / récents / reprise (1.6.20)
+
+    private String activeSourceId() {
+        return active == null ? "" : active.id;
+    }
+
+    /** Filtre « Favoris seulement » actif pour la section courante. */
+    private boolean favoritesOnlyCurrent() {
+        return store != null
+                && ("direct".equals(tab) || isCatalogTab())
+                && store.favoritesOnly(tab);
+    }
+
+    private void updateFavoritesFilterButton() {
+        if (favoritesFilterButton == null) return;
+        boolean section = "direct".equals(tab) || isCatalogTab();
+        favoritesFilterButton.setVisibility(
+                section ? View.VISIBLE : View.GONE);
+        if (!section) return;
+        boolean only = favoritesOnlyCurrent();
+        favoritesFilterButton.setText(only ? "★ Favoris ✓" : "☆ Favoris");
+        favoritesFilterButton.setBackgroundColor(only ? ACCENT : PANEL);
+        favoritesFilterButton.setTextColor(only ? 0xFF101418 : TEXT);
+        favoritesFilterButton.setContentDescription(only
+                ? "Favoris seulement activé, toucher pour tout afficher"
+                : "Afficher seulement les favoris de cette section");
+    }
+
+    private void toggleFavoritesFilter() {
+        if (loadGate.isBlocking() || store == null) return;
+        if (!("direct".equals(tab) || isCatalogTab())) return;
+        boolean only = !store.favoritesOnly(tab);
+        store.setFavoritesOnly(tab, only);
+        displayLimit = PAGE_SIZE;
+        updateFavoritesFilterButton();
+        // Les favoris peuvent être hors de la page chargée :
+        // catalogue complet demandé comme pour une recherche.
+        if (isCatalogTab()) ensureCatalogLoaded();
+        refreshList();
+        Toast.makeText(this, only
+                ? "★ Favoris seulement (cette source)"
+                : "Tous les éléments affichés",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Bascule favori avec retour visible immédiat, partout :
+     *  étoile tactile, bouton aperçu/hero/dialogue, appui long,
+     *  touche télécommande Favoris/Jaune/F. */
+    private void toggleFavoriteUi(Channel channel, Channel parent) {
+        if (channel == null || store == null
+                || !channel.isFavoriteable()) return;
+        boolean now = store.toggleFavorite(channel, parent);
+        Toast.makeText(this, (now
+                ? "★ Ajouté aux favoris : "
+                : "☆ Retiré des favoris : ") + channel.name,
+                Toast.LENGTH_SHORT).show();
+        updatePreviewFavoriteButton();
+        updateHeroFavoriteButton();
+        if (isCatalogTab() || "favoris".equals(tab)
+                || favoritesOnlyCurrent()) {
+            // Rangée Favoris / filtre à reconstruire, sans perdre
+            // le défilement ni le focus du bouton hero.
+            preserveCatalogScrollOnce = true;
+            boolean heroHadFocus = heroFavoriteButton != null
+                    && heroFavoriteButton.hasFocus();
+            refreshList();
+            if (heroHadFocus && heroFavoriteButton != null) {
+                heroFavoriteButton.post(
+                        () -> heroFavoriteButton.requestFocus());
+            }
+        } else if (adapter != null) {
+            // Direct : étoiles mises à jour sans couper l'aperçu.
+            adapter.notifyDataSetChanged();
+            showPreviewInfo(previewChannel,
+                    previewStatus == null ? ""
+                            : String.valueOf(previewStatus.getText()));
+        }
+    }
+
+    private String favoriteButtonLabel(Channel channel) {
+        return channel != null && store != null
+                && store.isFavorite(channel)
+                ? "★ Retirer des favoris" : "☆ Ajouter aux favoris";
+    }
+
+    private void updatePreviewFavoriteButton() {
+        updatePreviewFavoriteButton(previewChannel);
+    }
+
+    private void updatePreviewFavoriteButton(Channel shown) {
+        if (previewFavoriteButton == null) return;
+        boolean show = shown != null && shown.isFavoriteable();
+        previewFavoriteButton.setVisibility(
+                show ? View.VISIBLE : View.GONE);
+        if (show) {
+            previewFavoriteButton.setText(store.isFavorite(shown)
+                    ? "★ Favori" : "☆ Favori");
+            previewFavoriteButton.setContentDescription(
+                    favoriteButtonLabel(shown) + " : " + shown.name);
+            previewFavoriteButton.setOnClickListener(
+                    v -> toggleFavoriteUi(shown, null));
+        }
+    }
+
+    private void updateHeroFavoriteButton() {
+        if (heroFavoriteButton == null) return;
+        boolean show = heroChannel != null
+                && heroChannel.isFavoriteable() && !isPhoneLayout();
+        heroFavoriteButton.setVisibility(
+                show ? View.VISIBLE : View.GONE);
+        if (show) {
+            heroFavoriteButton.setText(
+                    favoriteButtonLabel(heroChannel));
+            heroFavoriteButton.setContentDescription(
+                    favoriteButtonLabel(heroChannel)
+                            + " : " + heroChannel.name);
+        }
+    }
+
+    /** « ▶ Reprise à 23 min » si une position est enregistrée. */
+    private String resumeLabel(Channel channel) {
+        if (channel == null || store == null) return "";
+        long pos = store.resumePositionMs(channel);
+        if (pos <= 0) return "";
+        Store.Entry e = store.recentEntry(channel);
+        int pct = e == null ? -1
+                : Library.progressPercent(pos, e.durationMs);
+        return "▶ Reprise à " + Library.formatPosition(pos)
+                + (pct >= 0 ? " (" + pct + " %)" : "");
+    }
+
+    /** Dernier épisode récent d'une série (conteneur), pour
+     *  afficher la reprise sur la carte de la série. */
+    private Store.Entry latestSeriesRecent(Channel container) {
+        if (container == null || store == null) return null;
+        for (Store.Entry e : store.recentsForSource(activeSourceId())) {
+            if (container.key().equals(e.parentKey)
+                    || (!e.seriesId.isEmpty()
+                            && e.seriesId.equals(container.seriesId))) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    private String seriesResumeLabel(Channel container) {
+        Store.Entry e = latestSeriesRecent(container);
+        if (e == null) return "";
+        long pos = Library.resumePositionMs(e.positionMs, e.durationMs);
+        String label = e.season >= 0 && e.episode > 0
+                ? "S" + e.season + "E" + e.episode : "";
+        if (pos > 0) {
+            return "▶ " + (label.isEmpty() ? "" : label + " · ")
+                    + "Reprise à " + Library.formatPosition(pos);
+        }
+        return label.isEmpty() ? "" : "◷ Dernier : " + label;
+    }
+
+    /** Clés à garder dans le filtre Favoris de la section Séries :
+     *  séries favorites + séries dont un épisode est favori. */
+    private java.util.Set<String> seriesFavoriteContainerKeys() {
+        java.util.Set<String> keys =
+                store.favoriteKeysForSource(activeSourceId());
+        for (Store.Entry e : store.favoritesForSource(activeSourceId())) {
+            if (e.parentKey != null && !e.parentKey.isEmpty()) {
+                keys.add(e.parentKey);
+            }
+        }
+        return keys;
+    }
+
+    /** Récents de la rangée catalogue : films tels quels ;
+     *  épisodes rattachés à leur série (carte série), dédoublonnés. */
+    private List<Channel> catalogRecents() {
+        List<Channel> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Store.Entry e : store.recentsForSource(activeSourceId())) {
+            Channel c = resolveEntry(e);
+            if (c == null) continue;
+            if ("series".equals(tab)
+                    && Library.KIND_EPISODE.equals(Library.kindOf(c))) {
+                Channel container = null;
+                if (e.parentKey != null && !e.parentKey.isEmpty()) {
+                    container = channelByKey.get(e.parentKey);
+                }
+                if (container == null && !e.seriesId.isEmpty()) {
+                    for (Channel s : series) {
+                        if (e.seriesId.equals(s.seriesId)) {
+                            container = s;
+                            break;
+                        }
+                    }
+                }
+                c = container;
+            }
+            if (c != null && seen.add(c.key())) out.add(c);
+        }
+        return out;
+    }
+
+    /** Cible de la touche favori télécommande selon l'écran. */
+    private Channel favoriteKeyTarget() {
+        if (isCatalogTab()) {
+            for (Channel c : displayed) {
+                if (c.key().equals(catalogFocusedKey)) return c;
+            }
+            if (heroChannel != null) return heroChannel;
+        }
+        int pos = listView == null ? -1
+                : listView.getSelectedItemPosition();
+        if (pos < 0) pos = directSelectedPos;
+        if (pos >= 0 && pos < displayed.size()) return displayed.get(pos);
+        return previewChannel;
+    }
+
+    private boolean isFavoriteKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_BOOKMARK
+                || keyCode == KeyEvent.KEYCODE_STAR
+                || keyCode == KeyEvent.KEYCODE_PROG_YELLOW
+                || keyCode == KeyEvent.KEYCODE_F;
+    }
+
     private boolean isCatalogTab() {
         return "films".equals(tab) || "series".equals(tab);
     }
@@ -2386,6 +2684,7 @@ public class MainActivity extends Activity {
         if (catalogFiltersLayout == null
                 || loadGate.isBlocking()) return;
         boolean catalog = isCatalogTab();
+        updateFavoritesFilterButton();
         catalogFiltersLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
         if (searchField != null) {
             searchField.setHint("films".equals(tab)
@@ -3666,11 +3965,11 @@ public class MainActivity extends Activity {
         Map<String, Channel> index = new HashMap<>(
                 Math.max(16, (liveList.size() + vodList.size()
                         + seriesList.size()) * 2));
-        for (Channel c : liveList) index.put(c.key(), c);
-        for (Channel c : vodList) index.put(c.key(), c);
-        for (Channel c : seriesList) index.put(c.key(), c);
+        for (Channel c : liveList) index.putIfAbsent(c.key(), c);
+        for (Channel c : vodList) index.putIfAbsent(c.key(), c);
+        for (Channel c : seriesList) index.putIfAbsent(c.key(), c);
         for (List<Channel> list : episodes.values()) {
-            for (Channel c : list) index.put(c.key(), c);
+            for (Channel c : list) index.putIfAbsent(c.key(), c);
         }
         return index;
     }
@@ -4025,6 +4324,7 @@ public class MainActivity extends Activity {
                 return;
             }
             Channel playable = files.get(0);
+            PlaylistHolder.parentChannel = null;
             PlaylistHolder.channels = new ArrayList<>(
                     java.util.Collections.singletonList(playable));
             PlaylistHolder.index = 0;
@@ -4142,6 +4442,9 @@ public class MainActivity extends Activity {
                         XtreamClient.loadSeriesEpisodes(source, seriesChannel);
                 runOnUiThread(() -> {
                     setLoading(false, "");
+                    for (Channel ep : episodes) {
+                        channelByKey.put(ep.key(), ep);
+                    }
                     showEpisodePicker(seriesChannel, episodes);
                 });
             } catch (Throwable e) {
@@ -4178,6 +4481,25 @@ public class MainActivity extends Activity {
 
         TextView summary = makeLabel("", 14, MUTED);
         root.addView(summary);
+        // Favori de la série entière, visible tactile +
+        // télécommande, dès l'écran des épisodes (1.6.20).
+        if (seriesChannel.isFavoriteable()) {
+            Button seriesFav = makeButton(
+                    favoriteButtonLabel(seriesChannel));
+            seriesFav.setSingleLine(true);
+            seriesFav.setMinHeight(dp(44));
+            seriesFav.setContentDescription(
+                    favoriteButtonLabel(seriesChannel)
+                            + " : " + seriesChannel.name);
+            seriesFav.setOnClickListener(v -> {
+                toggleFavoriteUi(seriesChannel, null);
+                seriesFav.setText(favoriteButtonLabel(seriesChannel));
+                seriesFav.setContentDescription(
+                        favoriteButtonLabel(seriesChannel)
+                                + " : " + seriesChannel.name);
+            });
+            root.addView(seriesFav);
+        }
 
         if (seasons.isEmpty()) {
             summary.setText("Aucun épisode trouvé pour cette série "
@@ -4336,14 +4658,25 @@ public class MainActivity extends Activity {
                 name.setText(SeriesSeasons.episodeLabel(
                         ep, seriesChannel.name));
                 String meta = SeriesSeasons.episodeMeta(ep);
+                String resume = resumeLabel(ep);
+                if (!resume.isEmpty()) {
+                    meta = meta.isEmpty() ? resume
+                            : meta + "  •  " + resume;
+                }
                 sub.setText(meta);
                 sub.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
                 boolean fav = ep.isFavoriteable() && store.isFavorite(ep);
                 star.setText(fav ? "★" : "☆");
                 star.setTextColor(fav ? ACCENT : MUTED);
-                // Même correctif clic que la liste principale : aucun
-                // descendant focusable/cliquable, clic explicite de
-                // ligne + clic D-pad, anti-double dans playEpisode.
+                star.setGravity(Gravity.CENTER);
+                star.setMinWidth(dp(48));
+                star.setMinHeight(dp(48));
+                star.setContentDescription(favoriteButtonLabel(ep)
+                        + " : " + ep.name);
+                // Étoile tactile (1.6.20) mais jamais focusable :
+                // le D-pad garde la ligne, le toucher sur l'étoile
+                // bascule le favori sans lancer la lecture, le
+                // toucher sur le reste de la ligne lit l'épisode.
                 row.setDescendantFocusability(
                         ViewGroup.FOCUS_BLOCK_DESCENDANTS);
                 row.setFocusable(false);
@@ -4352,20 +4685,26 @@ public class MainActivity extends Activity {
                 sub.setFocusable(false);
                 sub.setClickable(false);
                 star.setFocusable(false);
-                star.setClickable(false);
-                star.setOnClickListener(null);
+                star.setFocusableInTouchMode(false);
                 final int rowPos = pos;
+                star.setClickable(ep.isFavoriteable());
+                star.setOnClickListener(ep.isFavoriteable()
+                        ? v -> {
+                            if (rowPos < currentEpisodes.size()) {
+                                toggleFavoriteUi(
+                                        currentEpisodes.get(rowPos),
+                                        seriesChannel);
+                                notifyDataSetChanged();
+                            }
+                        } : null);
                 row.setOnClickListener(v -> playEpisode(seriesChannel,
                         seasons.get(selected[0]), currentEpisodes,
                         rowPos, episodeList));
                 row.setOnLongClickListener(v -> {
-                    if (rowPos < currentEpisodes.size()
-                            && currentEpisodes.get(rowPos).isFavoriteable()) {
-                        store.toggleFavorite(currentEpisodes.get(rowPos));
+                    if (rowPos < currentEpisodes.size()) {
+                        toggleFavoriteUi(currentEpisodes.get(rowPos),
+                                seriesChannel);
                         notifyDataSetChanged();
-                        Toast.makeText(MainActivity.this,
-                                "Favoris mis à jour",
-                                Toast.LENGTH_SHORT).show();
                     }
                     return true;
                 });
@@ -4379,12 +4718,10 @@ public class MainActivity extends Activity {
                 playEpisode(seriesChannel, seasons.get(selected[0]),
                         currentEpisodes, pos, episodeList));
         episodeList.setOnItemLongClickListener((parent, view, pos, id) -> {
-            if (pos < currentEpisodes.size()
-                    && currentEpisodes.get(pos).isFavoriteable()) {
-                store.toggleFavorite(currentEpisodes.get(pos));
+            if (pos < currentEpisodes.size()) {
+                toggleFavoriteUi(currentEpisodes.get(pos),
+                        seriesChannel);
                 episodeAdapter.notifyDataSetChanged();
-                Toast.makeText(this, "Favoris mis à jour",
-                        Toast.LENGTH_SHORT).show();
             }
             return true;
         });
@@ -4441,6 +4778,21 @@ public class MainActivity extends Activity {
                 .setView(root)
                 .setNegativeButton("Fermer", null)
                 .create();
+        // Touche Favoris/Jaune/F : épisode sélectionné au D-pad.
+        dialog.setOnKeyListener((d, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getRepeatCount() == 0
+                    && isFavoriteKey(keyCode)) {
+                int pos = episodeList.getSelectedItemPosition();
+                if (pos >= 0 && pos < currentEpisodes.size()) {
+                    toggleFavoriteUi(currentEpisodes.get(pos),
+                            seriesChannel);
+                    episodeAdapter.notifyDataSetChanged();
+                    return true;
+                }
+            }
+            return false;
+        });
         dialog.setOnShowListener(d -> {
             // Focus initial : onglet de la saison ouverte (TV), sinon
             // la liste des épisodes ; défilement sur le dernier
@@ -4582,10 +4934,11 @@ public class MainActivity extends Activity {
                 }
                 lastSeriesKey = seriesChannel.key();
                 lastSeasonNumber = season.number;
+                PlaylistHolder.parentChannel = seriesChannel;
                 PlaylistHolder.channels = new ArrayList<>(
                         java.util.Collections.singletonList(chosen));
                 PlaylistHolder.index = 0;
-                store.addRecent(chosen);
+                store.addRecent(chosen, seriesChannel);
                 startActivity(new Intent(this, PlayerActivity.class));
             });
             return;
@@ -4604,9 +4957,10 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Ouverture de "
                 + SeriesSeasons.episodeLabel(ep, seriesChannel.name) + "…",
                 Toast.LENGTH_SHORT).show();
+        PlaylistHolder.parentChannel = seriesChannel;
         PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
         PlaylistHolder.index = pos;
-        store.addRecent(ep);
+        store.addRecent(ep, seriesChannel);
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -4760,6 +5114,8 @@ public class MainActivity extends Activity {
         replay.tvgId = channel.tvgId;
         replay.sourceId = channel.sourceId;
         replay.vod = true;
+        // URL catchup unique : ni favori, ni récent, ni reprise.
+        replay.transientPlayback = true;
         return replay;
     }
 
@@ -4775,6 +5131,7 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
         List<Channel> single = new ArrayList<>();
         single.add(channel);
+        PlaylistHolder.parentChannel = null;
         PlaylistHolder.channels = single;
         PlaylistHolder.index = 0;
         startActivity(new Intent(this, PlayerActivity.class));
@@ -6240,7 +6597,8 @@ public class MainActivity extends Activity {
                 "Personne d'autre n'a accès à l'application ni aux données saisies.\n\n"
                 + "• Aucun compte, aucun serveur à nous, aucune publicité, "
                 + "aucun outil de mesure ou de tracking.\n"
-                + "• Tes sources, identifiants Xtream, favoris et récents restent "
+                + "• Tes sources, identifiants Xtream, favoris, récents et "
+                + "positions de reprise des films/épisodes restent "
                 + "uniquement sur cet appareil, dans un stockage chiffré "
                 + "(clé Android Keystore). Ils ne sont jamais affichés après saisie "
                 + "et ne sont pas inclus dans les sauvegardes Android. "
@@ -6293,21 +6651,108 @@ public class MainActivity extends Activity {
                 return out;
             }
             case "favoris":
-                return resolve(store.favorites());
+                return resolve(store.favoritesForSource(
+                        activeSourceId()));
             case "recents":
-                return resolve(store.recents());
+                return resolve(store.recentsForSource(
+                        activeSourceId()));
             default:
                 return live;
         }
     }
 
+    /** Résout favoris/récents de la source active, dédoublonnés.
+     *  Un élément absent du catalogue chargé (épisode Xtream,
+     *  catalogue pas encore complet) est reconstruit depuis son
+     *  id fournisseur — jamais depuis une URL stockée. */
     private List<Channel> resolve(List<Store.Entry> entries) {
         List<Channel> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
         for (Store.Entry e : entries) {
-            Channel c = channelByKey.get(e.key);
-            if (c != null) out.add(c);
+            Channel c = resolveEntry(e);
+            if (c != null && seen.add(c.key())) out.add(c);
         }
         return out;
+    }
+
+    private Channel resolveEntry(Store.Entry e) {
+        if (e == null || active == null
+                || !active.id.equals(e.sourceId)) {
+            return null;
+        }
+        Channel c = channelByKey.get(e.key);
+        if (c != null) return c;
+        return reconstructEntry(e);
+    }
+
+    /** Reconstruction sans URL stockée : id Xtream + extension,
+     *  ou identifiant Internet Archive. La clé reconstruite
+     *  doit égaler la clé enregistrée (identité stable) ; sinon
+     *  l'entrée est ignorée plutôt que dupliquée. */
+    private Channel reconstructEntry(Store.Entry e) {
+        Channel c = new Channel();
+        c.name = e.name;
+        c.logo = e.logo;
+        c.group = e.group;
+        c.sourceId = e.sourceId;
+        c.streamId = e.streamId;
+        c.seriesId = e.seriesId;
+        c.archiveId = e.archiveId;
+        c.groupKey = e.groupKey;
+        c.seasonNumber = e.season;
+        c.episodeNumber = e.episode;
+        if (e.durationMs > 0) {
+            c.durationSeconds = (int) (e.durationMs / 1000L);
+        }
+        String ext = e.ext == null || e.ext.isEmpty() ? "mp4" : e.ext;
+        if (!e.archiveId.isEmpty()) {
+            if (Library.KIND_SERIES.equals(e.kind)) {
+                c.series = true;
+            } else if (Library.KIND_EPISODE.equals(e.kind)) {
+                c.series = true;
+                c.url = InternetArchive.downloadUrl(
+                        e.archiveId, e.streamId);
+            } else {
+                c.vod = true;
+                if (!e.streamId.isEmpty()) {
+                    c.url = InternetArchive.downloadUrl(
+                            e.archiveId, e.streamId);
+                }
+            }
+        } else if ("xtream".equals(active.type)) {
+            switch (e.kind == null ? "" : e.kind) {
+                case Library.KIND_SERIES:
+                    if (e.seriesId.isEmpty()) return null;
+                    c.series = true;
+                    break;
+                case Library.KIND_EPISODE:
+                    if (e.streamId.isEmpty()) return null;
+                    c.series = true;
+                    c.url = XtreamUrls.seriesEpisodeUrl(active.server,
+                            active.username, active.password,
+                            e.streamId, ext);
+                    break;
+                case Library.KIND_FILM:
+                    if (e.streamId.isEmpty()) return null;
+                    c.vod = true;
+                    c.url = XtreamUrls.vodStreamUrl(active.server,
+                            active.username, active.password,
+                            e.streamId, ext);
+                    break;
+                default:
+                    if (e.streamId.isEmpty()) return null;
+                    c.url = XtreamUrls.liveStreamUrl(active.server,
+                            active.username, active.password,
+                            e.streamId);
+                    c.altUrl = XtreamUrls.liveStreamAltUrl(
+                            active.server, active.username,
+                            active.password, e.streamId);
+                    break;
+            }
+        } else {
+            return null;
+        }
+        return c.key().equals(e.key) ? c : null;
     }
 
     private void refreshCategories() {
@@ -6407,6 +6852,16 @@ public class MainActivity extends Activity {
                 filtered.add(c);
             }
         }
+        // Dédoublonnage (même flux répété par le fournisseur) puis
+        // filtre « Favoris seulement » de la section (1.6.20).
+        filtered = Library.dedupe(filtered);
+        if (favoritesOnlyCurrent()) {
+            java.util.Set<String> keys = "series".equals(tab)
+                    ? seriesFavoriteContainerKeys()
+                    : store.favoriteKeysForSource(activeSourceId());
+            filtered = Library.filterFavorites(filtered, keys);
+        }
+        updateFavoritesFilterButton();
         // Rendu borné : on n'affiche qu'une page à la fois, bouton
         // « Afficher plus » pour la suite (gros catalogues fluides).
         int total = filtered.size();
@@ -6496,10 +6951,19 @@ public class MainActivity extends Activity {
                         : "Aucune série ne correspond à la recherche ou aux filtres.");
             } else if ("replay".equals(tab)) {
                 statusView.setText("Aucune chaîne avec replay dans cette source.");
+            } else if (favoritesOnlyCurrent()) {
+                statusView.setText("Aucun favori dans cette section "
+                        + "pour cette source. Touche ☆ sur un élément "
+                        + "pour l'ajouter, ou désactive le filtre "
+                        + "« Favoris ».");
             } else if ("favoris".equals(tab)) {
-                statusView.setText("Aucun favori pour l'instant. Appui long sur une chaîne pour l'ajouter.");
+                statusView.setText("Aucun favori pour cette source. "
+                        + "Touche ☆ sur une chaîne, un film ou une "
+                        + "série pour l'ajouter.");
             } else if ("recents".equals(tab)) {
-                statusView.setText("Aucun élément récent pour l'instant.");
+                statusView.setText("Aucun élément récent pour cette "
+                        + "source. Les films et épisodes commencés "
+                        + "apparaîtront ici avec leur reprise.");
             }
         }
         syncPhoneStatusVisibility();
@@ -6571,6 +7035,7 @@ public class MainActivity extends Activity {
         }
         Toast.makeText(this, "Ouverture de " + chosen.name + "…",
                 Toast.LENGTH_SHORT).show();
+        PlaylistHolder.parentChannel = null;
         PlaylistHolder.channels = new ArrayList<>(displayed);
         PlaylistHolder.index = pos;
         store.addRecent(chosen);
@@ -6937,6 +7402,10 @@ public class MainActivity extends Activity {
                     sb.append(nowNext);
                 }
             }
+            if (channel.isFavoriteable() && store.isFavorite(channel)) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append("★ Favori");
+            }
             previewMeta.setText(sb.toString());
             previewLogo.setImageBitmap(null);
             previewLogo.setBackgroundColor(PANEL);
@@ -6945,6 +7414,7 @@ public class MainActivity extends Activity {
             }
         }
         previewStatus.setText(status == null ? "" : status);
+        updatePreviewFavoriteButton(channel);
     }
 
     // --------------------------------- Rangées Films/Séries (refonte)
@@ -6977,6 +7447,10 @@ public class MainActivity extends Activity {
             if (v == catalogRowsLayout) { hadFocus = true; break; }
             if (!(v.getParent() instanceof View)) break;
         }
+        final int savedScrollY = preserveCatalogScrollOnce
+                && catalogScroll != null
+                ? catalogScroll.getScrollY() : 0;
+        preserveCatalogScrollOnce = false;
         catalogRowsLayout.removeAllViews();
         posterSlots.clear();
         catalogCardByKey.clear();
@@ -6985,8 +7459,9 @@ public class MainActivity extends Activity {
                 ? "Résultats pour « " + query + " »"
                 : !category.isEmpty() ? category : null;
         pendingCatalogRows = CatalogRows.build(displayed,
-                catalogTypeOnly(resolve(store.favorites())),
-                catalogTypeOnly(resolve(store.recents())),
+                catalogTypeOnly(resolve(store.favoritesForSource(
+                        activeSourceId()))),
+                catalogTypeOnly(catalogRecents()),
                 singleTitle, posterPolicy.maxSpecial,
                 posterPolicy.maxCategory, posterPolicy.maxSingle);
         builtCatalogRows = 0;
@@ -7021,6 +7496,10 @@ public class MainActivity extends Activity {
         // Premier affichage : uniquement les affiches visibles.
         if (catalogScroll != null) {
             catalogScroll.post(this::requestVisiblePosters);
+            if (savedScrollY > 0) {
+                catalogScroll.post(() -> catalogScroll.scrollTo(
+                        0, savedScrollY));
+            }
         }
     }
 
@@ -7235,7 +7714,7 @@ public class MainActivity extends Activity {
         bg.setCornerRadius(dp(8));
         card.setBackground(bg);
         ImageView poster = new ImageView(this);
-        poster.setLayoutParams(new LinearLayout.LayoutParams(
+        poster.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(metrics.posterHeightDp)));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -7247,7 +7726,39 @@ public class MainActivity extends Activity {
         PosterSlot slot = new PosterSlot(channel, card, poster,
                 scroller, rowIndex);
         posterSlots.add(slot);
-        card.addView(poster);
+        // Étoile favori visible sur l'affiche (1.6.20) : tactile
+        // 48 dp, jamais focusable (le D-pad garde la carte ;
+        // télécommande = bouton hero, appui long OK, ou touche
+        // Favoris/Jaune/F).
+        FrameLayout posterWrap = new FrameLayout(this);
+        posterWrap.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(metrics.posterHeightDp)));
+        posterWrap.addView(poster);
+        if (channel.isFavoriteable()) {
+            boolean fav = store.isFavorite(channel);
+            TextView star = new TextView(this);
+            star.setText(fav ? "★" : "☆");
+            star.setTextSize(24);
+            star.setTextColor(fav ? ACCENT : TEXT);
+            star.setGravity(Gravity.CENTER);
+            star.setBackgroundColor(0xAA101418);
+            star.setMinWidth(dp(48));
+            star.setMinHeight(dp(48));
+            star.setFocusable(false);
+            star.setFocusableInTouchMode(false);
+            star.setClickable(true);
+            star.setContentDescription(favoriteButtonLabel(channel)
+                    + " : " + channel.name);
+            FrameLayout.LayoutParams starLp =
+                    new FrameLayout.LayoutParams(dp(48), dp(48));
+            starLp.gravity = Gravity.TOP | Gravity.END;
+            star.setLayoutParams(starLp);
+            star.setOnClickListener(
+                    v -> toggleFavoriteUi(channel, null));
+            posterWrap.addView(star);
+        }
+        card.addView(posterWrap);
         TextView name = makeLabel(channel.name,
                 metrics.compact ? 12 : 13, TEXT);
         // Boîtier : une ligne (titre complet dans le hero réduit),
@@ -7308,12 +7819,7 @@ public class MainActivity extends Activity {
             if (pos >= 0) playAt(pos);
         });
         card.setOnLongClickListener(v -> {
-            if (channel.isFavoriteable()) {
-                store.toggleFavorite(channel);
-                refreshList();
-                Toast.makeText(this, "Favoris mis à jour",
-                        Toast.LENGTH_SHORT).show();
-            }
+            toggleFavoriteUi(channel, null);
             return true;
         });
         return card;
@@ -7331,6 +7837,12 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append("  •  ");
             sb.append("★");
         }
+        String resume = Library.isSeriesContainer(c)
+                ? seriesResumeLabel(c) : resumeLabel(c);
+        if (!resume.isEmpty()) {
+            if (sb.length() > 0) sb.append("  •  ");
+            sb.append(resume);
+        }
         return sb.toString();
     }
 
@@ -7339,6 +7851,8 @@ public class MainActivity extends Activity {
      *  get_series) ne fournissent pas de synopsis dans les données
      *  chargées ; on affiche les métadonnées disponibles. */
     private void updateHero(Channel channel) {
+        heroChannel = channel;
+        updateHeroFavoriteButton();
         if (heroTitle == null || isPhoneLayout()) return;
         if (channel == null) {
             heroTitle.setText("");
@@ -7375,10 +7889,15 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append("  •  ");
             sb.append("★ Favori");
         }
+        String resume = Library.isSeriesContainer(channel)
+                ? seriesResumeLabel(channel) : resumeLabel(channel);
+        if (!resume.isEmpty()) {
+            sb.append("\n").append(resume);
+        }
         sb.append("\n").append("series".equals(tab)
                 ? "OK/clic : saisons et épisodes"
                 : "OK/clic : lecture plein écran")
-                .append("  •  Appui long : favori");
+                .append("  •  Étoile/bouton/touche Favoris : favori");
         heroMeta.setText(sb.toString());
         heroPoster.setBackgroundColor(PANEL);
         heroPosterUrl = channel.logo == null ? "" : channel.logo;
@@ -7513,6 +8032,14 @@ public class MainActivity extends Activity {
             sub.setText(sb.toString());
             sub.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
 
+            String resume = Library.isSeriesContainer(c)
+                    ? seriesResumeLabel(c) : resumeLabel(c);
+            if (!resume.isEmpty()) {
+                if (sb.length() > 0) sb.append("  •  ");
+                sb.append(resume);
+                sub.setText(sb.toString());
+                sub.setVisibility(View.VISIBLE);
+            }
             if ("replay".equals(tab) && c.hasReplay()) {
                 if (sb.length() > 0) sb.append("  •  ");
                 sb.append("Replay ").append(c.replayDays()).append(" j");
@@ -7532,16 +8059,18 @@ public class MainActivity extends Activity {
             star.setVisibility(c.isFavoriteable()
                     ? View.VISIBLE : View.INVISIBLE);
             star.setTextColor(fav ? ACCENT : MUTED);
-            star.setContentDescription(fav ? "Favori" : "Non favori");
+            star.setGravity(Gravity.CENTER);
+            star.setMinWidth(dp(48));
+            star.setMinHeight(dp(48));
+            star.setContentDescription(favoriteButtonLabel(c)
+                    + " : " + c.name);
 
-            // Correctif 1.1.1 (clic mort) : aucun descendant focusable
-            // ou cliquable dans la ligne. Avant, l'étoile focusable +
-            // cliquable empêchait onItemClick de la ListView de se
-            // déclencher : toucher une chaîne/un film/une série ne
-            // faisait rien. L'étoile n'est plus qu'un indicateur ;
-            // le favori se bascule par appui long sur la ligne.
-            // Clic explicite sur toute la ligne (tactile) en plus de
-            // onItemClick (D-pad/télécommande), anti-double dans playAt.
+            // Étoile tactile visible (1.6.20), mais jamais
+            // focusable : le correctif 1.1.1 (étoile focusable =
+            // clic mort) reste respecté pour le D-pad, la ligne
+            // garde son clic explicite tactile + onItemClick
+            // télécommande, et le toucher sur l'étoile seule
+            // bascule le favori sans lancer la lecture.
             row.setDescendantFocusability(
                     ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             row.setFocusable(false);
@@ -7552,17 +8081,20 @@ public class MainActivity extends Activity {
             sub.setFocusable(false);
             sub.setClickable(false);
             star.setFocusable(false);
-            star.setClickable(false);
-            star.setOnClickListener(null);
+            star.setFocusableInTouchMode(false);
             final int rowPos = pos;
+            star.setClickable(c.isFavoriteable());
+            star.setOnClickListener(c.isFavoriteable()
+                    ? v -> {
+                        if (rowPos < displayed.size()) {
+                            toggleFavoriteUi(displayed.get(rowPos),
+                                    null);
+                        }
+                    } : null);
             row.setOnClickListener(v -> onRowTap(rowPos));
             row.setOnLongClickListener(v -> {
-                if (rowPos < displayed.size()
-                        && displayed.get(rowPos).isFavoriteable()) {
-                    store.toggleFavorite(displayed.get(rowPos));
-                    refreshList();
-                    Toast.makeText(MainActivity.this,
-                            "Favoris mis à jour", Toast.LENGTH_SHORT).show();
+                if (rowPos < displayed.size()) {
+                    toggleFavoriteUi(displayed.get(rowPos), null);
                 }
                 return true;
             });

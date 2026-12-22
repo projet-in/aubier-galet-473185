@@ -15,6 +15,9 @@ public final class PlaylistHolder {
     public static int index = 0;
     public static ExoPlayer handoffPlayer;
     public static String handoffKey = "";
+    /** Série parente des épisodes en lecture (récents/reprise
+     *  rattachés à la série), null hors épisodes. */
+    public static Channel parentChannel;
 
     private PlaylistHolder() {}
 }

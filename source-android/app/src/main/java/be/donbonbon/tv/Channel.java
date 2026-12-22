@@ -56,6 +56,9 @@ public class Channel {
     /** Item Internet Archive sans marqueur d'épisode : peut contenir
      *  plusieurs fichiers épisodes, résolus paresseusement à l'ouverture. */
     public boolean archivePack = false;
+    /** Lecture ponctuelle (replay/catchup) : URL unique, jamais
+     *  en favori, jamais en récents, pas de reprise (1.6.20). */
+    public boolean transientPlayback = false;
 
     private static final char[] HEX =
             "0123456789abcdef".toCharArray();
@@ -104,10 +107,15 @@ public class Channel {
     /** Clé stable et non réversible (hash) pour favoris/récents :
      *  ne contient pas l'URL en clair. Mise en cache (optimisation 1.1.0 :
      *  avant, le hash était recalculé à chaque ligne affichée). */
-    /** Favori possible : flux direct, ou item Internet Archive
-     *  dont l'URL sera résolue à l'ouverture. */
+    /** Favori possible : flux direct/film/épisode, item Internet
+     *  Archive dont l'URL sera résolue à l'ouverture, série
+     *  regroupée, ou conteneur série Xtream (sans URL propre,
+     *  identité = seriesId — 1.6.20 : avant, une série Xtream
+     *  ne pouvait pas être mise en favori). */
     public boolean isFavoriteable() {
-        return !url.isEmpty() || !archiveId.isEmpty() || groupedSeries;
+        if (transientPlayback) return false;
+        return !url.isEmpty() || !archiveId.isEmpty() || groupedSeries
+                || (series && !seriesId.isEmpty());
     }
 
     public String key() {

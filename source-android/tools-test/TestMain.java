@@ -13,6 +13,7 @@ import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.Catchup;
 import be.donbonbon.tv.Channel;
+import be.donbonbon.tv.Library;
 import be.donbonbon.tv.Epg;
 import be.donbonbon.tv.FreeSource;
 import be.donbonbon.tv.InternetArchive;
@@ -84,6 +85,7 @@ public class TestMain {
         testAuthSimulation1613();
         testVideoLayout();
         testSafeStartupBoitier1618();
+        testLibraryFavorisRecents1620();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -1396,7 +1398,7 @@ public class TestMain {
      * Régression 1.1.0 : l'étoile focusable/cliquable dans chaque ligne
      * empêchait onItemClick (chaînes/films/séries : « rien ne se
      * passe »). Vérification structurelle du code source : descendants
-     * bloqués, étoile indicateur non cliquable, clic explicite de ligne,
+     * bloqués, étoile tactile non focusable (1.6.20), clic explicite de ligne,
      * retour visible et validation d'URL avant lecture.
      */
     private static void testClickFixStructure() throws IOException {
@@ -1406,10 +1408,11 @@ public class TestMain {
                 "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
         check("Clic: descendants de ligne bloqués (FOCUS_BLOCK_DESCENDANTS)",
                 main.contains("FOCUS_BLOCK_DESCENDANTS"));
-        check("Clic: étoile non focusable et non cliquable",
+        check("Clic: étoile tactile mais jamais focusable (1.6.20)",
                 main.contains("star.setFocusable(false)")
-                        && main.contains("star.setClickable(false)")
-                        && main.contains("star.setOnClickListener(null)"));
+                        && main.contains("star.setFocusableInTouchMode(false)")
+                        && main.contains("star.setClickable(c.isFavoriteable())")
+                        && main.contains("toggleFavoriteUi(displayed.get(rowPos)"));
         check("Clic: aucun descendant focusable réintroduit",
                 !main.contains("star.setFocusable(true)")
                         && !main.contains("row.setFocusable(true)"));
@@ -3742,5 +3745,166 @@ public class TestMain {
                         && main.contains("sur-sequentiel-sans-cache-affiche"));
         check("Boîtier 1.6.18: MAJ différée pendant arrière-plan",
                 main.contains("loadGate.isBackground()"));
+    }
+
+    // ----------------- Favoris / récents / reprise (1.6.20)
+
+    private static Channel libChannel(String name, String url,
+                                      String sourceId) {
+        Channel c = new Channel(name, url, "", "Groupe", "");
+        c.sourceId = sourceId;
+        return c;
+    }
+
+    private static void testLibraryFavorisRecents1620() throws IOException {
+        // Types : direct / film / série conteneur / épisode.
+        Channel live = libChannel("Chaîne",
+                "https://exemple.invalid/live/1.m3u8", "src-a");
+        Channel film = libChannel("Film",
+                "https://exemple.invalid/movie/2.mkv", "src-a");
+        film.vod = true;
+        Channel seriesXtream = new Channel();
+        seriesXtream.name = "Série Xtream";
+        seriesXtream.series = true;
+        seriesXtream.seriesId = "42";
+        seriesXtream.sourceId = "src-a";
+        Channel episode = libChannel("Série — S1E2",
+                "https://exemple.invalid/series/7.mp4", "src-a");
+        episode.series = true;
+        episode.seriesId = "42";
+        episode.streamId = "7";
+        check("Library: types direct/film/série/épisode",
+                Library.KIND_DIRECT.equals(Library.kindOf(live))
+                        && Library.KIND_FILM.equals(Library.kindOf(film))
+                        && Library.KIND_SERIES.equals(
+                                Library.kindOf(seriesXtream))
+                        && Library.KIND_EPISODE.equals(
+                                Library.kindOf(episode)));
+        check("Library: série Xtream sans URL enfin favorisable",
+                seriesXtream.isFavoriteable()
+                        && seriesXtream.key().length() == 32);
+        Channel replay = libChannel("Replay",
+                "https://exemple.invalid/timeshift/1.ts", "src-a");
+        replay.vod = true;
+        replay.transientPlayback = true;
+        check("Library: replay transitoire ni favori ni reprise",
+                !replay.isFavoriteable()
+                        && !Library.isResumable(replay));
+        check("Library: reprise film/épisode seulement",
+                Library.isResumable(film) && Library.isResumable(episode)
+                        && !Library.isResumable(live)
+                        && !Library.isResumable(seriesXtream));
+
+        // Persistance par source : même flux, deux sources = deux clés.
+        Channel filmAutreSource = libChannel("Film",
+                "https://exemple.invalid/movie/2.mkv", "src-b");
+        filmAutreSource.vod = true;
+        check("Library: clé par source (pas de fuite entre sources)",
+                !film.key().equals(filmAutreSource.key()));
+
+        // Dédoublonnage : doublon exact retiré, autre qualité gardée.
+        Channel filmDoublon = libChannel("Film (copie)",
+                "https://exemple.invalid/movie/2.mkv", "src-a");
+        filmDoublon.vod = true;
+        Channel filmAutreQualite = libChannel("Film 4K",
+                "https://exemple.invalid/movie/3.mkv", "src-a");
+        filmAutreQualite.vod = true;
+        List<Channel> deduped = Library.dedupe(java.util.Arrays.asList(
+                film, filmDoublon, filmAutreQualite, live, film));
+        check("Library: dédoublonnage par clé, ordre conservé",
+                deduped.size() == 3 && deduped.get(0) == film
+                        && deduped.get(1) == filmAutreQualite
+                        && deduped.get(2) == live);
+
+        // Filtre Favoris d'une section.
+        java.util.Set<String> favKeys = new HashSet<>(
+                java.util.Arrays.asList(film.key(), live.key()));
+        List<Channel> onlyFavs = Library.filterFavorites(
+                java.util.Arrays.asList(live, filmAutreQualite, film,
+                        filmDoublon), favKeys);
+        check("Library: filtre favoris section, sans doublon",
+                onlyFavs.size() == 2 && onlyFavs.get(0) == live
+                        && onlyFavs.get(1) == film);
+        check("Library: filtre favoris vide = liste vide",
+                Library.filterFavorites(
+                        java.util.Arrays.asList(film),
+                        new HashSet<>()).isEmpty());
+
+        // Reprise : seuils début / milieu / quasi terminé.
+        long hour = 3_600_000L;
+        check("Reprise: trop tôt = début",
+                Library.resumePositionMs(5_000, hour) == 0
+                        && Library.resumePositionMs(14_999, hour) == 0);
+        check("Reprise: milieu = position conservée",
+                Library.resumePositionMs(1_800_000, hour) == 1_800_000);
+        check("Reprise: quasi terminé = début",
+                Library.resumePositionMs(hour - 30_000, hour) == 0
+                        && Library.resumePositionMs(
+                                hour * 96 / 100, hour) == 0
+                        && Library.isFinished(hour - 30_000, hour));
+        check("Reprise: durée inconnue = position si assez avancée",
+                Library.resumePositionMs(600_000, 0) == 600_000
+                        && Library.shouldSaveProgress(600_000, 0)
+                        && !Library.shouldSaveProgress(5_000, 0));
+        check("Reprise: libellés et pourcentage",
+                "23 min".equals(Library.formatPosition(23 * 60_000L))
+                        && "1 h 05".equals(Library.formatPosition(
+                                65 * 60_000L))
+                        && Library.progressPercent(1_800_000, hour) == 50
+                        && Library.progressPercent(1000, 0) == -1);
+        check("Library: extension flux sans paramètres",
+                "mkv".equals(Library.extensionOf(
+                        "https://exemple.invalid/movie/2.MKV?x=1"))
+                        && Library.extensionOf(
+                                "https://exemple.invalid/movie/2")
+                                .isEmpty());
+
+        // Structure UI : étoiles tactiles, boutons visibles,
+        // filtre par section, touche télécommande, lecteur.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        String store = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Store.java"));
+        check("Favoris UI: filtre par section Direct/Films/Séries",
+                main.contains("favoritesFilterButton")
+                        && main.contains("toggleFavoritesFilter()")
+                        && main.contains("favoritesOnlyCurrent()")
+                        && main.contains("seriesFavoriteContainerKeys()"));
+        check("Favoris UI: étoile carte + bouton hero + aperçu",
+                main.contains("posterWrap.addView(star)")
+                        && main.contains("heroFavoriteButton")
+                        && main.contains("previewFavoriteButton")
+                        && main.contains("favoriteButtonLabel(seriesChannel)"));
+        check("Favoris UI: touche télécommande Favoris/Jaune/F",
+                main.contains("KEYCODE_BOOKMARK")
+                        && main.contains("KEYCODE_PROG_YELLOW")
+                        && player.contains("KEYCODE_BOOKMARK"));
+        check("Favoris UI: menu latéral Favoris/Récents",
+                main.contains("{\"favoris\", \"★ Favoris\"}")
+                        && main.contains("{\"recents\", \"◷ Récents\"}"));
+        check("Récents: par source, dédoublonnés, plafonds par source",
+                store.contains("favoritesForSource")
+                        && store.contains("recentsForSource")
+                        && store.contains("MAX_RECENTS_PER_SOURCE")
+                        && main.contains("Library.dedupe(filtered)"));
+        check("Récents: reconstruction épisode Xtream sans URL stockée",
+                main.contains("reconstructEntry")
+                        && main.contains("XtreamUrls.seriesEpisodeUrl")
+                        && store.contains("parentKey"));
+        check("Reprise lecteur: seek, sauvegarde, début, fin",
+                player.contains("store.resumePositionMs(c)")
+                        && player.contains("saveCurrentProgress()")
+                        && player.contains("restartFromBeginning()")
+                        && player.contains("store.clearProgress(c)")
+                        && player.contains("progressSaver"));
+        check("Reprise affichage: cartes, lignes, épisodes, détail",
+                main.contains("resumeLabel(c)")
+                        && main.contains("seriesResumeLabel(c)")
+                        && main.contains("resumeLabel(ep)"));
     }
 }

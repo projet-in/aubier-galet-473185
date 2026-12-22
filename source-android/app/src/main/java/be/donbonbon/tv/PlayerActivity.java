@@ -3,6 +3,8 @@ package be.donbonbon.tv;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -45,6 +47,23 @@ public class PlayerActivity extends Activity {
     private boolean triedAlt;
     private boolean audioWarned;
     private Tracks lastTracks;
+    // Favoris / récents / reprise (1.6.20 / 1.7.17).
+    private Store store;
+    private Button favoriteButton;
+    private Button restartButton;
+    private long pendingSeekMs = 0;
+    private long playStartedAtMs = 0;
+    private String lastRecentKey = "";
+    private final Handler progressHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable progressSaver = new Runnable() {
+        @Override
+        public void run() {
+            saveCurrentProgress();
+            updateRestartButton();
+            progressHandler.postDelayed(this, 5000);
+        }
+    };
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -54,6 +73,11 @@ public class PlayerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        try {
+            store = new Store(this);
+        } catch (Throwable ignored) {
+            store = null;
+        }
         channels = PlaylistHolder.channels;
         index = PlaylistHolder.index;
         if (channels == null || channels.isEmpty()) {
@@ -116,6 +140,17 @@ public class PlayerActivity extends Activity {
         titleView.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(titleView);
+
+        favoriteButton = overlayButton("☆ Favori");
+        favoriteButton.setOnClickListener(v -> toggleFavorite());
+        top.addView(favoriteButton);
+
+        restartButton = overlayButton("↺ Début");
+        restartButton.setContentDescription(
+                "Repartir du début et effacer la reprise");
+        restartButton.setVisibility(View.GONE);
+        restartButton.setOnClickListener(v -> restartFromBeginning());
+        top.addView(restartButton);
 
         Button audio = overlayButton("Audio");
         audio.setContentDescription("Piste et sortie audio");
@@ -181,6 +216,8 @@ public class PlayerActivity extends Activity {
 
         setContentView(root);
         hideSystemUi();
+        updateFavoriteButton();
+        progressHandler.postDelayed(progressSaver, 5000);
         try {
             if (!adoptPreviewPlayer()) {
                 initPlayer();
@@ -244,6 +281,8 @@ public class PlayerActivity extends Activity {
         }
         player = handoff;
         titleView.setText(current.name);
+        noteRecent(current);
+        updateFavoriteButton();
         loadingText.setText("Chargement de " + current.name + "…");
         loadingLayout.setVisibility(
                 player.getPlaybackState() == Player.STATE_READY
@@ -272,6 +311,11 @@ public class PlayerActivity extends Activity {
                     loadingLayout.setVisibility(View.GONE);
                 } else if (state == Player.STATE_BUFFERING) {
                     loadingLayout.setVisibility(View.VISIBLE);
+                } else if (state == Player.STATE_ENDED) {
+                    // Terminé : pas de reprise au prochain lancement.
+                    Channel c = channels.get(index);
+                    if (store != null) store.clearProgress(c);
+                    updateRestartButton();
                 }
             }
 
@@ -307,8 +351,13 @@ public class PlayerActivity extends Activity {
             public void onPlayerError(PlaybackException error) {
                 Channel c = channels.get(index);
                 if (!triedAlt && c.altUrl != null && !c.altUrl.isEmpty()) {
-                    // Repli automatique .m3u8 -> .ts (sources Xtream)
+                    // Repli automatique .m3u8 -> .ts (sources Xtream),
+                    // à la même position pour un film/épisode.
                     triedAlt = true;
+                    if (Library.isResumable(c) && player != null) {
+                        pendingSeekMs = Math.max(0,
+                                player.getCurrentPosition());
+                    }
                     playUrl(c.altUrl);
                     return;
                 }
@@ -352,6 +401,18 @@ public class PlayerActivity extends Activity {
         if (!keepAlt) triedAlt = false;
         Channel c = channels.get(index);
         titleView.setText(c.name);
+        noteRecent(c);
+        updateFavoriteButton();
+        // Reprise film/épisode à la position enregistrée.
+        pendingSeekMs = store == null ? 0 : store.resumePositionMs(c);
+        playStartedAtMs = System.currentTimeMillis();
+        if (pendingSeekMs > 0) {
+            Toast.makeText(this, "▶ Reprise à "
+                    + Library.formatPosition(pendingSeekMs)
+                    + " — « ↺ Début » pour repartir du début",
+                    Toast.LENGTH_LONG).show();
+        }
+        updateRestartButton();
         errorLayout.setVisibility(View.GONE);
         loadingText.setText("Chargement de " + c.name + "…");
         loadingLayout.setVisibility(View.VISIBLE);
@@ -368,10 +429,114 @@ public class PlayerActivity extends Activity {
         audioWarned = false;
         // Nouveau flux : volume plein, forçage de piste précédent effacé.
         PlayerAudio.configure(this, player);
-        player.setMediaItem(MediaItem.fromUri(url));
+        if (pendingSeekMs > 0) {
+            player.setMediaItem(MediaItem.fromUri(url), pendingSeekMs);
+            pendingSeekMs = 0;
+        } else {
+            player.setMediaItem(MediaItem.fromUri(url));
+        }
         player.prepare();
         PlayerAudio.ensureAudible(player);
         player.setPlayWhenReady(true);
+    }
+
+    // ------------------- Favoris / récents / reprise (1.6.20)
+
+    private void noteRecent(Channel c) {
+        if (store == null || c == null || c.transientPlayback) return;
+        if (c.key().equals(lastRecentKey)) return;
+        lastRecentKey = c.key();
+        try {
+            store.addRecent(c, PlaylistHolder.parentChannel);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void updateFavoriteButton() {
+        if (favoriteButton == null || channels == null
+                || channels.isEmpty()) return;
+        Channel c = channels.get(index);
+        boolean show = store != null && c.isFavoriteable();
+        favoriteButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            boolean fav = store.isFavorite(c);
+            // Smartphone étroit : étoile seule pour ne pas
+            // écraser la barre du lecteur ; libellé complet
+            // sur boîtier/tablette (description toujours complète).
+            boolean narrow = getResources().getConfiguration()
+                    .screenWidthDp < 600;
+            favoriteButton.setText(narrow
+                    ? (fav ? "★" : "☆")
+                    : (fav ? "★ Favori" : "☆ Favori"));
+            favoriteButton.setContentDescription((fav
+                    ? "Retirer des favoris : "
+                    : "Ajouter aux favoris : ") + c.name);
+        }
+    }
+
+    private void toggleFavorite() {
+        if (store == null || channels == null || channels.isEmpty()) {
+            return;
+        }
+        Channel c = channels.get(index);
+        if (!c.isFavoriteable()) return;
+        boolean now = store.toggleFavorite(
+                c, PlaylistHolder.parentChannel);
+        Toast.makeText(this, (now
+                ? "★ Ajouté aux favoris : "
+                : "☆ Retiré des favoris : ") + c.name,
+                Toast.LENGTH_SHORT).show();
+        updateFavoriteButton();
+    }
+
+    private void updateRestartButton() {
+        if (restartButton == null || channels == null
+                || channels.isEmpty()) return;
+        Channel c = channels.get(index);
+        long pos = player == null ? 0 : player.getCurrentPosition();
+        boolean show = Library.isResumable(c)
+                && (pos >= Library.RESUME_MIN_MS
+                        || (store != null
+                                && store.resumePositionMs(c) > 0));
+        restartButton.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void restartFromBeginning() {
+        if (channels == null || channels.isEmpty()) return;
+        Channel c = channels.get(index);
+        if (store != null) store.clearProgress(c);
+        pendingSeekMs = 0;
+        if (player != null) player.seekTo(0);
+        Toast.makeText(this, "↺ Reparti du début",
+                Toast.LENGTH_SHORT).show();
+        updateRestartButton();
+    }
+
+    /** Sauvegarde la position film/épisode (périodique, pause,
+     *  zapping, sortie). Jamais le direct ni un replay. */
+    private void saveCurrentProgress() {
+        if (store == null || player == null || channels == null
+                || channels.isEmpty()) return;
+        try {
+            if (player.getPlayerError() != null) return;
+            int state = player.getPlaybackState();
+            if (state == Player.STATE_IDLE
+                    || state == Player.STATE_ENDED) return;
+            Channel c = channels.get(index);
+            if (!Library.isResumable(c)) return;
+            long pos = player.getCurrentPosition();
+            // Juste après le lancement, une position encore à 0
+            // ne doit pas effacer la reprise enregistrée.
+            if (pos < Library.SAVE_MIN_MS
+                    && System.currentTimeMillis() - playStartedAtMs
+                            < 3000) {
+                return;
+            }
+            long duration = player.getDuration();
+            store.saveProgress(c, PlaylistHolder.parentChannel,
+                    Math.max(0, pos), duration > 0 ? duration : 0);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** Piste audio (choix manuel) et sortie décodage/stéréo ou
@@ -446,6 +611,7 @@ public class PlayerActivity extends Activity {
 
     private void zap(int delta) {
         if (channels.isEmpty()) return;
+        saveCurrentProgress();
         index = (index + delta + channels.size()) % channels.size();
         PlaylistHolder.index = index;
         playCurrent(false);
@@ -454,6 +620,14 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Touche favori télécommande (Favoris/étoile, jaune, F).
+        if (keyCode == KeyEvent.KEYCODE_BOOKMARK
+                || keyCode == KeyEvent.KEYCODE_STAR
+                || keyCode == KeyEvent.KEYCODE_PROG_YELLOW
+                || keyCode == KeyEvent.KEYCODE_F) {
+            toggleFavorite();
+            return true;
+        }
         // Navigation télécommande / D-pad
         switch (keyCode) {
             case KeyEvent.KEYCODE_CHANNEL_UP:
@@ -492,6 +666,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        saveCurrentProgress();
         try {
             if (player != null) player.pause();
         } catch (Throwable ignored) {
@@ -500,6 +675,8 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        saveCurrentProgress();
+        progressHandler.removeCallbacks(progressSaver);
         super.onDestroy();
         try {
             if (player != null) {

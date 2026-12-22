@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.19 (versionCode 27)
+- Version : 1.6.20 (versionCode 28)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,35 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.20
+
+Favoris, récents et reprise de lecture. Ajout/retrait de favori
+visible partout : étoile tactile sur chaque ligne Direct, chaque
+affiche Films/Séries et chaque épisode, bouton favori dans
+l'aperçu Direct, sur le détail de l'affiche au focus, dans
+l'écran des épisodes (série entière) et dans le lecteur ;
+télécommande : bouton focusable, appui long OK, ou touche
+Favoris/étoile, bouton jaune ou F. Une série Xtream (conteneur
+sans URL) peut enfin être mise en favori. Filtre « ★ Favoris »
+dans chaque section Direct/Films/Séries (mémorisé par section ;
+dans Séries, une série dont un épisode est favori est incluse),
+en plus des écrans Favoris/Récents (menu latéral télécommande
+et menu smartphone). Récents films/séries : les épisodes
+récents rattachent leur série dans la rangée Récents, le
+zapping dans le lecteur alimente aussi les récents. Reprise de
+position films/épisodes : position enregistrée toutes les 5 s
+et à la sortie, reprise automatique au lancement (« ▶ Reprise
+à 23 min » sur les cartes, lignes et épisodes), bouton
+« ↺ Début » dans le lecteur, reprise effacée quand le titre est
+terminé ou quasi terminé ; jamais sur le direct ni le replay.
+Persistance par source (favoris/récents/reprise d'une source
+n'apparaissent pas dans une autre), dédoublonnage par clé
+(même flux répété par le fournisseur affiché une fois),
+reconstruction d'un épisode/film/chaîne Xtream ou d'un item
+Internet Archive depuis son id fournisseur, sans jamais
+stocker d'URL (identifiants) en clair. Installation par-dessus
+sans désinstaller : sources, favoris et récents conservés.
 
 ## Nouveauté 1.6.19
 

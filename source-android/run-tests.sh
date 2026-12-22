@@ -7,6 +7,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$OUT" \
   app/src/main/java/be/donbonbon/tv/Channel.java \
+  app/src/main/java/be/donbonbon/tv/Library.java \
   app/src/main/java/be/donbonbon/tv/CatalogFilter.java \
   app/src/main/java/be/donbonbon/tv/CatalogRows.java \
   app/src/main/java/be/donbonbon/tv/CatalogLayout.java \

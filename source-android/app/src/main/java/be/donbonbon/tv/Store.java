@@ -89,6 +89,20 @@ public final class Store {
         plain.edit().putInt("catalog_year_" + tab, year).apply();
     }
 
+    // ---- Filtre « Favoris seulement » par section (1.6.20) ----
+
+    public boolean favoritesOnly(String tab) {
+        try {
+            return plain.getBoolean("favorites_only_" + tab, false);
+        } catch (ClassCastException e) {
+            return false;
+        }
+    }
+
+    public void setFavoritesOnly(String tab, boolean only) {
+        plain.edit().putBoolean("favorites_only_" + tab, only).apply();
+    }
+
     // ---- Aperçu Direct (1.6.6, non sensible) ----
 
     /** null = jamais réglé : défaut selon la taille d'écran. */
@@ -152,8 +166,13 @@ public final class Store {
                 version == null ? "" : version).apply();
     }
 
-    // ---- Favoris / récents : métadonnées d'affichage + clé hashée,
-    //      jamais d'URL en clair (elle peut contenir des identifiants). ----
+    // ---- Favoris / récents / reprise (1.6.20 / 1.7.17) :
+    //      métadonnées d'affichage + clé hashée + identifiants
+    //      fournisseur non secrets (streamId/seriesId/archiveId),
+    //      jamais d'URL en clair (elle peut contenir les
+    //      identifiants Xtream). Persistance par source : chaque
+    //      entrée porte son sourceId et la clé inclut la source ;
+    //      dédoublonnage par clé à la lecture comme à l'écriture.
 
     public static class Entry {
         public String key = "";
@@ -163,6 +182,21 @@ public final class Store {
         public String sourceId = "";
         public boolean vod = false;
         public long when = 0;
+        // 1.6.20 : type + identité reconstructible sans URL.
+        public String kind = Library.KIND_DIRECT;
+        public String streamId = "";
+        public String seriesId = "";
+        public String archiveId = "";
+        public String groupKey = "";
+        public String ext = "";
+        public int season = -1;
+        public int episode = -1;
+        /** Clé du conteneur série parent (épisode favori/récent :
+         *  rattache l'épisode à sa série dans la section Séries). */
+        public String parentKey = "";
+        // Reprise film/épisode : position et durée connues (ms).
+        public long positionMs = 0;
+        public long durationMs = 0;
     }
 
     private Map<String, Entry> readEntries(String prefKey) {
@@ -180,7 +214,24 @@ public final class Store {
                 e.sourceId = o.optString("sourceId");
                 e.vod = o.optBoolean("vod");
                 e.when = o.optLong("when");
-                if (!e.key.isEmpty()) map.put(e.key, e);
+                e.kind = o.optString("kind",
+                        e.vod ? Library.KIND_FILM : Library.KIND_DIRECT);
+                e.streamId = o.optString("streamId");
+                e.seriesId = o.optString("seriesId");
+                e.archiveId = o.optString("archiveId");
+                e.groupKey = o.optString("groupKey");
+                e.ext = o.optString("ext");
+                e.season = o.optInt("season", -1);
+                e.episode = o.optInt("episode", -1);
+                e.parentKey = o.optString("parentKey");
+                e.positionMs = Math.max(0, o.optLong("positionMs"));
+                e.durationMs = Math.max(0, o.optLong("durationMs"));
+                if (!e.key.isEmpty()) {
+                    // Doublon hérité : la dernière occurrence gagne
+                    // et prend la place la plus récente.
+                    map.remove(e.key);
+                    map.put(e.key, e);
+                }
             }
         } catch (Exception ignored) {}
         return map;
@@ -198,63 +249,248 @@ public final class Store {
                 o.put("sourceId", e.sourceId);
                 o.put("vod", e.vod);
                 o.put("when", e.when);
+                o.put("kind", e.kind);
+                o.put("streamId", e.streamId);
+                o.put("seriesId", e.seriesId);
+                o.put("archiveId", e.archiveId);
+                o.put("groupKey", e.groupKey);
+                o.put("ext", e.ext);
+                o.put("season", e.season);
+                o.put("episode", e.episode);
+                o.put("parentKey", e.parentKey);
+                o.put("positionMs", e.positionMs);
+                o.put("durationMs", e.durationMs);
             } catch (Exception ignored) {}
             arr.put(o);
         }
         crypto.putEncrypted(prefKey, arr.toString());
     }
 
-    private static Entry entryOf(Channel c) {
+    private static Entry entryOf(Channel c, Channel parent) {
         Entry e = new Entry();
         e.key = c.key();
         e.name = c.name;
         e.logo = c.logo;
         e.group = c.group;
-        e.sourceId = c.sourceId;
+        e.sourceId = c.sourceId == null ? "" : c.sourceId;
         e.vod = c.vod;
         e.when = System.currentTimeMillis();
+        e.kind = Library.kindOf(c);
+        e.streamId = c.streamId == null ? "" : c.streamId;
+        e.seriesId = c.seriesId == null ? "" : c.seriesId;
+        e.archiveId = c.archiveId == null ? "" : c.archiveId;
+        e.groupKey = c.groupKey == null ? "" : c.groupKey;
+        e.ext = Library.extensionOf(c.url);
+        e.season = c.seasonNumber;
+        e.episode = c.episodeNumber;
+        e.parentKey = parent != null ? parent.key() : "";
+        if (e.parentKey.isEmpty()
+                && Library.KIND_EPISODE.equals(e.kind)
+                && !e.archiveId.isEmpty() && !e.streamId.isEmpty()) {
+            // Parent Internet Archive : conteneur = item seul.
+            Channel probe = new Channel();
+            probe.series = true;
+            probe.archiveId = e.archiveId;
+            probe.sourceId = e.sourceId;
+            e.parentKey = probe.key();
+        }
+        if (e.parentKey.isEmpty()
+                && Library.KIND_EPISODE.equals(e.kind)
+                && !e.seriesId.isEmpty()) {
+            // Parent Xtream déductible sans le conteneur sous la
+            // main : même identité que la clé du conteneur.
+            Channel probe = new Channel();
+            probe.series = true;
+            probe.seriesId = e.seriesId;
+            probe.sourceId = e.sourceId;
+            e.parentKey = probe.key();
+        }
         return e;
     }
 
-    // Cache mémoire des favoris (optimisation 1.1.0 : avant, chaque ligne
-    // affichée déchiffrait et re-parsait tout le JSON des favoris).
+    // Caches mémoire (une ligne affichée ne déchiffre pas tout le
+    // JSON). reloadFavoritesRecents() après un passage par le lecteur,
+    // qui écrit via sa propre instance de Store.
     private Map<String, Entry> favoritesCache;
+    private Map<String, Entry> recentsCache;
+
+    public void reloadFavoritesRecents() {
+        favoritesCache = null;
+        recentsCache = null;
+    }
 
     private Map<String, Entry> favoritesMap() {
         if (favoritesCache == null) favoritesCache = readEntries(KEY_FAVS);
         return favoritesCache;
     }
 
-    public boolean isFavorite(Channel c) {
-        return favoritesMap().containsKey(c.key());
+    private Map<String, Entry> recentsMap() {
+        if (recentsCache == null) recentsCache = readEntries(KEY_RECENTS);
+        return recentsCache;
     }
 
-    public void toggleFavorite(Channel c) {
+    public boolean isFavorite(Channel c) {
+        return c != null && favoritesMap().containsKey(c.key());
+    }
+
+    /** Bascule le favori ; retourne le nouvel état (true = favori). */
+    public boolean toggleFavorite(Channel c) {
+        return toggleFavorite(c, null);
+    }
+
+    public boolean toggleFavorite(Channel c, Channel parent) {
         Map<String, Entry> map = favoritesMap();
-        if (map.containsKey(c.key())) map.remove(c.key());
-        else map.put(c.key(), entryOf(c));
+        if (map.containsKey(c.key())) {
+            map.remove(c.key());
+            writeEntries(KEY_FAVS, map);
+            return false;
+        }
+        map.put(c.key(), entryOf(c, parent));
         writeEntries(KEY_FAVS, map);
+        return true;
+    }
+
+    /** Favoris de la source active uniquement (ordre d'ajout). */
+    public List<Entry> favoritesForSource(String sourceId) {
+        List<Entry> out = new ArrayList<>();
+        for (Entry e : favoritesMap().values()) {
+            if (sameSource(e, sourceId)) out.add(e);
+        }
+        return out;
     }
 
     public List<Entry> favorites() {
         return new ArrayList<>(favoritesMap().values());
     }
 
-    public void addRecent(Channel c) {
-        Map<String, Entry> map = readEntries(KEY_RECENTS);
-        map.remove(c.key());
-        map.put(c.key(), entryOf(c));
-        // Garder les 50 plus récents
-        while (map.size() > 50) {
-            String first = map.keySet().iterator().next();
-            map.remove(first);
+    /** Clés favorites de la source, pour le filtre par section. */
+    public java.util.Set<String> favoriteKeysForSource(String sourceId) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Entry e : favoritesMap().values()) {
+            if (sameSource(e, sourceId)) out.add(e.key);
         }
+        return out;
+    }
+
+    private static boolean sameSource(Entry e, String sourceId) {
+        String id = sourceId == null ? "" : sourceId;
+        return id.equals(e.sourceId == null ? "" : e.sourceId);
+    }
+
+    public void addRecent(Channel c) {
+        addRecent(c, null);
+    }
+
+    public void addRecent(Channel c, Channel parent) {
+        if (c == null || c.transientPlayback) return;
+        Map<String, Entry> map = recentsMap();
+        Entry previous = map.remove(c.key());
+        Entry e = entryOf(c, parent);
+        if (previous != null) {
+            // Rouvrir ne doit pas effacer la reprise en cours.
+            e.positionMs = previous.positionMs;
+            e.durationMs = previous.durationMs;
+            if (e.parentKey.isEmpty()) e.parentKey = previous.parentKey;
+        }
+        map.put(c.key(), e);
+        trimRecents(map);
         writeEntries(KEY_RECENTS, map);
     }
 
-    public List<Entry> recents() {
-        List<Entry> list = new ArrayList<>(readEntries(KEY_RECENTS).values());
+    /** Plafonds : 50 récents par source, 300 au total ; les plus
+     *  anciens de la source concernée partent en premier, sans
+     *  évincer les récents des autres sources. */
+    private static void trimRecents(Map<String, Entry> map) {
+        Map<String, Integer> perSource = new java.util.HashMap<>();
+        for (Entry e : map.values()) {
+            perSource.merge(e.sourceId, 1, Integer::sum);
+        }
+        java.util.Iterator<Entry> it = map.values().iterator();
+        while (it.hasNext()) {
+            Entry e = it.next();
+            int count = perSource.getOrDefault(e.sourceId, 0);
+            if (count > Library.MAX_RECENTS_PER_SOURCE
+                    || map.size() > Library.MAX_RECENTS_TOTAL) {
+                it.remove();
+                perSource.put(e.sourceId, count - 1);
+            }
+        }
+    }
+
+    /** Récents de la source, du plus récent au plus ancien. */
+    public List<Entry> recentsForSource(String sourceId) {
+        List<Entry> list = new ArrayList<>();
+        for (Entry e : recentsMap().values()) {
+            if (sameSource(e, sourceId)) list.add(e);
+        }
         java.util.Collections.reverse(list);
         return list;
+    }
+
+    public List<Entry> recents() {
+        List<Entry> list = new ArrayList<>(recentsMap().values());
+        java.util.Collections.reverse(list);
+        return list;
+    }
+
+    public Entry recentEntry(Channel c) {
+        return c == null ? null : recentsMap().get(c.key());
+    }
+
+    public Entry recentEntryForKey(String key) {
+        return key == null ? null : recentsMap().get(key);
+    }
+
+    /** Position de reprise à appliquer (0 = début). */
+    public long resumePositionMs(Channel c) {
+        Entry e = recentEntry(c);
+        if (e == null || !Library.isResumable(c)) return 0;
+        return Library.resumePositionMs(e.positionMs, e.durationMs);
+    }
+
+    /**
+     * Enregistre la position film/épisode (lecteur, toutes les
+     * quelques secondes et à la sortie). Quasi terminé = reprise
+     * effacée mais élément conservé dans les récents. Crée
+     * l'entrée récente si besoin (zapping dans le lecteur).
+     */
+    public void saveProgress(Channel c, long positionMs, long durationMs) {
+        saveProgress(c, null, positionMs, durationMs);
+    }
+
+    public void saveProgress(Channel c, Channel parent,
+                             long positionMs, long durationMs) {
+        if (!Library.isResumable(c)) return;
+        Map<String, Entry> map = recentsMap();
+        Entry e = map.remove(c.key());
+        if (e == null) e = entryOf(c, parent);
+        else if ((e.parentKey == null || e.parentKey.isEmpty())
+                && parent != null) {
+            e.parentKey = parent.key();
+        }
+        e.when = System.currentTimeMillis();
+        if (Library.shouldSaveProgress(positionMs, durationMs)) {
+            e.positionMs = positionMs;
+            if (durationMs > 0) e.durationMs = durationMs;
+        } else {
+            // Terminé, quasi terminé, ou revenu au début :
+            // plus de reprise (le lecteur protège les toutes
+            // premières secondes après le lancement).
+            e.positionMs = 0;
+            if (durationMs > 0) e.durationMs = durationMs;
+        }
+        map.put(c.key(), e);
+        trimRecents(map);
+        writeEntries(KEY_RECENTS, map);
+    }
+
+    /** Efface la reprise (repartir du début, fin de lecture). */
+    public void clearProgress(Channel c) {
+        if (c == null) return;
+        Map<String, Entry> map = recentsMap();
+        Entry e = map.get(c.key());
+        if (e == null || e.positionMs == 0) return;
+        e.positionMs = 0;
+        writeEntries(KEY_RECENTS, map);
     }
 }
