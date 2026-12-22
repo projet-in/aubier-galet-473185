@@ -11,8 +11,10 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +34,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
@@ -862,6 +865,10 @@ public class MainActivity extends Activity {
             b.setPadding(dp(6), dp(8), dp(6), dp(8));
             b.setLayoutParams(new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            final Button headerButton = b;
+            installTopBarFocus(b,
+                    () -> styleTopBarButton(headerButton, false));
+            styleTopBarButton(b, false);
         }
         header.addView(headerButtons);
         mainLayout.addView(header);
@@ -871,6 +878,9 @@ public class MainActivity extends Activity {
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
         searchField = makeField("Rechercher une chaîne…", false);
+        searchField.setContentDescription("Recherche");
+        installTopBarFocus(searchField, this::styleSearchField);
+        styleSearchField();
         searchField.setInputType(InputType.TYPE_CLASS_TEXT);
         searchField.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -882,6 +892,7 @@ public class MainActivity extends Activity {
                     clearSearchButton.setVisibility(
                             q.isEmpty() ? View.GONE : View.VISIBLE);
                 }
+                styleSearchField();
                 // Recherche locale débouncée ; sur Films/Séries elle
                 // déclenche au besoin le catalogue complet (borné, en
                 // flux), puis réutilise le cache mémoire.
@@ -904,6 +915,9 @@ public class MainActivity extends Activity {
         });
         searchRow.addView(searchField);
         clearSearchButton = makeButton("Effacer");
+        installTopBarFocus(clearSearchButton,
+                () -> styleTopBarButton(clearSearchButton, false));
+        styleTopBarButton(clearSearchButton, false);
         clearSearchButton.setVisibility(View.GONE);
         clearSearchButton.setOnClickListener(v -> {
             searchField.setText("");
@@ -926,6 +940,8 @@ public class MainActivity extends Activity {
         for (String[] def : tabDefs) {
             Button b = makeButton(def[1]);
             b.setTag(def[0]);
+            b.setContentDescription(def[1]);
+            installTopBarFocus(b, this::updateTabStyles);
             b.setOnClickListener(v -> selectTab(def[0]));
             if ("replay".equals(def[0])) {
                 replayTabButton = b;
@@ -963,17 +979,22 @@ public class MainActivity extends Activity {
                 "Afficher seulement les favoris de cette section");
         favoritesFilterButton.setSingleLine(true);
         favoritesFilterButton.setMinHeight(dp(42));
+        installTopBarFocus(favoritesFilterButton,
+                this::updateFavoritesFilterButton);
         favoritesFilterButton.setOnClickListener(
                 v -> toggleFavoritesFilter());
         filtersRow.addView(favoritesFilterButton);
 
         categorySpinner = new Spinner(this);
-        categorySpinner.setBackgroundColor(PANEL);
+        categorySpinner.setContentDescription("Catégorie");
+        installTopBarFocus(categorySpinner,
+                this::styleTopBarSpinners);
         categorySpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
         categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 String sel = String.valueOf(parent.getItemAtPosition(pos));
                 category = "Toutes les catégories".equals(sel) ? "" : sel;
+                styleTopBarSpinners();
                 displayLimit = PAGE_SIZE;
                 ensureCatalogLoaded();
                 refreshList();
@@ -986,7 +1007,7 @@ public class MainActivity extends Activity {
         catalogFiltersLayout.setOrientation(LinearLayout.HORIZONTAL);
         catalogFiltersLayout.setGravity(Gravity.CENTER_VERTICAL);
         sortSpinner = new Spinner(this);
-        sortSpinner.setBackgroundColor(PANEL);
+        installTopBarFocus(sortSpinner, this::styleTopBarSpinners);
         sortSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
         sortSpinner.setContentDescription("Tri des films et séries");
         sortSpinner.setLayoutParams(new LinearLayout.LayoutParams(
@@ -996,12 +1017,14 @@ public class MainActivity extends Activity {
                 "Tri : Année récente",
                 "Tri : Année ancienne",
                 "Tri : A → Z",
-                "Tri : Note")));
+                "Tri : Note"),
+                () -> sortSpinner.getSelectedItemPosition()));
         sortSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view,
                                        int pos, long id) {
                 if (updatingCatalogControls || !isCatalogTab()) return;
                 setCurrentSort(sortValueAt(pos));
+                styleTopBarSpinners();
                 displayLimit = PAGE_SIZE;
                 ensureCatalogLoaded();
                 refreshList();
@@ -1010,7 +1033,7 @@ public class MainActivity extends Activity {
         });
         catalogFiltersLayout.addView(sortSpinner);
         yearSpinner = new Spinner(this);
-        yearSpinner.setBackgroundColor(PANEL);
+        installTopBarFocus(yearSpinner, this::styleTopBarSpinners);
         yearSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
         yearSpinner.setContentDescription("Filtre par année");
         yearSpinner.setLayoutParams(new LinearLayout.LayoutParams(
@@ -1021,6 +1044,7 @@ public class MainActivity extends Activity {
                 if (updatingCatalogControls || !isCatalogTab()
                         || pos < 0 || pos >= yearOptionValues.size()) return;
                 setCurrentYear(yearOptionValues.get(pos));
+                styleTopBarSpinners();
                 displayLimit = PAGE_SIZE;
                 ensureCatalogLoaded();
                 refreshList();
@@ -1030,6 +1054,8 @@ public class MainActivity extends Activity {
         catalogFiltersLayout.addView(yearSpinner);
         catalogFiltersLayout.setVisibility(View.GONE);
         filtersRow.addView(catalogFiltersLayout);
+        styleTopBarSpinners();
+        updateFavoritesFilterButton();
 
         loadProgressLayout = new LinearLayout(this);
         loadProgressLayout.setOrientation(LinearLayout.VERTICAL);
@@ -1299,11 +1325,112 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    /**
+     * Barre du haut (1.6.24) : focus D-pad/tactile très
+     * visible sur recherche, Effacer, onglets Direct/Films/
+     * Séries/Replay/Favoris/Récents, filtre Favoris,
+     * catégorie, tri, année et boutons d'en-tête. Avant :
+     * fond plat PANEL sans aucun style de focus, impossible
+     * de savoir où est la télécommande dans la barre haut.
+     * Focus = fond éclairci (ou orange si actif) + contour
+     * blanc épais 3 dp + texte gras ; pressé tactile = fond
+     * ambre + contour blanc ; actif non focusé = fond orange
+     * + contour ambre + texte sombre gras (onglet courant,
+     * filtre favoris, recherche/catégorie/tri/année en
+     * cours), distinct du simple focus.
+     */
+    private GradientDrawable topBarDrawable(int bg, int stroke,
+                                            int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(dp(8));
+        d.setColor(bg);
+        d.setStroke(dp(strokeDp), stroke);
+        return d;
+    }
+
+    private StateListDrawable topBarBackground(boolean active) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed},
+                topBarDrawable(0xFFFFC46B, TEXT, 3));
+        states.addState(new int[]{android.R.attr.state_focused},
+                topBarDrawable(active ? ACCENT : 0xFF34465C,
+                        TEXT, 3));
+        states.addState(new int[]{},
+                topBarDrawable(active ? ACCENT : PANEL,
+                        active ? 0xFFFFC46B : 0xFF3A4A5C,
+                        active ? 2 : 1));
+        return states;
+    }
+
+    private StateListDrawable topBarFieldBackground(boolean active) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed},
+                topBarDrawable(0xFF243242, TEXT, 3));
+        states.addState(new int[]{android.R.attr.state_focused},
+                topBarDrawable(0xFF243242, TEXT, 3));
+        states.addState(new int[]{},
+                topBarDrawable(PANEL,
+                        active ? ACCENT : 0xFF3A4A5C,
+                        active ? 2 : 1));
+        return states;
+    }
+
+    /** Focusable D-pad même après toucher/souris, id stable,
+     *  restyle à chaque gain/perte de focus. */
+    private void installTopBarFocus(View v, Runnable restyle) {
+        if (v.getId() == View.NO_ID) {
+            v.setId(View.generateViewId());
+        }
+        v.setFocusable(true);
+        v.setFocusableInTouchMode(true);
+        v.setOnFocusChangeListener((view, hasFocus) -> restyle.run());
+    }
+
+    private void styleTopBarButton(Button b, boolean active) {
+        if (b == null) return;
+        b.setBackground(topBarBackground(active));
+        b.setTextColor(active ? 0xFF101418 : TEXT);
+        b.setTypeface(active || b.hasFocus()
+                ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setSelected(active);
+    }
+
+    private void styleSearchField() {
+        if (searchField == null) return;
+        boolean active = searchField.getText() != null
+                && !searchField.getText().toString().trim().isEmpty();
+        searchField.setBackground(topBarFieldBackground(active));
+        searchField.setTextColor(TEXT);
+        searchField.setHintTextColor(MUTED);
+        searchField.setTypeface(searchField.hasFocus()
+                ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        searchField.setSelected(active);
+    }
+
+    private void styleTopBarSpinners() {
+        if (categorySpinner != null) {
+            boolean active = category != null && !category.isEmpty();
+            categorySpinner.setBackground(
+                    topBarFieldBackground(active));
+            categorySpinner.setSelected(active);
+        }
+        if (sortSpinner != null) {
+            boolean active = !CatalogFilter.SORT_RECENT
+                    .equals(currentSort());
+            sortSpinner.setBackground(topBarFieldBackground(active));
+            sortSpinner.setSelected(active);
+        }
+        if (yearSpinner != null) {
+            boolean active = currentYear() != CatalogFilter.YEAR_ALL;
+            yearSpinner.setBackground(topBarFieldBackground(active));
+            yearSpinner.setSelected(active);
+        }
+    }
+
     private void updateTabStyles() {
         for (Button b : tabButtons) {
             boolean selected = tab.equals(b.getTag());
-            b.setBackgroundColor(selected ? ACCENT : PANEL);
-            b.setTextColor(selected ? 0xFF101418 : TEXT);
+            styleTopBarButton(b, selected);
         }
         updateBottomNavStyles();
     }
@@ -1347,6 +1474,15 @@ public class MainActivity extends Activity {
     private Button makePhoneIconButton(String icon, String description) {
         Button b = makeButton(icon);
         b.setContentDescription(description);
+        installTopBarFocus(b, () -> {
+            if (b == phoneSearchButton) {
+                styleTopBarButton(b, phoneSearchOpen
+                        || (query != null && !query.isEmpty()));
+            } else {
+                styleTopBarButton(b, false);
+            }
+        });
+        styleTopBarButton(b, false);
         b.setTextSize(19);
         b.setPadding(dp(10), dp(6), dp(10), dp(6));
         b.setMinWidth(dp(48));
@@ -1465,6 +1601,7 @@ public class MainActivity extends Activity {
             Button b = makeButton(def[1] + "\n" + def[2]);
             b.setTag(def[0]);
             b.setContentDescription(def[2]);
+            installTopBarFocus(b, this::updateBottomNavStyles);
             b.setTextSize(12);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(4), dp(6), dp(4), dp(6));
@@ -1503,8 +1640,7 @@ public class MainActivity extends Activity {
     private void updateBottomNavStyles() {
         for (Button b : bottomNavButtons) {
             boolean selected = tab.equals(b.getTag());
-            b.setBackgroundColor(selected ? ACCENT : PANEL);
-            b.setTextColor(selected ? 0xFF101418 : TEXT);
+            styleTopBarButton(b, selected);
         }
         if (bottomReplayButton != null) {
             bottomReplayButton.setVisibility(replayAvailable
@@ -1662,10 +1798,7 @@ public class MainActivity extends Activity {
         if (phoneSearchButton != null) {
             boolean activeSearch = phoneSearchOpen
                     || (query != null && !query.isEmpty());
-            phoneSearchButton.setBackgroundColor(
-                    activeSearch ? ACCENT : PANEL);
-            phoneSearchButton.setTextColor(
-                    activeSearch ? 0xFF101418 : TEXT);
+            styleTopBarButton(phoneSearchButton, activeSearch);
         }
         if (tabsLayout != null) {
             tabsLayout.setVisibility(phone || isWideLayout()
@@ -2187,21 +2320,51 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Dialogue à liste (AlertDialog items, 1.6.23) : focus
-     * D-pad explicite sur la liste, premier élément
-     * sélectionné, focusable en mode tactile (même cause
-     * que le menu latéral après usage souris) et demande
-     * différée après affichage. Le sélecteur système rend
-     * la sélection visible ; OK valide, Retour ferme
-     * (comportement AlertDialog inchangé).
+     * Dialogue à liste commun (AlertDialog items : Paramètres,
+     * Mes sources, actions source, Replay, suppression,
+     * fichiers USB, menu smartphone…) — 1.6.23 focus explicite,
+     * 1.6.24 : sélecteur orange/blanc très visible, barre de
+     * défilement permanente, D-pad haut/bas explicite jusqu'au
+     * dernier élément (défilement suit le focus, aucun élément
+     * sauté), bas sur le dernier -> Fermer/Annuler (ou autre
+     * bouton du dialogue), haut depuis un bouton -> dernier
+     * élément, boutons au focus visible. Retour ferme toujours.
      */
     private AlertDialog showItemsDialog(AlertDialog.Builder builder) {
         AlertDialog dialog = builder.create();
         dialog.show();
         ListView list = dialog.getListView();
-        if (list != null) {
+        Button[] buttons = {
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE),
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE),
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)};
+        Button closeButton = null;
+        for (Button b : buttons) {
+            if (b == null) continue;
+            if (closeButton == null) closeButton = b;
+            final Button button = b;
+            installTopBarFocus(b,
+                    () -> styleTopBarButton(button, false));
+            styleTopBarButton(b, false);
+        }
+        final Button closeRef = closeButton;
+        if (list != null && list.getAdapter() != null
+                && list.getAdapter().getCount() > 0) {
             list.setFocusable(true);
             list.setFocusableInTouchMode(true);
+            list.setItemsCanFocus(false);
+            list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+            list.setBackgroundColor(BG);
+            list.setDivider(new ColorDrawable(0xFF242E3A));
+            list.setDividerHeight(1);
+            GradientDrawable selector = new GradientDrawable();
+            selector.setColor(0x33FF8A3D);
+            selector.setStroke(dp(2), ACCENT);
+            list.setSelector(selector);
+            list.setDrawSelectorOnTop(true);
+            list.setVerticalScrollBarEnabled(true);
+            list.setScrollbarFadingEnabled(false);
+            list.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
             list.setSelection(0);
             list.requestFocus();
             list.post(() -> {
@@ -2212,8 +2375,144 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+            dialog.setOnKeyListener((d, keyCode, event) -> {
+                if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                    return false;
+                }
+                int count = list.getAdapter() == null
+                        ? 0 : list.getAdapter().getCount();
+                if (count == 0) return false;
+                boolean onButton = false;
+                for (Button b : buttons) {
+                    if (b != null && b.hasFocus()) onButton = true;
+                }
+                if (onButton) {
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                        list.requestFocus();
+                        selectListPosition(list, count - 1, false);
+                        return true;
+                    }
+                    return keyCode == KeyEvent.KEYCODE_DPAD_DOWN;
+                }
+                if (!list.hasFocus()) return false;
+                int current = list.getSelectedItemPosition();
+                if (current < 0) current = 0;
+                switch (keyCode) {
+                    case KeyEvent.KEYCODE_DPAD_DOWN: {
+                        int target = EpisodePickerNav.moveDown(
+                                current, count);
+                        if (target == EpisodePickerNav.CLOSE) {
+                            if (closeRef != null) {
+                                closeRef.requestFocus();
+                            }
+                        } else {
+                            selectListPosition(list, target, true);
+                        }
+                        return true;
+                    }
+                    case KeyEvent.KEYCODE_DPAD_UP: {
+                        int target = EpisodePickerNav.moveUp(
+                                current, count);
+                        if (target != EpisodePickerNav.HEADER) {
+                            selectListPosition(list, target, false);
+                        } // premier élément : rester, pas de fuite
+                        return true;
+                    }
+                    case KeyEvent.KEYCODE_PAGE_DOWN:
+                        selectListPosition(list,
+                                EpisodePickerNav.page(
+                                        current, count, 10), true);
+                        return true;
+                    case KeyEvent.KEYCODE_PAGE_UP:
+                        selectListPosition(list,
+                                EpisodePickerNav.page(
+                                        current, count, -10), false);
+                        return true;
+                    case KeyEvent.KEYCODE_MOVE_HOME:
+                        selectListPosition(list, 0, false);
+                        return true;
+                    case KeyEvent.KEYCODE_MOVE_END:
+                        selectListPosition(list, count - 1, true);
+                        return true;
+                    case KeyEvent.KEYCODE_DPAD_LEFT:
+                    case KeyEvent.KEYCODE_DPAD_RIGHT:
+                        return true;
+                    default:
+                        return false;
+                }
+            });
+        } else if (closeRef != null) {
+            closeRef.requestFocus();
+            closeRef.post(closeRef::requestFocus);
         }
         return dialog;
+    }
+
+    /**
+     * Sélection D-pad dans une ListView de dialogue avec
+     * défilement garanti : ligne cible entièrement visible
+     * gardée à sa place, sinon amenée en bas (descente) ou
+     * en haut (montée). Partagé dialogue épisodes / listes
+     * de choix.
+     */
+    private void selectListPosition(ListView list, int pos,
+                                    boolean movingDown) {
+        int count = list.getAdapter() == null
+                ? 0 : list.getAdapter().getCount();
+        if (count <= 0) return;
+        int target = EpisodePickerNav.clamp(pos, count);
+        int first = list.getFirstVisiblePosition();
+        View child = list.getChildAt(target - first);
+        int listHeight = list.getHeight();
+        if (child != null && listHeight > 0
+                && child.getTop() >= 0
+                && child.getBottom() <= listHeight) {
+            list.setSelectionFromTop(target, child.getTop());
+        } else if (movingDown && listHeight > 0) {
+            View anyChild = list.getChildAt(0);
+            int rowHeight = anyChild != null
+                    ? anyChild.getHeight() : dp(56);
+            list.setSelectionFromTop(target,
+                    Math.max(0, listHeight - rowHeight));
+        } else {
+            list.setSelectionFromTop(target, 0);
+        }
+    }
+
+    /** Ligne de liste déroulante (Spinner) : élément courant
+     *  orange/gras/✓, curseur D-pad fond éclairci + contour
+     *  blanc épais, pressé tactile ambre (1.6.24). */
+    private void styleChoiceRow(TextView t, boolean current) {
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_pressed},
+                topBarDrawable(0xFFFFC46B, TEXT, 3));
+        bg.addState(new int[]{android.R.attr.state_focused},
+                topBarDrawable(current ? ACCENT : 0xFF34465C,
+                        TEXT, 3));
+        bg.addState(new int[]{android.R.attr.state_selected},
+                topBarDrawable(current ? ACCENT : 0xFF34465C,
+                        TEXT, 3));
+        bg.addState(new int[]{},
+                topBarDrawable(current ? ACCENT : PANEL,
+                        current ? 0xFFFFC46B : 0xFF242E3A,
+                        current ? 2 : 1));
+        t.setBackground(bg);
+        int[][] states = {
+                {android.R.attr.state_pressed},
+                {android.R.attr.state_focused},
+                {android.R.attr.state_selected},
+                {}};
+        int[] colors = {0xFF101418,
+                current ? 0xFF101418 : TEXT,
+                current ? 0xFF101418 : TEXT,
+                current ? 0xFF101418 : TEXT};
+        t.setTextColor(new android.content.res.ColorStateList(
+                states, colors));
+        t.setTypeface(current
+                ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        t.setMinHeight(dp(48));
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(dp(12), dp(12), dp(12), dp(12));
     }
 
     private void showSettingsDialog() {
@@ -2717,8 +3016,7 @@ public class MainActivity extends Activity {
         if (!section) return;
         boolean only = favoritesOnlyCurrent();
         favoritesFilterButton.setText(only ? "★ Favoris ✓" : "☆ Favoris");
-        favoritesFilterButton.setBackgroundColor(only ? ACCENT : PANEL);
-        favoritesFilterButton.setTextColor(only ? 0xFF101418 : TEXT);
+        styleTopBarButton(favoritesFilterButton, only);
         favoritesFilterButton.setContentDescription(only
                 ? "Favoris seulement activé, toucher pour tout afficher"
                 : "Afficher seulement les favoris de cette section");
@@ -3011,13 +3309,10 @@ public class MainActivity extends Activity {
 
     private void styleResumeChoiceButton(Button b, boolean primary,
                                          boolean focused) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(8));
-        bg.setColor(primary ? ACCENT : PANEL);
-        bg.setStroke(dp(focused ? 3 : 1),
-                focused ? TEXT : (primary ? ACCENT : 0xFF242E3A));
-        b.setBackground(bg);
-        b.setTextColor(primary ? 0xFF101418 : TEXT);
+        // Même langage visuel que barre haut / listes (1.6.24) :
+        // primaire orange distinct, focus contour blanc épais
+        // + gras, pressé tactile ambre.
+        styleTopBarButton(b, primary);
     }
 
     /** Clés à garder dans le filtre Favoris de la section Séries :
@@ -3127,6 +3422,19 @@ public class MainActivity extends Activity {
     }
 
     private ArrayAdapter<String> makeSpinnerAdapter(List<String> items) {
+        return makeSpinnerAdapter(items, null);
+    }
+
+    /**
+     * Adaptateur Spinner commun (catégorie, tri, année,
+     * saison) : liste déroulante au focus D-pad très visible,
+     * élément courant distinct (orange, gras, ✓), défilement
+     * natif du popup suivant le curseur jusqu'au dernier
+     * élément, Retour referme le popup (1.6.24).
+     */
+    private ArrayAdapter<String> makeSpinnerAdapter(
+            List<String> items,
+            java.util.function.IntSupplier currentPosition) {
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_item, items) {
             @Override
@@ -3146,9 +3454,13 @@ public class MainActivity extends Activity {
                         pos, convertView, parent);
                 if (!(v instanceof TextView)) return v;
                 TextView t = (TextView) v;
-                t.setTextColor(TEXT);
-                t.setBackgroundColor(PANEL);
-                t.setPadding(dp(12), dp(12), dp(12), dp(12));
+                boolean current = currentPosition != null
+                        && pos == currentPosition.getAsInt();
+                styleChoiceRow(t, current);
+                if (current && t.getText() != null
+                        && !t.getText().toString().startsWith("✓ ")) {
+                    t.setText("✓ " + t.getText());
+                }
                 return t;
             }
         };
@@ -3178,6 +3490,8 @@ public class MainActivity extends Activity {
                     : "series".equals(tab) ? "Rechercher une série…"
                     : "Rechercher une chaîne…");
         }
+        styleSearchField();
+        styleTopBarSpinners();
         if (!catalog) return;
         updatingCatalogControls = true;
         try {
@@ -3206,7 +3520,8 @@ public class MainActivity extends Activity {
         boolean wasUpdating = updatingCatalogControls;
         updatingCatalogControls = true;
         try {
-            yearSpinner.setAdapter(makeSpinnerAdapter(labels));
+            yearSpinner.setAdapter(makeSpinnerAdapter(labels,
+                    () -> yearSpinner.getSelectedItemPosition()));
             int selected = yearOptionValues.indexOf(currentYear());
             boolean complete = "films".equals(tab)
                     ? vodCatalogComplete : seriesCatalogComplete;
@@ -4908,6 +5223,506 @@ public class MainActivity extends Activity {
         RESTART_SERIES
     }
 
+    // ------------------- Fiche film/série + acteurs (1.6.24)
+
+    /** Cache fiches par source/id, mémoire seule, borné :
+     *  aucun ralentissement du catalogue, aucune écriture. */
+    private final Map<String, TitleInfo> titleInfoCache =
+            new java.util.LinkedHashMap<String, TitleInfo>(
+                    64, 0.75f, true) {
+                protected boolean removeEldestEntry(
+                        Map.Entry<String, TitleInfo> eldest) {
+                    return size() > 200;
+                }
+            };
+
+    private String titleInfoKey(Channel channel) {
+        String id = Library.isSeriesContainer(channel)
+                && !channel.seriesId.isEmpty()
+                ? "series:" + channel.seriesId
+                : !channel.streamId.isEmpty()
+                        ? "vod:" + channel.streamId
+                        : channel.key();
+        return activeSourceId() + "|" + id;
+    }
+
+    private TitleInfo cachedTitleInfo(Channel channel) {
+        return titleInfoCache.get(titleInfoKey(channel));
+    }
+
+    /** Infos effectives : catalogue + fiche fournisseur en
+     *  cache (la fiche complète les champs vides). */
+    private TitleInfo effectiveTitleInfo(Channel channel) {
+        TitleInfo info = TitleInfo.fromChannel(channel);
+        TitleInfo fetched = cachedTitleInfo(channel);
+        if (fetched != null) mergeTitleInfo(info, fetched);
+        return info;
+    }
+
+    private void mergeTitleInfo(TitleInfo into, TitleInfo from) {
+        if (!from.cast.isEmpty()) {
+            into.cast.clear();
+            into.cast.addAll(from.cast);
+        }
+        if (!from.director.isEmpty()) into.director = from.director;
+        if (!from.plot.isEmpty()) into.plot = from.plot;
+        if (!from.genre.isEmpty()) into.genre = from.genre;
+        if (!from.country.isEmpty()) into.country = from.country;
+        if (!from.releaseDate.isEmpty()) {
+            into.releaseDate = from.releaseDate;
+        }
+        if (from.rating >= 0) into.rating = from.rating;
+        if (from.durationSeconds > 0) {
+            into.durationSeconds = from.durationSeconds;
+        }
+    }
+
+    private boolean canFetchTitleInfo(Channel channel) {
+        return active != null && "xtream".equals(active.type)
+                && ((Library.isSeriesContainer(channel)
+                        && !channel.seriesId.isEmpty())
+                        || (channel.vod
+                                && !channel.streamId.isEmpty()));
+    }
+
+    private Button ficheButton(String label, boolean primary,
+                               List<Button> focusables,
+                               ScrollView scroll,
+                               Runnable action) {
+        Button b = makeButton(label);
+        b.setId(View.generateViewId());
+        b.setTextSize(16);
+        b.setMinHeight(dp(52));
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setContentDescription(label);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(3), 0, dp(3));
+        b.setLayoutParams(lp);
+        installTopBarFocus(b, () -> styleTopBarButton(b, primary));
+        b.setOnFocusChangeListener((v, hasFocus) -> {
+            styleTopBarButton(b, primary);
+            if (hasFocus && scroll != null) {
+                b.post(() -> scroll.smoothScrollTo(0,
+                        Math.max(0, b.getTop() - dp(60))));
+            }
+        });
+        styleTopBarButton(b, primary);
+        b.setOnClickListener(v -> action.run());
+        focusables.add(b);
+        return b;
+    }
+
+    /** Chaîne D-pad haut/bas explicite de la fiche, bornée. */
+    private void wireFicheFocus(List<Button> focusables) {
+        for (int i = 0; i < focusables.size(); i++) {
+            Button b = focusables.get(i);
+            b.setNextFocusUpId(focusables.get(
+                    Math.max(0, i - 1)).getId());
+            b.setNextFocusDownId(focusables.get(Math.min(
+                    focusables.size() - 1, i + 1)).getId());
+            b.setNextFocusLeftId(b.getId());
+            b.setNextFocusRightId(b.getId());
+        }
+    }
+
+    /**
+     * Fiche film/série au clic (1.6.24) : affiche, métadonnées
+     * disponibles, synopsis, réalisateur et acteurs cliquables
+     * (-> films ET séries du catalogue avec cette personne),
+     * lecture/reprise, saisons/épisodes (série), favori.
+     * Infos Xtream chargées en arrière-plan à l'ouverture
+     * seulement (get_vod_info/get_series_info), en cache par
+     * source/id ; M3U : infos présentes seulement. Acteurs
+     * absents = « indisponibles », jamais inventés. Retour
+     * restaure le focus précédent.
+     */
+    private void showTitleDetail(Channel channel) {
+        if (channel == null || loadGate.isBlocking()) return;
+        stopPreview();
+        boolean seriesItem = Library.isSeriesContainer(channel);
+        View previousFocus = getCurrentFocus();
+        boolean[] openedAction = {false};
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(16), dp(10), dp(16), dp(10));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFocusable(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(false);
+        scroll.addView(box);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        ImageView poster = new ImageView(this);
+        int posterW = isPhoneLayout() ? 104 : 132;
+        poster.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(posterW), dp(posterW * 3 / 2)));
+        poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        poster.setBackgroundColor(PANEL);
+        poster.setFocusable(false);
+        poster.setContentDescription("Affiche : " + channel.name);
+        head.addView(poster);
+        if (channel.logo != null && channel.logo.startsWith("http")) {
+            loadPoster(channel.logo, poster, null);
+        }
+        LinearLayout headTexts = new LinearLayout(this);
+        headTexts.setOrientation(LinearLayout.VERTICAL);
+        headTexts.setPadding(dp(12), 0, 0, 0);
+        headTexts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView meta = makeLabel("", 14, MUTED);
+        headTexts.addView(meta);
+        TextView plot = makeLabel("", 14, TEXT);
+        headTexts.addView(plot);
+        head.addView(headTexts);
+        box.addView(head);
+
+        List<Button> focusables = new ArrayList<>();
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        box.addView(actions);
+        LinearLayout people = new LinearLayout(this);
+        people.setOrientation(LinearLayout.VERTICAL);
+        box.addView(people);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(channel.name)
+                .setView(scroll)
+                .setNegativeButton("Fermer", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (!openedAction[0] && previousFocus != null
+                    && previousFocus.isShown()) {
+                previousFocus.requestFocus();
+            }
+        });
+
+        // Actions principales : lecture/reprise, saisons, favori.
+        if (seriesItem) {
+            Store.Entry offerEntry = seriesResumeOffer(channel);
+            if (offerEntry != null) {
+                long offer = ResumeChoice.offerPositionMs(
+                        offerEntry.positionMs, offerEntry.durationMs);
+                actions.addView(ficheButton(
+                        ResumeChoice.seriesResumeLabel(
+                                offerEntry.season, offerEntry.episode,
+                                offer),
+                        true, focusables, scroll, () -> {
+                            openedAction[0] = true;
+                            dialog.dismiss();
+                            playSeriesFromChoice(channel, offerEntry,
+                                    SeriesResumeAction.RESUME);
+                        }));
+            }
+            actions.addView(ficheButton(
+                    "📺 Saisons et épisodes",
+                    offerEntry == null, focusables, scroll, () -> {
+                        openedAction[0] = true;
+                        dialog.dismiss();
+                        openSeriesEpisodes(channel);
+                    }));
+        } else {
+            long offer = resumeOfferPosition(channel);
+            actions.addView(ficheButton(
+                    offer > 0
+                            ? ResumeChoice.filmResumeLabel(offer)
+                            : "▶ Lire",
+                    true, focusables, scroll, () -> {
+                        openedAction[0] = true;
+                        dialog.dismiss();
+                        playFilmFromDetail(channel, false);
+                    }));
+            if (offer > 0) {
+                actions.addView(ficheButton(
+                        ResumeChoice.filmBeginningLabel(),
+                        false, focusables, scroll, () -> {
+                            openedAction[0] = true;
+                            dialog.dismiss();
+                            playFilmFromDetail(channel, true);
+                        }));
+            }
+        }
+        if (channel.isFavoriteable()) {
+            Button[] favRef = {null};
+            Button fav = ficheButton(favoriteButtonLabel(channel),
+                    false, focusables, scroll, () -> {
+                        toggleFavoriteUi(channel, null);
+                        if (favRef[0] != null) {
+                            favRef[0].setText(
+                                    favoriteButtonLabel(channel));
+                        }
+                    });
+            favRef[0] = fav;
+            actions.addView(fav);
+        }
+
+        // Réalisateur/acteurs : reconstruits quand la fiche
+        // fournisseur arrive ; chaque personne est cliquable.
+        Runnable[] renderPeople = {null};
+        renderPeople[0] = () -> {
+            TitleInfo info = effectiveTitleInfo(channel);
+            meta.setText(titleDetailMeta(channel, info));
+            plot.setText(info.plot.isEmpty()
+                    ? "Synopsis indisponible dans ta source."
+                    : info.plot);
+            // Retirer les anciens boutons personnes du focus.
+            for (int i = people.getChildCount() - 1; i >= 0; i--) {
+                View child = people.getChildAt(i);
+                if (child instanceof Button) {
+                    focusables.remove(child);
+                }
+            }
+            people.removeAllViews();
+            if (!info.director.isEmpty()) {
+                people.addView(makeLabel("Réalisateur", 14, ACCENT));
+                for (String person
+                        : TitleInfo.parseCast(info.director)) {
+                    people.addView(ficheButton("🎬 " + person,
+                            false, focusables, scroll,
+                            () -> showActorResults(person, channel)));
+                }
+            }
+            people.addView(makeLabel("Acteurs", 14, ACCENT));
+            if (info.hasCast()) {
+                for (String actor : info.cast) {
+                    people.addView(ficheButton("👤 " + actor,
+                            false, focusables, scroll,
+                            () -> showActorResults(actor, channel)));
+                }
+            } else if (canFetchTitleInfo(channel)
+                    && cachedTitleInfo(channel) == null) {
+                people.addView(makeLabel(
+                        "Chargement des acteurs depuis la source…",
+                        14, MUTED));
+            } else {
+                people.addView(makeLabel(
+                        "Acteurs indisponibles dans ta source.",
+                        14, MUTED));
+            }
+            wireFicheFocus(focusables);
+        };
+        renderPeople[0].run();
+
+        dialog.show();
+        Button close = dialog.getButton(
+                AlertDialog.BUTTON_NEGATIVE);
+        if (close != null) {
+            installTopBarFocus(close,
+                    () -> styleTopBarButton(close, false));
+            styleTopBarButton(close, false);
+            if (!focusables.isEmpty()) {
+                focusables.get(focusables.size() - 1)
+                        .setNextFocusDownId(close.getId());
+                close.setNextFocusUpId(
+                        focusables.get(0).getId());
+            }
+        }
+        if (!focusables.isEmpty()) {
+            Button first = focusables.get(0);
+            first.requestFocus();
+            first.post(first::requestFocus);
+        }
+
+        // Chargement async de la fiche fournisseur, une fois,
+        // en cache ; erreur propre sans fermer la fiche.
+        if (canFetchTitleInfo(channel)
+                && cachedTitleInfo(channel) == null) {
+            final Source source = active;
+            io.execute(() -> {
+                try {
+                    TitleInfo fetched = XtreamClient.loadTitleInfo(
+                            source, channel);
+                    runOnUiThread(() -> {
+                        titleInfoCache.put(
+                                titleInfoKey(channel), fetched);
+                        // Compléter l'élément du catalogue : la
+                        // recherche par acteur en profite.
+                        if (!fetched.cast.isEmpty()
+                                && channel.cast.isEmpty()) {
+                            channel.cast = String.join(
+                                    ", ", fetched.cast);
+                        }
+                        if (!fetched.director.isEmpty()
+                                && channel.director.isEmpty()) {
+                            channel.director = fetched.director;
+                        }
+                        if (dialog.isShowing()) {
+                            renderPeople[0].run();
+                            if (close != null
+                                    && !focusables.isEmpty()) {
+                                focusables.get(focusables.size() - 1)
+                                        .setNextFocusDownId(
+                                                close.getId());
+                            }
+                        }
+                    });
+                } catch (Throwable e) {
+                    runOnUiThread(() -> {
+                        if (!dialog.isShowing()) return;
+                        people.addView(makeLabel(
+                                "Acteurs indisponibles : échec du "
+                                        + "chargement depuis la source.",
+                                14, MUTED));
+                        Button retry = ficheButton("↻ Réessayer",
+                                false, focusables, scroll, () -> {
+                                    dialog.dismiss();
+                                    showTitleDetail(channel);
+                                });
+                        people.addView(retry);
+                        wireFicheFocus(focusables);
+                        if (close != null) {
+                            retry.setNextFocusDownId(close.getId());
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private String titleDetailMeta(Channel channel, TitleInfo info) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(Library.isSeriesContainer(channel)
+                ? "Série" : "Film");
+        String grouped = SeriesGrouping.containerMeta(channel);
+        if (!grouped.isEmpty()) sb.append("  •  ").append(grouped);
+        String year = info.releaseDate.length() >= 4
+                ? info.releaseDate.substring(0, 4) : "";
+        if (channel.releaseYear > 0) {
+            year = String.valueOf(channel.releaseYear);
+        }
+        if (!year.isEmpty()) sb.append("  •  ").append(year);
+        if (info.rating >= 0) {
+            sb.append("  •  Note ").append(String.format(
+                    java.util.Locale.FRANCE, "%.1f/10", info.rating));
+        }
+        String duration = TitleInfo.durationLabel(
+                info.durationSeconds);
+        if (!duration.isEmpty()) {
+            sb.append("  •  ").append(duration);
+        }
+        if (!info.genre.isEmpty()) {
+            sb.append("\n").append(info.genre);
+        }
+        if (channel.group != null && !channel.group.isEmpty()) {
+            sb.append("\n").append(channel.group);
+        }
+        if (!info.country.isEmpty()) {
+            sb.append("  •  ").append(info.country);
+        }
+        String resume = Library.isSeriesContainer(channel)
+                ? seriesResumeLabel(channel) : resumeLabel(channel);
+        if (!resume.isEmpty()) sb.append("\n").append(resume);
+        return sb.toString();
+    }
+
+    /** Lecture film depuis la fiche (reprise ou début). */
+    private void playFilmFromDetail(Channel channel,
+                                    boolean restart) {
+        if (!channel.archiveId.isEmpty() && channel.url.isEmpty()) {
+            if (restart) store.clearProgress(channel);
+            playArchiveFilm(channel);
+            return;
+        }
+        if (!playableUrl(channel.url)) {
+            showErrorDialog("Flux indisponible",
+                    "« " + channel.name + " » n'a pas de lien de "
+                            + "lecture utilisable dans ta source.");
+            return;
+        }
+        if (restart) store.clearProgress(channel);
+        launchAt(displayed.indexOf(channel), channel, false);
+    }
+
+    /**
+     * Films ET séries du catalogue de la source active avec
+     * cette personne, d'après les métadonnées disponibles
+     * (cast/director du catalogue + fiches en cache). Aucun
+     * titre inventé ; si les métadonnées sont limitées, le
+     * dialogue le dit. Clic = fiche du titre, Retour =
+     * retour à la fiche d'origine.
+     */
+    private void showActorResults(String person, Channel origin) {
+        List<Channel> candidates = new ArrayList<>();
+        candidates.addAll(vod);
+        candidates.addAll(series);
+        if (origin != null && !candidates.contains(origin)) {
+            candidates.add(origin);
+        }
+        List<Channel> results = TitleInfo.searchPerson(person,
+                candidates,
+                c -> {
+                    TitleInfo cached = cachedTitleInfo(c);
+                    return cached != null && cached.hasCast()
+                            ? String.join(", ", cached.cast)
+                            : c.cast;
+                },
+                c -> {
+                    TitleInfo cached = cachedTitleInfo(c);
+                    return cached != null
+                            && !cached.director.isEmpty()
+                            ? cached.director : c.director;
+                });
+        // Films d'abord, puis séries, ordre catalogue conservé.
+        List<Channel> ordered = new ArrayList<>();
+        for (Channel c : results) {
+            if (!Library.isSeriesContainer(c)) ordered.add(c);
+        }
+        for (Channel c : results) {
+            if (Library.isSeriesContainer(c)) ordered.add(c);
+        }
+        boolean limited = !vodCatalogComplete
+                || !seriesCatalogComplete;
+        String note = ordered.size() + " titre"
+                + (ordered.size() > 1 ? "s" : "")
+                + " dans le catalogue de ta source, d'après les "
+                + "métadonnées acteurs disponibles"
+                + (limited
+                        ? " (catalogue pas entièrement chargé : "
+                                + "résultats possiblement partiels)."
+                        : ".");
+        if (ordered.isEmpty()) {
+            showItemsDialog(new AlertDialog.Builder(this)
+                    .setTitle("Avec " + person)
+                    .setMessage("Aucun titre trouvé. " + note)
+                    .setNegativeButton("Fermer", null));
+            return;
+        }
+        String[] labels = new String[ordered.size()];
+        for (int i = 0; i < ordered.size(); i++) {
+            Channel c = ordered.get(i);
+            labels[i] = (Library.isSeriesContainer(c)
+                    ? "📺 " : "🎬 ") + c.name
+                    + (c.releaseYear > 0
+                            ? " (" + c.releaseYear + ")" : "")
+                    + (origin != null
+                            && c.key().equals(origin.key())
+                            ? "  •  titre actuel" : "");
+        }
+        boolean[] opened = {false};
+        View actorFocus = getCurrentFocus();
+        AlertDialog dialog = showItemsDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle("Avec " + person)
+                        .setMessage(note)
+                        .setItems(labels, (d, which) -> {
+                            opened[0] = true;
+                            showTitleDetail(ordered.get(which));
+                        })
+                        .setNegativeButton("Fermer", null));
+        dialog.setOnDismissListener(d -> {
+            if (!opened[0] && actorFocus != null
+                    && actorFocus.isShown()) {
+                actorFocus.requestFocus();
+            }
+        });
+    }
+
     /**
      * Clic sur une série : si le dernier épisode regardé
      * (source active) est en cours, dialogue (1.6.23) :
@@ -5125,22 +5940,38 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         root.setPadding(dp(14), dp(10), dp(14), dp(6));
 
+        LinearLayout summaryRow = new LinearLayout(this);
+        summaryRow.setOrientation(LinearLayout.HORIZONTAL);
+        summaryRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView summary = makeLabel("", 14, MUTED);
-        root.addView(summary);
+        summary.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        summaryRow.addView(summary);
+        // Indicateur « Épisode 11 / 12 » (1.6.24) : la position
+        // dans la saison reste lisible même quand la liste
+        // défile au D-pad sur boîtier.
+        TextView episodePosition = makeLabel("", 14, ACCENT);
+        episodePosition.setFocusable(false);
+        summaryRow.addView(episodePosition);
+        root.addView(summaryRow);
         // Favori de la série entière, visible tactile +
         // télécommande, dès l'écran des épisodes (1.6.20).
+        Button seriesFav = null;
         if (seriesChannel.isFavoriteable()) {
-            Button seriesFav = makeButton(
+            seriesFav = makeButton(
                     favoriteButtonLabel(seriesChannel));
+            seriesFav.setId(View.generateViewId());
+            seriesFav.setFocusableInTouchMode(true);
             seriesFav.setSingleLine(true);
             seriesFav.setMinHeight(dp(44));
             seriesFav.setContentDescription(
                     favoriteButtonLabel(seriesChannel)
                             + " : " + seriesChannel.name);
+            final Button seriesFavRef = seriesFav;
             seriesFav.setOnClickListener(v -> {
                 toggleFavoriteUi(seriesChannel, null);
-                seriesFav.setText(favoriteButtonLabel(seriesChannel));
-                seriesFav.setContentDescription(
+                seriesFavRef.setText(favoriteButtonLabel(seriesChannel));
+                seriesFavRef.setContentDescription(
                         favoriteButtonLabel(seriesChannel)
                                 + " : " + seriesChannel.name);
             });
@@ -5178,6 +6009,9 @@ public class MainActivity extends Activity {
         final boolean[] syncingSelector = {false};
         final BaseAdapter[] episodeAdapterRef = {null};
         final ListView[] episodeListRef = {null};
+        final int[] episodeSelection = {0};
+        final Button[] closeButtonRef = {null};
+        final Button seriesFavButton = seriesFav;
 
         // Sélecteur direct si beaucoup de saisons.
         Spinner seasonSpinner = null;
@@ -5191,6 +6025,7 @@ public class MainActivity extends Activity {
             seasonSpinner.setId(View.generateViewId());
             seasonSpinner.setBackgroundColor(PANEL);
             seasonSpinner.setPopupBackgroundDrawable(new ColorDrawable(PANEL));
+            seasonSpinner.setFocusableInTouchMode(true);
             seasonSpinner.setContentDescription("Choisir une saison");
             seasonSpinner.setLayoutParams(new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -5198,7 +6033,8 @@ public class MainActivity extends Activity {
             for (SeriesSeasons.Season s : seasons) {
                 spinnerLabels.add(s.labelWithCount());
             }
-            seasonSpinner.setAdapter(makeSpinnerAdapter(spinnerLabels));
+            seasonSpinner.setAdapter(makeSpinnerAdapter(spinnerLabels,
+                    () -> selected[0]));
             selectorRow.addView(seasonSpinner);
             root.addView(selectorRow);
         }
@@ -5207,6 +6043,7 @@ public class MainActivity extends Activity {
         // Sous-onglets de saisons (un seul discret si une seule saison).
         HorizontalScrollView tabsScroll = new HorizontalScrollView(this);
         tabsScroll.setHorizontalScrollBarEnabled(false);
+        tabsScroll.setFocusable(false);
         LinearLayout tabsRow = new LinearLayout(this);
         tabsRow.setOrientation(LinearLayout.HORIZONTAL);
         tabsRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5223,13 +6060,15 @@ public class MainActivity extends Activity {
                 SeriesSeasons.Season season = seasons.get(i);
                 Button tabBtn = makeButton(season.label());
                 tabBtn.setId(View.generateViewId());
+                tabBtn.setFocusableInTouchMode(true);
                 tabBtn.setMinHeight(dp(48));
                 tabBtn.setContentDescription(season.labelWithCount());
                 final int index = i;
                 tabBtn.setOnClickListener(v -> selectSeason(index,
                         seasons, selected, currentEpisodes, seasonTabs,
                         seasonSpinnerRef, summary, syncingSelector,
-                        seriesChannel, episodeAdapterRef[0], episodeListRef[0]));
+                        seriesChannel, episodeAdapterRef[0], episodeListRef[0],
+                        episodeSelection, episodePosition));
                 tabBtn.setOnFocusChangeListener((v, hasFocus) ->
                         styleSeasonTabs(seasonTabs, selected[0]));
                 seasonTabs.add(tabBtn);
@@ -5238,13 +6077,40 @@ public class MainActivity extends Activity {
         }
 
         // Épisodes de la saison sélectionnée uniquement.
+        // 1.6.24 : hauteur bornée selon l'écran (avant : 400 dp
+        // fixes, dialogue plus haut que l'écran boîtier, bas de
+        // liste tronqué et E11/E12 inatteignables), sélecteur
+        // visible, barre de défilement permanente, focus D-pad
+        // explicite même après usage tactile/souris, lignes non
+        // focusables (étoile tactile seule, D-pad sur la liste).
         ListView episodeList = new ListView(this);
         episodeList.setId(View.generateViewId());
         episodeList.setBackgroundColor(BG);
         episodeList.setDivider(new ColorDrawable(0xFF242E3A));
         episodeList.setDividerHeight(1);
+        episodeList.setFocusable(true);
+        episodeList.setFocusableInTouchMode(true);
+        episodeList.setItemsCanFocus(false);
+        episodeList.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        GradientDrawable episodeSelector = new GradientDrawable();
+        episodeSelector.setColor(0x33FF8A3D);
+        episodeSelector.setStroke(dp(2), ACCENT);
+        episodeList.setSelector(episodeSelector);
+        episodeList.setDrawSelectorOnTop(true);
+        episodeList.setVerticalScrollBarEnabled(true);
+        episodeList.setScrollbarFadingEnabled(false);
+        episodeList.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        int reservedDp = 150 + 32
+                + (seriesFavButton != null ? 56 : 0)
+                + (seasonSpinnerRef != null ? 56 : 0)
+                + (seasons.size() > 1 ? 56 : 36);
+        int screenHeightDp = (int) (getResources()
+                .getDisplayMetrics().heightPixels
+                / getResources().getDisplayMetrics().density);
         episodeList.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(400)));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(EpisodePickerNav.listHeightDp(
+                        screenHeightDp, reservedDp))));
         BaseAdapter episodeAdapter = new BaseAdapter() {
             public int getCount() { return currentEpisodes.size(); }
             public Object getItem(int pos) { return currentEpisodes.get(pos); }
@@ -5371,20 +6237,102 @@ public class MainActivity extends Activity {
             }
             return true;
         });
+        episodeList.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    public void onItemSelected(AdapterView<?> parent,
+                                               View view, int pos,
+                                               long id) {
+                        if (pos >= 0 && pos < currentEpisodes.size()) {
+                            episodeSelection[0] = pos;
+                            episodePosition.setText(
+                                    EpisodePickerNav.positionLabel(
+                                            pos, currentEpisodes.size()));
+                        }
+                    }
+                    public void onNothingSelected(AdapterView<?> parent) {}
+                });
+        episodeList.setOnScrollListener(
+                new AbsListView.OnScrollListener() {
+                    public void onScrollStateChanged(AbsListView view,
+                                                     int scrollState) {}
+                    public void onScroll(AbsListView view,
+                                         int firstVisibleItem,
+                                         int visibleItemCount,
+                                         int totalItemCount) {
+                        // Défilement tactile (liste non focusée) :
+                        // l'indicateur suit la première ligne
+                        // visible ; au D-pad, il suit la sélection.
+                        if (!episodeList.hasFocus()
+                                && totalItemCount > 0) {
+                            episodePosition.setText(
+                                    EpisodePickerNav.positionLabel(
+                                            firstVisibleItem,
+                                            totalItemCount));
+                        }
+                    }
+                });
+        episodeList.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && !currentEpisodes.isEmpty()) {
+                // Entrée dans la liste (onglets, Fermer, tactile) :
+                // sélection valide et visible, jamais perdue.
+                int pos = EpisodePickerNav.clamp(
+                        episodeSelection[0], currentEpisodes.size());
+                episodeList.post(() -> {
+                    if (episodeList.hasFocus()
+                            && episodeList.getSelectedItemPosition()
+                                    != pos) {
+                        selectEpisodePosition(episodeList, pos,
+                                episodeSelection, episodePosition, true);
+                    }
+                });
+            }
+        });
         root.addView(episodeList);
 
-        // Navigation télécommande : sélecteur → onglets → épisodes,
-        // et retour vers l'onglet sélectionné depuis la liste.
-        if (!seasonTabs.isEmpty()) {
-            for (Button tabBtn : seasonTabs) {
-                tabBtn.setNextFocusDownId(episodeList.getId());
+        // Navigation télécommande explicite (1.6.24) : favori
+        // série → sélecteur → onglets → épisodes → Fermer, et
+        // retour symétrique. Les bornes haut/bas de la liste
+        // sont aussi interceptées dans le OnKeyListener du
+        // dialogue (EpisodePickerNav), donc le focus ne fuit
+        // jamais géométriquement en sautant des épisodes.
+        int headerDownId = seasonSpinnerRef != null
+                ? seasonSpinnerRef.getId()
+                : !seasonTabs.isEmpty()
+                        ? seasonTabs.get(selected[0]).getId()
+                        : episodeList.getId();
+        if (seriesFavButton != null) {
+            seriesFavButton.setNextFocusDownId(headerDownId);
+            seriesFavButton.setNextFocusUpId(seriesFavButton.getId());
+        }
+        if (seasonSpinnerRef != null) {
+            seasonSpinnerRef.setNextFocusDownId(
+                    !seasonTabs.isEmpty()
+                            ? seasonTabs.get(selected[0]).getId()
+                            : episodeList.getId());
+            if (seriesFavButton != null) {
+                seasonSpinnerRef.setNextFocusUpId(
+                        seriesFavButton.getId());
             }
+        }
+        for (Button tabBtn : seasonTabs) {
+            tabBtn.setNextFocusDownId(episodeList.getId());
+            if (seasonSpinnerRef != null) {
+                tabBtn.setNextFocusUpId(seasonSpinnerRef.getId());
+            } else if (seriesFavButton != null) {
+                tabBtn.setNextFocusUpId(seriesFavButton.getId());
+            } else {
+                tabBtn.setNextFocusUpId(tabBtn.getId());
+            }
+        }
+        if (!seasonTabs.isEmpty()) {
             episodeList.setNextFocusUpId(
                     seasonTabs.get(selected[0]).getId());
-            if (seasonSpinnerRef != null) {
-                seasonSpinnerRef.setNextFocusDownId(
-                        seasonTabs.get(selected[0]).getId());
-            }
+        } else if (seasonSpinnerRef != null) {
+            episodeList.setNextFocusUpId(seasonSpinnerRef.getId());
+        } else if (seriesFavButton != null) {
+            episodeList.setNextFocusUpId(seriesFavButton.getId());
+        } else {
+            episodeList.setNextFocusUpId(episodeList.getId());
         }
 
         if (seasonSpinnerRef != null) {
@@ -5399,7 +6347,8 @@ public class MainActivity extends Activity {
                                     currentEpisodes, seasonTabs,
                                     seasonSpinnerRef, summary,
                                     syncingSelector, seriesChannel,
-                                    episodeAdapter, episodeList);
+                                    episodeAdapter, episodeList,
+                                    episodeSelection, episodePosition);
                             scrollTabIntoView(tabsScroll, seasonTabs, pos);
                         }
 
@@ -5415,6 +6364,8 @@ public class MainActivity extends Activity {
             syncingSelector[0] = false;
         }
         updateSeasonSummary(summary, seasons, selected[0], total);
+        episodePosition.setText(EpisodePickerNav.positionLabel(
+                0, currentEpisodes.size()));
         lastSeriesKey = seriesKey;
         lastSeasonNumber = seasons.get(selected[0]).number;
 
@@ -5424,46 +6375,169 @@ public class MainActivity extends Activity {
                 .setView(root)
                 .setNegativeButton("Fermer", null)
                 .create();
-        // Touche Favoris/Jaune/F : épisode sélectionné au D-pad.
+        // Touches du dialogue : Favoris/Jaune/F sur l'épisode
+        // sélectionné, et D-pad haut/bas explicite (1.6.24,
+        // répétitions acceptées pour défiler). Bas : épisode
+        // suivant jusqu'au dernier, puis « Fermer ». Haut :
+        // épisode précédent, depuis le premier retour à
+        // l'en-tête (onglet saison / sélecteur / favori), et
+        // depuis « Fermer » retour au dernier épisode. Aucun
+        // épisode ne peut être sauté par la recherche
+        // géométrique de focus (bug E11/E12 inatteignables).
         dialog.setOnKeyListener((d, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && event.getRepeatCount() == 0
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return false;
+            }
+            if (event.getRepeatCount() == 0
                     && isFavoriteKey(keyCode)) {
                 int pos = episodeList.getSelectedItemPosition();
+                if (pos < 0) pos = episodeSelection[0];
                 if (pos >= 0 && pos < currentEpisodes.size()) {
                     toggleFavoriteUi(currentEpisodes.get(pos),
                             seriesChannel);
                     episodeAdapter.notifyDataSetChanged();
                     return true;
                 }
+                return false;
             }
-            return false;
+            int count = currentEpisodes.size();
+            if (count == 0) return false;
+            boolean onClose = closeButtonRef[0] != null
+                    && closeButtonRef[0].hasFocus();
+            if (onClose) {
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                    int last = EpisodePickerNav.upFromClose(count);
+                    episodeSelection[0] = last;
+                    episodeList.requestFocus();
+                    selectEpisodePosition(episodeList, last,
+                            episodeSelection, episodePosition, false);
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    return true; // borné : rester sur Fermer
+                }
+                return false;
+            }
+            if (!episodeList.hasFocus()) return false;
+            int current = episodeList.getSelectedItemPosition();
+            if (current < 0) current = episodeSelection[0];
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_DPAD_DOWN: {
+                    int target = EpisodePickerNav.moveDown(
+                            current, count);
+                    if (target == EpisodePickerNav.CLOSE) {
+                        if (closeButtonRef[0] != null) {
+                            closeButtonRef[0].requestFocus();
+                        }
+                    } else {
+                        selectEpisodePosition(episodeList, target,
+                                episodeSelection, episodePosition, true);
+                    }
+                    return true;
+                }
+                case KeyEvent.KEYCODE_DPAD_UP: {
+                    int target = EpisodePickerNav.moveUp(
+                            current, count);
+                    if (target == EpisodePickerNav.HEADER) {
+                        if (!seasonTabs.isEmpty()) {
+                            seasonTabs.get(selected[0]).requestFocus();
+                        } else if (seasonSpinnerRef != null) {
+                            seasonSpinnerRef.requestFocus();
+                        } else if (seriesFavButton != null) {
+                            seriesFavButton.requestFocus();
+                        } // sinon : rester sur le premier épisode
+                    } else {
+                        selectEpisodePosition(episodeList, target,
+                                episodeSelection, episodePosition,
+                                false);
+                    }
+                    return true;
+                }
+                case KeyEvent.KEYCODE_PAGE_DOWN:
+                    selectEpisodePosition(episodeList,
+                            EpisodePickerNav.page(current, count, 10),
+                            episodeSelection, episodePosition, true);
+                    return true;
+                case KeyEvent.KEYCODE_PAGE_UP:
+                    selectEpisodePosition(episodeList,
+                            EpisodePickerNav.page(current, count, -10),
+                            episodeSelection, episodePosition, false);
+                    return true;
+                case KeyEvent.KEYCODE_MOVE_HOME:
+                    selectEpisodePosition(episodeList, 0,
+                            episodeSelection, episodePosition, false);
+                    return true;
+                case KeyEvent.KEYCODE_MOVE_END:
+                    selectEpisodePosition(episodeList, count - 1,
+                            episodeSelection, episodePosition, true);
+                    return true;
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    return true; // pas de fuite latérale du focus
+                default:
+                    return false;
+            }
         });
         dialog.setOnShowListener(d -> {
-            // Focus initial : onglet de la saison ouverte (TV), sinon
-            // la liste des épisodes ; défilement sur le dernier
-            // épisode regardé ou la position mémorisée.
-            if (!seasonTabs.isEmpty()) {
-                Button tabBtn = seasonTabs.get(selected[0]);
-                tabBtn.requestFocus();
-                scrollTabIntoView(tabsScroll, seasonTabs, selected[0]);
-            } else {
-                episodeList.requestFocus();
+            // Bouton Fermer dans la chaîne D-pad (1.6.24) :
+            // atteint par Bas depuis le dernier épisode, Haut
+            // y ramène au dernier épisode (OnKeyListener).
+            Button closeButton = dialog.getButton(
+                    AlertDialog.BUTTON_NEGATIVE);
+            if (closeButton != null) {
+                closeButton.setId(View.generateViewId());
+                closeButton.setFocusable(true);
+                closeButton.setFocusableInTouchMode(true);
+                closeButton.setNextFocusUpId(episodeList.getId());
+                closeButton.setNextFocusDownId(closeButton.getId());
+                closeButton.setNextFocusLeftId(closeButton.getId());
+                closeButton.setNextFocusRightId(closeButton.getId());
+                episodeList.setNextFocusDownId(closeButton.getId());
+                closeButtonRef[0] = closeButton;
             }
-            int scrollPos = -1;
+            // Position initiale : dernier épisode regardé, sinon
+            // position mémorisée, sinon premier épisode. La
+            // sélection est toujours posée (sélecteur visible
+            // dès l'entrée dans la liste, indicateur à jour).
+            int scrollPos = 0;
+            boolean fromTop = false;
             if (lastWatched != null
                     && SeriesSeasons.seasonOf(lastWatched)
-                            == seasons.get(selected[0]).number) {
+                            == seasons.get(selected[0]).number
+                    && currentEpisodes.indexOf(lastWatched) >= 0) {
                 scrollPos = currentEpisodes.indexOf(lastWatched);
             } else if (seriesKey.equals(lastSeriesKey)
                     && lastSeasonNumber == seasons.get(selected[0]).number) {
                 scrollPos = Math.min(lastEpisodeScrollPos,
                         Math.max(0, currentEpisodes.size() - 1));
-                episodeList.setSelectionFromTop(scrollPos,
-                        lastEpisodeScrollTop);
-                return;
+                fromTop = true;
             }
-            if (scrollPos > 0) episodeList.setSelection(scrollPos);
+            episodeSelection[0] = EpisodePickerNav.clamp(
+                    scrollPos, currentEpisodes.size());
+            episodePosition.setText(EpisodePickerNav.positionLabel(
+                    episodeSelection[0], currentEpisodes.size()));
+            if (fromTop) {
+                episodeList.setSelectionFromTop(episodeSelection[0],
+                        lastEpisodeScrollTop);
+            } else {
+                episodeList.setSelection(episodeSelection[0]);
+            }
+            // Focus initial : onglet de la saison ouverte (TV),
+            // sinon la liste des épisodes ; demande différée
+            // aussi, comme les dialogues à liste (1.6.23).
+            Runnable initialFocus = () -> {
+                if (!dialog.isShowing()) return;
+                if (!seasonTabs.isEmpty()) {
+                    Button tabBtn = seasonTabs.get(selected[0]);
+                    tabBtn.requestFocus();
+                    scrollTabIntoView(tabsScroll, seasonTabs,
+                            selected[0]);
+                } else {
+                    episodeList.requestFocus();
+                }
+            };
+            initialFocus.run();
+            episodeList.post(initialFocus);
         });
         dialog.show();
     }
@@ -5475,7 +6549,9 @@ public class MainActivity extends Activity {
                               TextView summary, boolean[] syncingSelector,
                               Channel seriesChannel,
                               BaseAdapter episodeAdapter,
-                              ListView episodeList) {
+                              ListView episodeList,
+                              int[] episodeSelection,
+                              TextView episodePosition) {
         if (index < 0 || index >= seasons.size()) return;
         selected[0] = index;
         currentEpisodes.clear();
@@ -5494,7 +6570,42 @@ public class MainActivity extends Activity {
         lastEpisodeScrollPos = 0;
         lastEpisodeScrollTop = 0;
         if (episodeAdapter != null) episodeAdapter.notifyDataSetChanged();
-        if (episodeList != null) episodeList.setSelection(0);
+        // Nouvelle saison : repartir du premier épisode,
+        // indicateur et retour D-pad vers l'onglet choisi.
+        if (episodeSelection != null) episodeSelection[0] = 0;
+        if (episodePosition != null) {
+            episodePosition.setText(EpisodePickerNav.positionLabel(
+                    0, currentEpisodes.size()));
+        }
+        if (episodeList != null) {
+            episodeList.setSelection(0);
+            if (index < seasonTabs.size()) {
+                episodeList.setNextFocusUpId(
+                        seasonTabs.get(index).getId());
+            }
+        }
+    }
+
+    /**
+     * Sélection D-pad d'un épisode avec défilement garanti
+     * (1.6.24) : si la ligne cible est entièrement visible,
+     * elle garde sa place à l'écran ; sinon elle est amenée
+     * en bas (descente, ex. E10 -> E11 -> E12) ou en haut
+     * (montée) de la liste. Le sélecteur et l'indicateur
+     * suivent toujours, même pour les saisons longues.
+     */
+    private void selectEpisodePosition(ListView episodeList, int pos,
+                                       int[] episodeSelection,
+                                       TextView episodePosition,
+                                       boolean movingDown) {
+        int count = episodeList.getAdapter() == null
+                ? 0 : episodeList.getAdapter().getCount();
+        if (count <= 0) return;
+        int target = EpisodePickerNav.clamp(pos, count);
+        episodeSelection[0] = target;
+        episodePosition.setText(
+                EpisodePickerNav.positionLabel(target, count));
+        selectListPosition(episodeList, target, movingDown);
     }
 
     private void updateSeasonSummary(TextView summary,
@@ -6625,6 +7736,17 @@ public class MainActivity extends Activity {
         RadioButton radioXtream = new RadioButton(this);
         radioXtream.setText("Xtream Codes");
         radioXtream.setTextColor(TEXT);
+        for (RadioButton radio
+                : new RadioButton[]{radioM3u, radioXtream}) {
+            radio.setPadding(dp(8), dp(10), dp(8), dp(10));
+            installTopBarFocus(radio, () -> {
+                radio.setBackground(topBarFieldBackground(
+                        radio.isChecked()));
+                radio.setTypeface(radio.hasFocus() || radio.isChecked()
+                        ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            });
+            radio.setBackground(topBarFieldBackground(false));
+        }
         typeGroup.addView(radioM3u);
         typeGroup.addView(radioXtream);
         if (editing && "xtream".equals(existing.type)) {
@@ -6662,6 +7784,17 @@ public class MainActivity extends Activity {
         CheckBox credentialsCheck = new CheckBox(this);
         credentialsCheck.setText("Utiliser des identifiants");
         credentialsCheck.setTextColor(TEXT);
+        credentialsCheck.setPadding(dp(8), dp(10), dp(8), dp(10));
+        installTopBarFocus(credentialsCheck, () -> {
+            credentialsCheck.setBackground(topBarFieldBackground(
+                    credentialsCheck.isChecked()));
+            credentialsCheck.setTypeface(
+                    credentialsCheck.hasFocus()
+                            || credentialsCheck.isChecked()
+                            ? Typeface.DEFAULT_BOLD
+                            : Typeface.DEFAULT);
+        });
+        credentialsCheck.setBackground(topBarFieldBackground(false));
         credentialsCheck.setChecked(editing && existing.useCredentials);
         form.addView(credentialsCheck);
         EditText userField = makeField("Nom d'utilisateur", false);
@@ -6714,6 +7847,15 @@ public class MainActivity extends Activity {
         CheckBox epgCheck = new CheckBox(this);
         epgCheck.setText("Guide des programmes du fournisseur (EPG)");
         epgCheck.setTextColor(TEXT);
+        epgCheck.setPadding(dp(8), dp(10), dp(8), dp(10));
+        installTopBarFocus(epgCheck, () -> {
+            epgCheck.setBackground(topBarFieldBackground(
+                    epgCheck.isChecked()));
+            epgCheck.setTypeface(epgCheck.hasFocus()
+                    || epgCheck.isChecked()
+                    ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        });
+        epgCheck.setBackground(topBarFieldBackground(false));
         epgCheck.setChecked(!editing || existing.xtreamEpg);
         xtreamSection.addView(epgCheck);
         TextView httpWarning = makeLabel(
@@ -6725,6 +7867,13 @@ public class MainActivity extends Activity {
         form.addView(xtreamSection);
 
         typeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            for (RadioButton radio
+                    : new RadioButton[]{radioM3u, radioXtream}) {
+                radio.setBackground(topBarFieldBackground(
+                        radio.isChecked()));
+                radio.setTypeface(radio.hasFocus() || radio.isChecked()
+                        ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            }
             boolean xtream = checkedId == radioXtream.getId();
             m3uSection.setVisibility(xtream ? View.GONE : View.VISIBLE);
             xtreamSection.setVisibility(xtream ? View.VISIBLE : View.GONE);
@@ -7491,31 +8640,18 @@ public class MainActivity extends Activity {
         }
         List<String> items = new ArrayList<>();
         items.add("Toutes les catégories");
-        items.addAll(groups);
-        ArrayAdapter<String> spinnerAdapter = new ArrayAdapter<String>(
-                this, android.R.layout.simple_spinner_item, items) {
-            @Override
-            public View getView(int pos, View convertView, ViewGroup parent) {
-                View v = super.getView(pos, convertView, parent);
-                if (!(v instanceof TextView)) return v;
-                TextView t = (TextView) v;
-                t.setTextColor(TEXT);
-                t.setPadding(dp(12), dp(10), dp(12), dp(10));
-                return t;
-            }
-
-            @Override
-            public View getDropDownView(int pos, View convertView, ViewGroup parent) {
-                View v = super.getDropDownView(pos, convertView, parent);
-                if (!(v instanceof TextView)) return v;
-                TextView t = (TextView) v;
-                t.setTextColor(TEXT);
-                t.setBackgroundColor(PANEL);
-                t.setPadding(dp(12), dp(12), dp(12), dp(12));
-                return t;
-            }
-        };
-        spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        // Films/Séries (1.6.24) : catégories triées par langue
+        // (français d'abord, italien, arabe, autres regroupées)
+        // ; Direct inchangé. La catégorie sélectionnée est
+        // retrouvée par son nom juste après, recherche/filtres
+        // inchangés.
+        items.addAll(isCatalogTab()
+                ? CategoryLanguageSort.sorted(
+                        new ArrayList<>(groups))
+                : groups);
+        ArrayAdapter<String> spinnerAdapter = makeSpinnerAdapter(
+                items,
+                () -> categorySpinner.getSelectedItemPosition());
         categorySpinner.setAdapter(spinnerAdapter);
         // Catégorie courante préservée (ex. arrivée d'une page
         // Internet Archive) ; bascule d'onglet/source = category ""
@@ -7722,10 +8858,10 @@ public class MainActivity extends Activity {
         boolean handoff = "direct".equals(tab) && previewPlayer != null
                 && chosen.key().equals(previewStartedKey);
         if (!handoff) stopPreview();
-        if ("series".equals(tab) || (chosen.series && chosen.url.isEmpty())) {
-            // Série commencée : dialogue de reprise d'abord
-            // (Annuler = rien ne s'ouvre).
-            showSeriesDialog(chosen);
+        if (Library.isSeriesContainer(chosen) || chosen.vod) {
+            // Clic film/série = fiche (affiche, acteurs
+            // cliquables, lecture/reprise, saisons, favori).
+            showTitleDetail(chosen);
             return;
         }
         if ("replay".equals(tab)) {
@@ -8562,12 +9698,9 @@ public class MainActivity extends Activity {
             }
         });
         card.setOnClickListener(v -> {
-            if (isPhoneLayout()) {
-                showPhoneCatalogDetail(channel);
-                return;
-            }
             int pos = displayed.indexOf(channel);
             if (pos >= 0) playAt(pos);
+            else showTitleDetail(channel);
         });
         card.setOnLongClickListener(v -> {
             toggleFavoriteUi(channel, null);
@@ -8645,9 +9778,8 @@ public class MainActivity extends Activity {
         if (!resume.isEmpty()) {
             sb.append("\n").append(resume);
         }
-        sb.append("\n").append("series".equals(tab)
-                ? "OK/clic : saisons et épisodes"
-                : "OK/clic : lecture plein écran")
+        sb.append("\n").append(
+                "OK/clic : fiche (acteurs, lecture, saisons)")
                 .append("  •  Étoile/bouton/touche Favoris : favori");
         heroMeta.setText(sb.toString());
         heroPoster.setBackgroundColor(PANEL);

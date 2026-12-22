@@ -12,6 +12,9 @@ import be.donbonbon.tv.CatalogLoadGate;
 import be.donbonbon.tv.CatalogCacheCodec;
 import be.donbonbon.tv.CatalogRows;
 import be.donbonbon.tv.Catchup;
+import be.donbonbon.tv.EpisodePickerNav;
+import be.donbonbon.tv.CategoryLanguageSort;
+import be.donbonbon.tv.TitleInfo;
 import be.donbonbon.tv.Channel;
 import be.donbonbon.tv.Library;
 import be.donbonbon.tv.Epg;
@@ -92,6 +95,11 @@ public class TestMain {
         testResumeChoice1622();
         testResumeChoice1623();
         testSideMenu1623();
+        testEpisodePickerNav1624();
+        testTopBarFocus1624();
+        testDropdownDialogs1624();
+        testCategoryLanguageSort1624();
+        testTitleInfo1624();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -1607,8 +1615,8 @@ public class TestMain {
                         && rows.get(1).title.equals("Favoris")
                         && rows.get(2).title.equals("Récents")
                         && rows.get(3).title.equals("Action")
-                        && rows.get(4).title.equals("Drame")
-                        && rows.get(5).title.equals("Autres"));
+                        && rows.get(4).title.equals("Autres")
+                        && rows.get(5).title.equals("Drame"));
         check("Rangées: récents triés par date d'ajout décroissante",
                 rows.get(0).items.size() == 3
                         && rows.get(0).items.get(0) == b
@@ -1791,7 +1799,7 @@ public class TestMain {
                 main.contains("PhoneLayout.showFixedHero(phone)")
                         && main.contains("heroTitle == null || isPhoneLayout()"));
         check("Smartphone: détail au toucher d'une affiche",
-                main.contains("showPhoneCatalogDetail(channel)")
+                main.contains("showTitleDetail(channel)")
                         && main.contains("Saisons et épisodes"));
         check("Smartphone: Favoris/Récents/Confidentialité au menu",
                 main.contains("selectTab(\"favoris\")")
@@ -4223,6 +4231,304 @@ public class TestMain {
                         && main.contains("list.post(() -> {")
                         && countOccurrences(main, "showItemsDialog(")
                                 >= 10);
+    }
+
+    // 1.6.24 : sélecteur d'épisodes boîtier (E11/E12
+    // inatteignables sur série de 12) + barre du haut.
+    private static void testEpisodePickerNav1624() throws IOException {
+        // Descente complète 12 épisodes : E01..E12 puis Fermer,
+        // aucun épisode sauté (bug E07-E10 -> E11/E12).
+        int pos = -1;
+        StringBuilder path = new StringBuilder();
+        for (int i = 0; i < 13; i++) {
+            pos = EpisodePickerNav.moveDown(pos, 12);
+            path.append(pos).append(',');
+        }
+        check("Épisodes 1.6.24: descente E01..E12 puis Fermer",
+                "0,1,2,3,4,5,6,7,8,9,10,11,-2,"
+                        .equals(path.toString()));
+        check("Épisodes 1.6.24: E10->E11->E12->Fermer",
+                EpisodePickerNav.moveDown(9, 12) == 10
+                        && EpisodePickerNav.moveDown(10, 12) == 11
+                        && EpisodePickerNav.moveDown(11, 12)
+                                == EpisodePickerNav.CLOSE);
+        // Remontée complète puis en-tête ; Fermer -> dernier.
+        pos = 11;
+        StringBuilder up = new StringBuilder();
+        for (int i = 0; i < 12; i++) {
+            pos = EpisodePickerNav.moveUp(pos, 12);
+            up.append(pos).append(',');
+        }
+        check("Épisodes 1.6.24: remontée E12..E01 puis en-tête",
+                "10,9,8,7,6,5,4,3,2,1,0,-1,".equals(up.toString()));
+        check("Épisodes 1.6.24: haut depuis Fermer = dernier",
+                EpisodePickerNav.upFromClose(12) == 11
+                        && EpisodePickerNav.upFromClose(1) == 0
+                        && EpisodePickerNav.upFromClose(0)
+                                == EpisodePickerNav.HEADER);
+        check("Épisodes 1.6.24: bornes 1 épisode / vide",
+                EpisodePickerNav.moveDown(0, 1)
+                        == EpisodePickerNav.CLOSE
+                        && EpisodePickerNav.moveUp(0, 1)
+                                == EpisodePickerNav.HEADER
+                        && EpisodePickerNav.moveDown(-1, 0)
+                                == EpisodePickerNav.CLOSE
+                        && EpisodePickerNav.moveUp(0, 0)
+                                == EpisodePickerNav.HEADER);
+        // Saisons longues : page ±10 bornée, indicateur.
+        check("Épisodes 1.6.24: page saison longue bornée",
+                EpisodePickerNav.page(0, 120, 10) == 10
+                        && EpisodePickerNav.page(115, 120, 10) == 119
+                        && EpisodePickerNav.page(5, 120, -10) == 0);
+        check("Épisodes 1.6.24: indicateur position",
+                "Épisode 11 / 12".equals(
+                        EpisodePickerNav.positionLabel(10, 12))
+                        && "Épisode 12 / 12".equals(
+                                EpisodePickerNav.positionLabel(99, 12))
+                        && EpisodePickerNav.positionLabel(0, 0)
+                                .isEmpty());
+        // Hauteur liste : boîtier 540 dp réduit, smartphone 400.
+        check("Épisodes 1.6.24: hauteur liste selon écran",
+                EpisodePickerNav.listHeightDp(540, 294) == 246
+                        && EpisodePickerNav.listHeightDp(800, 294) == 400
+                        && EpisodePickerNav.listHeightDp(360, 294) == 180
+                        && EpisodePickerNav.listHeightDp(0, 294) == 400);
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Épisodes 1.6.24: liste focus/sélecteur/barre",
+                main.contains("episodeList.setItemsCanFocus(false)")
+                        && main.contains(
+                                "episodeList.setFocusableInTouchMode(true)")
+                        && main.contains("episodeList.setSelector(")
+                        && main.contains(
+                                "episodeList.setDrawSelectorOnTop(true)")
+                        && main.contains(
+                                "episodeList.setScrollbarFadingEnabled(false)")
+                        && main.contains("EpisodePickerNav.listHeightDp(")
+                        && !main.contains("MATCH_PARENT, dp(400))"));
+        check("Épisodes 1.6.24: D-pad explicite + Fermer",
+                main.contains("EpisodePickerNav.moveDown(")
+                        && main.contains("EpisodePickerNav.moveUp(")
+                        && main.contains("EpisodePickerNav.upFromClose(")
+                        && main.contains("closeButtonRef[0].requestFocus()")
+                        && main.contains("selectEpisodePosition(episodeList")
+                        && main.contains("KEYCODE_PAGE_DOWN")
+                        && main.contains("KEYCODE_MOVE_END"));
+        check("Épisodes 1.6.24: étoile favori tactile conservée",
+                main.contains("star.setClickable(ep.isFavoriteable())")
+                        && main.contains(
+                                "ViewGroup.FOCUS_BLOCK_DESCENDANTS"));
+    }
+
+    private static void testTopBarFocus1624() throws IOException {
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Barre haut 1.6.24: focus très visible",
+                main.contains("private void installTopBarFocus(")
+                        && main.contains("v.setFocusableInTouchMode(true)")
+                        && main.contains("android.R.attr.state_focused")
+                        && main.contains("android.R.attr.state_pressed")
+                        && main.contains("topBarDrawable(active ? ACCENT")
+                        && main.contains("Typeface.DEFAULT_BOLD"));
+        check("Barre haut 1.6.24: recherche/favoris/catégorie",
+                main.contains("installTopBarFocus(searchField")
+                        && main.contains("installTopBarFocus(clearSearchButton")
+                        && main.contains(
+                                "installTopBarFocus(favoritesFilterButton")
+                        && main.contains(
+                                "installTopBarFocus(categorySpinner")
+                        && main.contains("installTopBarFocus(sortSpinner")
+                        && main.contains("installTopBarFocus(yearSpinner")
+                        && main.contains("styleTopBarSpinners()")
+                        && main.contains("styleSearchField()"));
+        check("Barre haut 1.6.24: onglet actif distinct",
+                main.contains("styleTopBarButton(b, selected)")
+                        && main.contains("b.setSelected(active)")
+                        && main.contains(
+                                "installTopBarFocus(b, this::updateTabStyles)")
+                        && main.contains("this::updateBottomNavStyles")
+                        && main.contains(
+                                "styleTopBarButton(favoritesFilterButton, only)"));
+    }
+
+    private static void testDropdownDialogs1624() throws IOException {
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Listes déroulantes 1.6.24: adaptateur commun",
+                main.contains("private void styleChoiceRow(")
+                        && main.contains("styleChoiceRow(t, current)")
+                        && main.contains("currentPosition.getAsInt()")
+                        && main.contains("\"✓ \" + t.getText()")
+                        && main.contains(
+                                "() -> categorySpinner.getSelectedItemPosition()")
+                        && main.contains(
+                                "() -> sortSpinner.getSelectedItemPosition()")
+                        && main.contains(
+                                "() -> yearSpinner.getSelectedItemPosition()")
+                        && main.contains("() -> selected[0]"));
+        check("Dialogues choix 1.6.24: focus/défilement/Fermer",
+                main.contains("list.setDrawSelectorOnTop(true)")
+                        && main.contains(
+                                "list.setScrollbarFadingEnabled(false)")
+                        && main.contains("selectListPosition(list, target, true)")
+                        && main.contains("closeRef.requestFocus()")
+                        && main.contains(
+                                "selectListPosition(list, count - 1, false)")
+                        && main.contains("styleTopBarButton(button, false)"));
+        check("Dialogues choix 1.6.24: source radio/cases focus",
+                main.contains("installTopBarFocus(radio")
+                        && main.contains("installTopBarFocus(credentialsCheck")
+                        && main.contains("installTopBarFocus(epgCheck"));
+    }
+
+    private static void testCategoryLanguageSort1624() {
+        java.util.List<String> input = java.util.Arrays.asList(
+                "|AR| Action", "[EN] Comedy", "FR| Drame",
+                "|IT| Azione", "Comédie", "[FR] Tous",
+                "|FR| Action", "Italien - Drame", "Arabe - Drame",
+                "ES| Drama", "EN| Action", "Français - Policier",
+                "|IT| Commedia", "AR| Drame", "Action");
+        java.util.List<String> sorted =
+                CategoryLanguageSort.sorted(input);
+        check("Catégories langue 1.6.24: ordre groupes",
+                sorted.equals(java.util.Arrays.asList(
+                        "[FR] Tous",
+                        "|FR| Action", "FR| Drame",
+                        "Français - Policier",
+                        "Action", "Comédie",
+                        "|IT| Azione", "|IT| Commedia",
+                        "Italien - Drame",
+                        "|AR| Action", "AR| Drame",
+                        "Arabe - Drame",
+                        "EN| Action", "[EN] Comedy", "ES| Drama")));
+        check("Catégories langue 1.6.24: détection préfixes",
+                "francais".equals(CategoryLanguageSort.languageOf("[FR] Action"))
+                        && "francais".equals(CategoryLanguageSort.languageOf("|FR| Action"))
+                        && "francais".equals(CategoryLanguageSort.languageOf("FR - Action"))
+                        && "francais".equals(CategoryLanguageSort.languageOf("Français Action"))
+                        && "francais".equals(CategoryLanguageSort.languageOf("Action [FR]"))
+                        && "italien".equals(CategoryLanguageSort.languageOf("IT| Azione"))
+                        && "italien".equals(CategoryLanguageSort.languageOf("Italiano"))
+                        && "arabe".equals(CategoryLanguageSort.languageOf("AR| Drame"))
+                        && "arabe".equals(CategoryLanguageSort.languageOf("Arabe"))
+                        && "anglais".equals(CategoryLanguageSort.languageOf("[EN] Comedy")));
+        check("Catégories langue 1.6.24: pas de faux positifs",
+                CategoryLanguageSort.languageOf("Frissons").isEmpty()
+                        && CategoryLanguageSort.languageOf("Arts martiaux").isEmpty()
+                        && CategoryLanguageSort.languageOf("Action").isEmpty()
+                        && CategoryLanguageSort.languageOf("Drame").isEmpty());
+        check("Catégories langue 1.6.24: français Tous d'abord",
+                CategoryLanguageSort.isFrenchAll("[FR] Tous")
+                        && CategoryLanguageSort.isFrenchAll("FR| Tous les films")
+                        && !CategoryLanguageSort.isFrenchAll("[FR] Action")
+                        && !CategoryLanguageSort.isFrenchAll("[IT] Tutti"));
+        // Entrée inchangée, sélection retrouvable par nom.
+        check("Catégories langue 1.6.24: entrée inchangée",
+                input.get(0).equals("|AR| Action")
+                        && sorted.indexOf("FR| Drame") == 2);
+    }
+
+    private static void testTitleInfo1624() throws IOException {
+        // Parsing cast fournisseur : séparateurs, rôles,
+        // doublons casse/accents, plafond.
+        check("Fiche 1.6.24: parsing cast",
+                TitleInfo.parseCast(
+                        "Tom Cruise (Ethan), Léa Seydoux; tom cruise"
+                                + " / Jean Dujardin | Ana de Armas")
+                        .equals(java.util.Arrays.asList(
+                                "Tom Cruise", "Léa Seydoux",
+                                "Jean Dujardin", "Ana de Armas")));
+        check("Fiche 1.6.24: cast absent = vide, rien inventé",
+                TitleInfo.parseCast("").isEmpty()
+                        && TitleInfo.parseCast(null).isEmpty()
+                        && new TitleInfo().isEmpty());
+        // Champs get_vod_info / get_series_info (map brute).
+        java.util.Map<String, String> fields =
+                new java.util.HashMap<>();
+        fields.put("cast", "Tom Cruise, Léa Seydoux");
+        fields.put("director", "Christopher McQuarrie");
+        fields.put("plot", "Mission impossible.");
+        fields.put("genre", "Action");
+        fields.put("rating", "7.8");
+        fields.put("duration_secs", "6420");
+        fields.put("releasedate", "2023-07-12");
+        TitleInfo info = TitleInfo.fromMap(fields);
+        check("Fiche 1.6.24: parsing get_vod_info",
+                info.cast.size() == 2
+                        && info.director.equals(
+                                "Christopher McQuarrie")
+                        && info.plot.equals("Mission impossible.")
+                        && info.genre.equals("Action")
+                        && info.rating == 7.8
+                        && info.durationSeconds == 6420
+                        && "1 h 47".equals(
+                                TitleInfo.durationLabel(6420)));
+        // Recherche acteur : films ET séries, accents/casse,
+        // ordre des mots, pas de faux positif partiel.
+        Channel film1 = film("Film Un", "Action", 0);
+        film1.cast = "Tom Cruise, Léa Seydoux";
+        Channel film2 = film("Film Deux", "Drame", 0);
+        film2.cast = "Jean Dujardin";
+        Channel serie1 = new Channel();
+        serie1.name = "Série Une";
+        serie1.series = true;
+        serie1.seriesId = "42";
+        serie1.cast = "lea seydoux, Omar Sy";
+        Channel serie2 = new Channel();
+        serie2.name = "Série Deux";
+        serie2.series = true;
+        serie2.seriesId = "43";
+        serie2.director = "Léa Seydoux";
+        java.util.List<Channel> all = java.util.Arrays.asList(
+                film1, film2, serie1, serie2);
+        java.util.List<Channel> found = TitleInfo.searchPerson(
+                "Léa Seydoux", all, null, null);
+        check("Fiche 1.6.24: acteur -> films et séries",
+                found.size() == 3 && found.contains(film1)
+                        && found.contains(serie1)
+                        && found.contains(serie2)
+                        && !found.contains(film2));
+        check("Fiche 1.6.24: correspondance nom robuste",
+                TitleInfo.personMatches("Cruise Tom", "",
+                        "Tom Cruise")
+                        && !TitleInfo.personMatches(
+                                "Tom Holland", "", "Tom Cruise")
+                        && !TitleInfo.personMatches(
+                                "Léa Seydoux", "", "Léa"));
+        // M3U : attributs cast/director/genre présents.
+        String m3u = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"Films\""
+                + " cast=\"Tom Cruise, Léa Seydoux\""
+                + " director=\"Un Réalisateur\""
+                + " genre=\"Action\",Film M3U\n"
+                + "https://exemple.invalid/film.mp4\n";
+        java.util.List<Channel> parsed = M3uParser.parse(m3u);
+        check("Fiche 1.6.24: M3U cast/director/genre",
+                parsed.size() == 1
+                        && parsed.get(0).cast.contains("Tom Cruise")
+                        && parsed.get(0).director.equals(
+                                "Un Réalisateur")
+                        && parsed.get(0).genre.equals("Action"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/XtreamClient.java"));
+        check("Fiche 1.6.24: clic film/série -> fiche acteurs",
+                main.contains("private void showTitleDetail(")
+                        && main.contains("showTitleDetail(chosen)")
+                        && main.contains("showActorResults(actor, channel)")
+                        && main.contains("📺 Saisons et épisodes")
+                        && main.contains("Acteurs indisponibles"));
+        check("Fiche 1.6.24: Xtream get_vod_info/get_series_info",
+                xtream.contains("\"get_vod_info\"")
+                        && xtream.contains("\"get_series_info\"")
+                        && xtream.contains("loadTitleInfo")
+                        && main.contains("titleInfoCache"));
     }
 
     private static int countOccurrences(String text, String needle) {

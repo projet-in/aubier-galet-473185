@@ -437,6 +437,9 @@ public final class XtreamClient {
                 String year = "";
                 String rating = "";
                 String rating5 = "";
+                String cast = "";
+                String director = "";
+                String genre = "";
                 if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                     reader.skipValue();
                     continue;
@@ -445,6 +448,16 @@ public final class XtreamClient {
                 while (reader.hasNext()) {
                     String key = reader.nextName();
                     switch (key) {
+                        case "cast":
+                        case "actors":
+                            cast = nextStringLenient(reader, 1000);
+                            break;
+                        case "director":
+                            director = nextStringLenient(reader, 300);
+                            break;
+                        case "genre":
+                            genre = nextStringLenient(reader, 300);
+                            break;
                         case "series_id":
                             seriesId = nextStringLenient(reader, MAX_ID_CHARS);
                             break;
@@ -498,6 +511,9 @@ public final class XtreamClient {
                 c.releaseYear = CatalogFilter.extractYear(
                         year, releaseDate, c.name);
                 c.rating = CatalogFilter.parseRating(rating, rating5);
+                c.cast = cast;
+                c.director = director;
+                c.genre = genre;
                 out.add(c);
                 if (live != null && out.size() % 250 == 0) {
                     live.setItems(out.size());
@@ -681,6 +697,130 @@ public final class XtreamClient {
             reader.endObject();
         }
         return out;
+    }
+
+    /**
+     * Fiche film/série à la demande (1.6.24), jamais pendant le
+     * chargement du catalogue : film = get_vod_info
+     * (vod_id), série = get_series_info (series_id, bloc
+     * « info » seulement, épisodes ignorés ici). Cast,
+     * réalisateur, synopsis, genre, note, durée quand le
+     * fournisseur les donne ; TitleInfo vide sinon, sans
+     * rien inventer. Réponse bornée, réessais optionnels.
+     */
+    public static TitleInfo loadTitleInfo(Source s, Channel channel)
+            throws Exception {
+        boolean seriesInfo = channel != null
+                && channel.seriesId != null
+                && !channel.seriesId.isEmpty()
+                && Library.isSeriesContainer(channel);
+        String action = seriesInfo ? "get_series_info" : "get_vod_info";
+        String param = seriesInfo ? "series_id" : "vod_id";
+        String id = seriesInfo ? channel.seriesId
+                : channel == null ? "" : channel.streamId;
+        if (id == null || id.isEmpty()) return new TitleInfo();
+        return CatalogFetch.withRetry("Fiche",
+                "réception de la fiche",
+                CatalogFetch.MAX_ATTEMPTS_OPTIONAL, null, null, null,
+                (attempt, max) -> loadTitleInfoOnce(
+                        s, action, param, id));
+    }
+
+    private static TitleInfo loadTitleInfoOnce(
+            Source s, String action, String param, String id)
+            throws Exception {
+        Map<String, String> fields = new HashMap<>();
+        String url = XtreamUrls.apiUrl(s.server, s.username,
+                s.password, action, param, id);
+        try (Net.Response response = Net.open(url, null,
+                        CatalogFetch.CONNECT_TIMEOUT_MS,
+                        CatalogFetch.READ_TIMEOUT_MS);
+             JsonReader reader = new JsonReader(new BufferedReader(
+                     new InputStreamReader(
+                             Net.bounded(CatalogFetch.deadlineStream(
+                                     response.stream,
+                                     System.currentTimeMillis()
+                                             + CatalogFetch
+                                                     .DEADLINE_SMALL_MS),
+                                     32L * 1024 * 1024),
+                             StandardCharsets.UTF_8), 32768))) {
+            reader.setLenient(true);
+            if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                readInfoObject(reader, fields, 0);
+            } else {
+                reader.skipValue();
+            }
+        }
+        return TitleInfo.fromMap(fields);
+    }
+
+    /** Objet JSON de fiche lu en flux : champs connus gardés
+     *  (chaîne/nombre/tableau de chaînes), sous-objets
+     *  info/movie_data explorés, le reste ignoré borné. */
+    private static void readInfoObject(JsonReader reader,
+                                       Map<String, String> fields,
+                                       int depth) throws Exception {
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String key = reader.nextName().toLowerCase(
+                    java.util.Locale.ROOT);
+            JsonToken token = reader.peek();
+            if (token == JsonToken.BEGIN_OBJECT && depth < 2
+                    && (key.equals("info")
+                            || key.equals("movie_data")
+                            || key.equals("series_data")
+                            || key.equals("data"))) {
+                readInfoObject(reader, fields, depth + 1);
+            } else if (isInfoField(key)) {
+                String value = nextInfoValue(reader);
+                if (!value.isEmpty()
+                        && !fields.containsKey(key)) {
+                    fields.put(key, value);
+                }
+            } else {
+                reader.skipValue();
+            }
+        }
+        reader.endObject();
+    }
+
+    private static boolean isInfoField(String key) {
+        switch (key) {
+            case "cast": case "actors": case "actor":
+            case "director": case "directors":
+            case "plot": case "description": case "synopsis":
+            case "overview": case "genre": case "genres":
+            case "rating": case "rating_5based":
+            case "duration": case "duration_secs":
+            case "releasedate": case "release_date":
+            case "year": case "country":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String nextInfoValue(JsonReader reader)
+            throws Exception {
+        JsonToken token = reader.peek();
+        if (token == JsonToken.BEGIN_ARRAY) {
+            StringBuilder sb = new StringBuilder();
+            reader.beginArray();
+            int count = 0;
+            while (reader.hasNext()) {
+                String item = nextStringLenient(reader, 300);
+                if (!item.trim().isEmpty() && count < 40) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(item.trim());
+                    count++;
+                }
+            }
+            reader.endArray();
+            String value = sb.toString();
+            return value.length() > 4000
+                    ? value.substring(0, 4000) : value;
+        }
+        return nextStringLenient(reader, 4000);
     }
 
     /**
@@ -995,6 +1135,9 @@ public final class XtreamClient {
                 String year = "";
                 String rating = "";
                 String rating5 = "";
+                String cast = "";
+                String director = "";
+                String genre = "";
                 if (reader.peek() != JsonToken.BEGIN_OBJECT) {
                     reader.skipValue();
                     continue;
@@ -1003,6 +1146,16 @@ public final class XtreamClient {
                 while (reader.hasNext()) {
                     String key = reader.nextName();
                     switch (key) {
+                        case "cast":
+                        case "actors":
+                            cast = nextStringLenient(reader, 1000);
+                            break;
+                        case "director":
+                            director = nextStringLenient(reader, 300);
+                            break;
+                        case "genre":
+                            genre = nextStringLenient(reader, 300);
+                            break;
                         case "stream_id":
                             streamId = nextStringLenient(reader, MAX_ID_CHARS);
                             break;
@@ -1076,6 +1229,11 @@ public final class XtreamClient {
                 c.releaseYear = CatalogFilter.extractYear(
                         year, releaseDate, c.name);
                 c.rating = CatalogFilter.parseRating(rating, rating5);
+                if (vod) {
+                    c.cast = cast;
+                    c.director = director;
+                    c.genre = genre;
+                }
                 if (vod) {
                     c.url = streamPrefix + XtreamUrls.encId(streamId)
                             + "." + XtreamUrls.cleanExt(extension);

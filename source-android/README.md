@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.22 (versionCode 30)
+- Version : 1.6.24 (versionCode 32)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -16,19 +16,103 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
 
+## Nouveauté 1.6.24
+
+Dialogue épisodes boîtier corrigé : sur une série de
+12 épisodes, E11 et E12 étaient inatteignables à la
+télécommande (liste affichée E07-E10). Hauteur de liste
+désormais bornée selon l'écran (le dialogue entier, bouton
+« Fermer » compris, tient dans la zone visible du boîtier),
+navigation D-pad haut/bas explicite épisode par épisode
+(bas sur le dernier → « Fermer », haut sur « Fermer » →
+dernier épisode, haut sur le premier → onglets de saison /
+favori série), sélecteur orange visible, barre de
+défilement permanente, indicateur « Épisode X / N »,
+PageUp/PageDown/Home/End pour les saisons longues. Étoile
+favori tactile et appui long inchangés.
+
+Barre du haut : focus D-pad/tactile très visible sur la
+recherche (film/série/chaîne), Effacer, les onglets
+Direct/Films/Séries/Replay/Favoris/Récents, le filtre
+Favoris, la catégorie, le tri, l'année et les boutons
+d'en-tête (fond éclairci, contour blanc épais, texte gras ;
+pressé tactile ambre). Onglet actif distinct : fond
+orange, contour ambre, texte sombre gras, même quand le
+focus est ailleurs ; filtre/recherche/catégorie/tri/année
+en cours signalés de la même façon.
+
+Listes déroulantes et dialogues de choix (catégorie, tri,
+année, saison, Mes sources, actions source, Replay,
+fichiers USB, Paramètres, reprise…) : même focus D-pad
+très visible, élément courant distinct (orange, gras, ✓
+dans les listes déroulantes), défilement suivant le focus
+jusqu'au dernier élément, bas sur le dernier →
+Fermer/Annuler, haut depuis Fermer → dernier élément.
+Type de source (M3U/Xtream) et cases du formulaire au
+focus visible aussi.
+
+Catégories Films/Séries triées par langue, dans le
+sélecteur comme dans les rangées : « Toutes les
+catégories », catégories françaises « Tous », autres
+catégories françaises, catégories sans langue détectée,
+italien regroupé, arabe regroupé, autres langues
+regroupées par langue ; alphabétique dans chaque groupe.
+Préfixes reconnus : [FR], |FR|, FR|, FR -, Français,
+Italien/IT, Arabe/AR, suffixes… Recherche, filtres et
+catégorie sélectionnée inchangés ; Direct inchangé.
+
+Fiche film/série au clic : affiche, année, note, durée,
+genre, synopsis, réalisateur et acteurs quand la source
+les fournit (Xtream get_vod_info/get_series_info chargés
+à l'ouverture seulement, en cache par source/id, sans
+ralentir le catalogue ; cast/director/genre du catalogue
+et attributs M3U utilisés quand présents). Acteur ou
+réalisateur cliquable : films ET séries du catalogue de
+la source avec cette personne, d'après les métadonnées
+disponibles (limite dite si catalogue/métadonnées
+partiels). Depuis la fiche : Lire/Reprendre, Depuis le
+début, Saisons et épisodes, Reprendre la série, favori.
+Acteurs absents : « indisponibles », rien n'est inventé.
+D-pad/tactile sur fiche, acteurs et résultats, Retour
+restaure le focus.
+Installation par-dessus
+sans désinstaller : sources, favoris, récents et reprises
+conservés.
+
+## Nouveauté 1.6.23
+
+Dialogue série commencée étendu : « Reprendre S..E.. à mm:ss » /
+« Reprendre l'épisode en cours depuis le début (S..E.., à
+00:00) » / « Depuis le début de la série (S1E1) » / « Choisir
+saison/épisode » (fiche, sans lecture) / « Annuler ». Film et
+épisode individuel inchangés. Focus initial sur « Reprendre »,
+tactile et D-pad.
+
+Menu latéral boîtier (Chaînes/Films/Séries/Favoris/Récents/
+Sources/Paramètres/Quitter) navigable à la télécommande :
+focus visible dès l'ouverture (section courante), haut/bas
+bornés dans le menu, OK valide, Droite/Retour/Échap/Menu
+ferment en restaurant le focus précédent, le focus ne fuit
+plus derrière le menu (voile tactile, clic hors menu =
+fermer). Même correctif de focus D-pad pour les dialogues à
+liste (Paramètres, Mes sources, Replay, suppression de
+source, sélecteur de fichiers USB). Installation par-dessus
+sans désinstaller : sources, favoris, récents et reprises
+conservés.
+
 ## Nouveauté 1.6.22
 
-Dialogue de reprise films/séries : recliquer un film, un épisode
-ou une série commencée propose de reprendre à la position exacte
-(S..E.. pour une série) ou de repartir du début, avec Annuler.
-
-## Nouveauté 1.6.21
-
-Barre supérieure du lecteur auto-masquée : visible au lancement
-d'une chaîne, d'un film ou d'une série, elle s'estompe après
-environ 6 secondes de lecture et réapparaît au toucher, au clic,
-à toute touche télécommande ou au focus. Elle reste visible
-pendant un chargement, une erreur, un dialogue ou une pause.
+Dialogue de reprise : recliquer une série commencée propose
+« Reprendre S..E.. à mm:ss » / « Depuis le début de la série »
+(S1E1, début) / « Annuler » ; un film commencé propose
+« Reprendre à mm:ss » / « Depuis le début » / « Annuler » ; un
+épisode commencé (écran des épisodes, Récents, Favoris) propose
+la même chose avec « Début de l'épisode ». Focus télécommande et
+tactile sur « Reprendre ». Rien n'est proposé au tout début
+(< 15 s) ni quasi terminé (reprise déjà effacée, lecture ou
+écran des épisodes comme avant). Progression toujours par
+source. Installation par-dessus sans désinstaller : sources,
+favoris, récents et reprises conservés.
 
 ## Nouveauté 1.6.20
 

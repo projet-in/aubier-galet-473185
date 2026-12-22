@@ -81,6 +81,9 @@ public final class M3uParser {
         String pendingName = null;
         String pendingLogo = "";
         String pendingGroup = "";
+        String pendingCast = "";
+        String pendingDirector = "";
+        String pendingGenre = "";
         String pendingTvgId = "";
         String pendingCatchupType = "";
         String pendingCatchupSource = "";
@@ -111,6 +114,9 @@ public final class M3uParser {
             } else if (line.startsWith("#EXTINF")) {
                 pendingLogo = "";
                 pendingGroup = "";
+                pendingCast = "";
+                pendingDirector = "";
+                pendingGenre = "";
                 pendingTvgId = "";
                 pendingCatchupType = "";
                 pendingCatchupSource = "";
@@ -134,6 +140,17 @@ public final class M3uParser {
                         pendingCatchupSource = cap(v, MAX_URL_CHARS);
                     } else if (k.equals("catchup-days") || k.equals("tvg-rec")) {
                         pendingCatchupDays = parseDays(v);
+                    } else if (k.equals("cast") || k.equals("actors")
+                            || k.equals("tvg-cast")) {
+                        // Fiche film/série : attributs présents
+                        // dans certaines playlists, jamais inventés.
+                        pendingCast = cap(v, 1000);
+                    } else if (k.equals("director")
+                            || k.equals("tvg-director")) {
+                        pendingDirector = cap(v, 300);
+                    } else if (k.equals("genre")
+                            || k.equals("tvg-genre")) {
+                        pendingGenre = cap(v, 300);
                     }
                 }
                 int comma = lastCommaOutsideQuotes(line);
@@ -159,6 +176,9 @@ public final class M3uParser {
                         ? cap(url, MAX_NAME_CHARS) : pendingName;
                 Channel channel = new Channel(name, url,
                         pendingLogo, pendingGroup, pendingTvgId);
+                channel.cast = pendingCast;
+                channel.director = pendingDirector;
+                channel.genre = pendingGenre;
                 channel.catchupType = pendingCatchupType;
                 channel.catchupSource = pendingCatchupSource;
                 channel.catchupDays = pendingCatchupDays;
@@ -181,6 +201,12 @@ public final class M3uParser {
                 pendingName = null;
                 pendingLogo = "";
                 pendingGroup = "";
+                pendingCast = "";
+                pendingDirector = "";
+                pendingGenre = "";
+                pendingCast = "";
+                pendingDirector = "";
+                pendingGenre = "";
                 pendingTvgId = "";
                 pendingCatchupType = "";
                 pendingCatchupSource = "";

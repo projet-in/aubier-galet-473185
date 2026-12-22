@@ -311,8 +311,13 @@ public final class CatalogCacheCodec {
                 .append('\t').append(c.durationSeconds)
                 .append('\t').append(c.groupedEpisodeCount)
                 .append('\t').append(c.groupedSeasonCount)
-                .append('\t').append(c.yearEnd)
-                .append('\n');
+                .append('\t').append(c.yearEnd);
+        // Fiche film/série (1.6.24) : champs ajoutés en fin de
+        // ligne, un ancien cache sans eux reste lisible.
+        appendField(sb, c.cast);
+        appendField(sb, c.director);
+        appendField(sb, c.genre);
+        sb.append('\n');
     }
 
     private static Channel parseChannel(String[] f) {
@@ -357,6 +362,13 @@ public final class CatalogCacheCodec {
         c.groupedEpisodeCount = parseInt(f[31]);
         c.groupedSeasonCount = parseInt(f[32]);
         c.yearEnd = parseInt(f[33]);
+        if (f.length > 36) {
+            if (f[34].length() > 4096 || f[35].length() > 1024
+                    || f[36].length() > 1024) return null;
+            c.cast = unescape(f[34]);
+            c.director = unescape(f[35]);
+            c.genre = unescape(f[36]);
+        }
         return c;
     }
 

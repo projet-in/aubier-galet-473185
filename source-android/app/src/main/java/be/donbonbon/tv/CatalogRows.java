@@ -16,7 +16,7 @@ import java.util.Set;
  * année, catégorie appliqués par l'appelant), plus les favoris et
  * récents du même type. Sortie : rangées bornées — « Récemment
  * ajoutés », « Favoris », « Récents », puis une rangée par
- * catégorie dans l'ordre d'apparition. En recherche ou catégorie
+ * catégorie triée par langue (CategoryLanguageSort). En recherche ou catégorie
  * sélectionnée, une seule rangée de résultats.
  */
 public final class CatalogRows {
@@ -74,7 +74,7 @@ public final class CatalogRows {
         }
         addIntersection(rows, "Favoris", favorites, displayed, maxSpecial);
         addIntersection(rows, "Récents", recents, displayed, maxSpecial);
-        // Rangées par catégorie, ordre d'apparition conservé.
+        // Rangées par catégorie (tri par langue ci-dessous).
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
         for (Channel c : displayed) {
             String group = c.group == null ? "" : c.group.trim();
@@ -86,7 +86,15 @@ public final class CatalogRows {
             }
             if (bucket.size() < maxCategory) bucket.add(c);
         }
-        for (Map.Entry<String, List<Channel>> e : byCategory.entrySet()) {
+        // Rangées catégories triées par langue comme le
+        // sélecteur (1.6.24) : français d'abord, italien,
+        // arabe, autres langues regroupées, alphabétique
+        // dans chaque groupe. Contenu des rangées inchangé.
+        List<Map.Entry<String, List<Channel>>> categories =
+                new ArrayList<>(byCategory.entrySet());
+        categories.sort((a, b) -> CategoryLanguageSort
+                .comparator().compare(a.getKey(), b.getKey()));
+        for (Map.Entry<String, List<Channel>> e : categories) {
             rows.add(new Row(e.getKey(), e.getValue()));
         }
         return rows;

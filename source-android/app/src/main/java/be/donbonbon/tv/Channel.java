@@ -31,6 +31,13 @@ public class Channel {
     public int releaseYear = 0;         // année de sortie, 0 = inconnue
     public double rating = -1;          // note normalisée /10, -1 = inconnue
     public int catalogIndex = 0;        // ordre stable dans la source
+    // Fiche film/série (1.6.24) : métadonnées quand la source
+    // les donne dès le catalogue (Xtream cast/director/genre,
+    // attributs M3U) ; vide sinon, complétées à l'ouverture
+    // de la fiche par get_vod_info/get_series_info (TitleInfo).
+    public String cast = "";
+    public String director = "";
+    public String genre = "";
     // Épisodes de série (1.4.0) : -1 = inconnu, saison 0 = spéciaux
     public int seasonNumber = -1;
     public int episodeNumber = -1;
