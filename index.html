@@ -410,6 +410,29 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
 #choiceList .choiceItem.on{background:var(--acc);color:#fff;font-weight:800;border-color:var(--acc2);box-shadow:inset 5px 0 0 #fff;text-decoration:underline;text-underline-offset:3px}
 #choiceList .choiceItem:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff}
 #choiceList .choiceItem.on:focus{background:var(--acc);outline:4px solid #fff;box-shadow:0 0 0 8px rgba(245,130,31,.75),inset 5px 0 0 #fff}
+/* 1.6.24 : fiches film/série + acteurs — affiche, résumé,
+   réalisateur, acteurs cliquables, dialogue acteur films+séries. */
+#modalMovie{z-index:56}
+#modalActor{z-index:57}
+#modalMovie .sheet,#modalActor .sheet{display:flex;flex-direction:column;overflow:hidden}
+#modalMovie .sheet>*,#modalActor .sheet>*{flex:0 0 auto}
+#moviePoster{width:120px;height:180px;object-fit:cover;border-radius:12px;float:right;margin:0 0 10px 14px;background:#000}
+.detailPlot{color:var(--txt);line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.detailMeta{color:var(--mut);font-size:13px;line-height:1.5;word-break:break-word}
+.castLabel{font-weight:700;margin:14px 0 8px}
+.castChips{display:flex;gap:8px;flex-wrap:wrap}
+.castChips button{border-radius:999px;background:var(--card);border:2px solid #3a2e23;padding:8px 14px}
+.castChips button:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff;border-color:var(--acc2)}
+.detailActions{display:flex;gap:10px;margin-top:12px}
+.detailActions button{flex:1;padding:13px}
+#seriesInfo{max-height:24dvh;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;padding:2px 6px 8px;scrollbar-width:thin}
+#seriesInfo[hidden]{display:none}
+#actorList{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;padding:6px;list-style:none;margin:0;display:flex;flex-direction:column;gap:8px}
+#actorList .actorItem{background:var(--card);border:2px solid transparent;border-radius:var(--rad);padding:10px 12px;display:flex;gap:12px;align-items:center;cursor:pointer;scroll-margin:8px 0}
+#actorList .actorItem img{width:52px;height:72px;object-fit:cover;border-radius:8px;background:#000;flex:0 0 auto}
+#actorList .actorItem .ph{width:52px;height:72px;border-radius:8px;background:#3a2b1e;color:var(--acc2);display:flex;align-items:center;justify-content:center;font-size:22px;flex:0 0 auto}
+#actorList .actorItem:focus{outline:4px solid var(--acc2);outline-offset:2px;box-shadow:0 0 0 7px rgba(245,130,31,.5);background:#4a3517;color:#fff}
+#btnActorClose{width:100%;padding:12px;margin-top:12px}
 </style>
 </head>
 <body>
@@ -580,6 +603,15 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
   <div id="seriesMeta" style="color:var(--mut);font-size:13px;margin-bottom:8px"></div>
   <button id="btnSeriesFav" class="favBtn" aria-pressed="false" style="margin-bottom:10px">☆ Favori</button>
   </div>
+  <div id="seriesInfo" hidden>
+    <p id="seriesPlot" class="detailPlot" hidden></p>
+    <div id="seriesDirector" class="detailMeta" hidden></div>
+    <div id="seriesCastWrap" hidden>
+      <div class="castLabel">Acteurs</div>
+      <div class="castChips" id="seriesCast"></div>
+    </div>
+    <div id="seriesCastStatus" class="detailMeta" role="status" aria-live="polite"></div>
+  </div>
   <div class="seasons" id="seasonChips"></div>
   <div id="seriesStatus" style="color:var(--mut);font-size:13px"></div>
   <div id="epNavHint" hidden><span id="epPos" aria-live="polite"></span><span class="epTrack"><i id="epFill"></i></span></div>
@@ -642,6 +674,33 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
   <p>• Safari lit le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi</b> ne sont pas lus par Safari.</p>
   <p>• Certaines chaînes gratuites peuvent être géo-bloquées ou temporairement mortes.</p>
   </div><button id="btnHelpClose" class="ghost" data-close>Fermer</button>
+</div></div>
+
+<div class="modal" id="modalMovie" role="dialog" aria-modal="true" aria-labelledby="movieTitle"><div class="sheet">
+  <div class="sheetScroll" id="movieScroll">
+  <img id="moviePoster" alt="" hidden>
+  <h2 id="movieTitle"></h2>
+  <div id="movieMeta" class="detailMeta"></div>
+  <p id="moviePlot" class="detailPlot" hidden></p>
+  <div id="movieDirector" class="detailMeta" hidden></div>
+  <div id="movieCastWrap" hidden>
+    <div class="castLabel">Acteurs</div>
+    <div class="castChips" id="movieCast"></div>
+  </div>
+  <div id="movieStatus" class="detailMeta" role="status" aria-live="polite"></div>
+  </div>
+  <div class="detailActions">
+    <button id="btnMoviePlay" class="primary">▶ Lire</button>
+    <button id="btnMovieFav" class="favBtn" aria-pressed="false">☆ Favori</button>
+    <button id="btnMovieClose" class="ghost">Fermer</button>
+  </div>
+</div></div>
+
+<div class="modal" id="modalActor" role="dialog" aria-modal="true" aria-labelledby="actorTitle"><div class="sheet">
+  <h2 id="actorTitle"></h2>
+  <div id="actorStatus" class="detailMeta" role="status" aria-live="polite"></div>
+  <ul id="actorList" aria-label="Films et séries avec cet acteur"></ul>
+  <button id="btnActorClose" class="ghost">Fermer</button>
 </div></div>
 
 <div id="player">
@@ -708,7 +767,12 @@ function createM3UParser(opts){
         var name=line.slice(line.lastIndexOf(",")+1).trim();
         var logo=(line.match(/tvg-logo="([^"]*)"/i)||[])[1]||"";
         var group=(line.match(/group-title="([^"]*)"/i)||[])[1]||"";
-        cur={name:name||"Sans titre",logo:logo,group:group};
+        function attr(n){return (line.match(new RegExp(n+'="([^"]*)"',"i"))||[])[1]||"";}
+        cur={name:name||"Sans titre",logo:logo,group:group,
+          cast:parseCast(attr("cast")||attr("actors")),
+          director:attr("director"),
+          plot:attr("plot")||attr("description"),
+          rating:attr("rating")?+attr("rating"):null};
         return null;
       }
       if(line&&line[0]!=="#"){
@@ -716,7 +780,10 @@ function createM3UParser(opts){
         var kind=classify(cur.name,cur.group,opts.forceKind);
         var grp=(opts.prefix?opts.prefix+(cur.group?" • "+cur.group:""):(cur.group||"Sans catégorie"));
         var it={id:line,name:cur.name,url:line,logo:cur.logo,group:grp,kind:kind,
-          year:yearOf(cur.name),added:count,rating:null,archiveId:null,xtreamId:null};
+          year:yearOf(cur.name),added:count,rating:cur.rating||null,
+          cast:cur.cast&&cur.cast.length?cur.cast:null,
+          director:cur.director||null,plot:cur.plot||null,
+          archiveId:null,xtreamId:null};
         count++;cur=null;
         return it;
       }
@@ -748,11 +815,15 @@ function createSeriesGrouper(){
     var key=seriesKey(title)||norm(it.name);
     if(!byKey[key]){
       byKey[key]={id:"serie:"+key,key:key,name:title,kind:"seriesGroup",logo:it.logo||"",
-        group:it.group,episodes:[],years:[],added:it.added||0,rating:it.rating||null};
+        group:it.group,episodes:[],years:[],added:it.added||0,rating:it.rating||null,
+        cast:it.cast||null,director:it.director||null,plot:it.plot||null};
       order.push(byKey[key]);
     }
     var g=byKey[key];
     if(!g.logo&&it.logo)g.logo=it.logo;
+    if(!g.cast&&it.cast)g.cast=it.cast;
+    if(!g.director&&it.director)g.director=it.director;
+    if(!g.plot&&it.plot)g.plot=it.plot;
     if((it.added||0)>g.added)g.added=it.added;
     if(it.year&&g.years.indexOf(it.year)<0)g.years.push(it.year);
       g.episodes.push({item:it,season:p?p.season:null,episode:p?p.episode:null,
@@ -1402,9 +1473,10 @@ function encodeCatalogCache(catalog,src,now,iaState){
     if(id&&id===it.url)id=null;
     else if(id)id=scrubCacheSecrets(id,src);
     var extra=null;
-    if(it.kind==="seriesGroup")
+    if(it.kind==="seriesGroup"||it.cast||it.director)
       extra={key:it.key||null,seasonCount:it.seasonCount||null,
-             years:it.years||null};
+             years:it.years||null,cast:it.cast||null,
+             director:it.director||null};
     return [id,it.name||"",url,scrubCacheSecrets(it.logo||"",src),gi(it.group),
       it.kind||null,it.year||null,it.added||0,
       it.rating==null?null:it.rating,it.archiveId||null,
@@ -1441,6 +1513,10 @@ function decodeCatalogCache(entry,src,buildUrl){
       year:num(t[6]),added:num(t[7])||0,rating:num(t[8]),
       archiveId:(typeof t[9]==="string"||typeof t[9]==="number")?t[9]:null,
       xtreamId:(typeof t[10]==="string"||typeof t[10]==="number")?t[10]:null};
+    if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
+      if(Array.isArray(t[12].cast))it.cast=t[12].cast;
+      if(typeof t[12].director==="string")it.director=t[12].director;
+    }
     if(kind==="seriesGroup"){
       it.episodes=null;
       if(t[12]&&typeof t[12]==="object"&&!Array.isArray(t[12])){
@@ -1836,6 +1912,85 @@ function episodeHint(count,current,atTop,atBottom){
   return pos+" · ↑↓ suite";
 }
 
+
+/* Fiches film/série + acteurs (1.6.24) : métadonnées Xtream
+   get_vod_info / get_series_info (cast/director/plot/rating/
+   duration), repli M3U (attributs cast/director/plot si présents).
+   Aucune donnée inventée : champ absent = absent de la fiche. */
+function parseCast(value){
+  var parts=[];
+  if(Array.isArray(value))parts=value;
+  else if(typeof value==="string")parts=value.split(/[,;•|]/);
+  else if(value!=null)parts=[value];
+  var seen={},out=[];
+  parts.forEach(function(p){
+    var name=(p==null?"":String(p)).trim();
+    if(!name)return;
+    var k=norm(name);
+    if(!k||seen[k])return;
+    seen[k]=1;out.push(name);
+  });
+  return out.slice(0,30);
+}
+function detailText(v,max){
+  var s=(v==null?"":String(v)).trim();
+  return max&&s.length>max?s.slice(0,max):s;
+}
+function normalizeDetail(raw){
+  raw=raw&&typeof raw==="object"?raw:{};
+  var info=raw.info&&typeof raw.info==="object"?raw.info:raw;
+  var data=raw.movie_data&&typeof raw.movie_data==="object"?raw.movie_data:{};
+  function pick(keys){
+    for(var i=0;i<keys.length;i++){
+      if(info[keys[i]]!=null&&info[keys[i]]!=="")return info[keys[i]];
+      if(data[keys[i]]!=null&&data[keys[i]]!=="")return data[keys[i]];
+      if(raw[keys[i]]!=null&&raw[keys[i]]!=="")return raw[keys[i]];
+    }
+    return null;
+  }
+  var dur=pick(["duration_secs","duration","episode_run_time","runtime"]);
+  var durSec=null;
+  if(typeof dur==="number"&&isFinite(dur)&&dur>0)
+    durSec=dur>1000?Math.round(dur):Math.round(dur*60);
+  else if(typeof dur==="string"&&dur.trim()){
+    var m=dur.match(/(\d+)\s*[:h]\s*(\d{1,2})/);
+    if(m)durSec=(+m[1])*3600+(+m[2])*60;
+    else if(/^\d+$/.test(dur.trim()))durSec=(+dur)>1000?+dur:(+dur)*60;
+  }
+  var rating=pick(["rating","rating_5based","avg_rating"]);
+  var backdrop=pick(["backdrop_path","movie_image","cover_big","cover","poster"]);
+  if(Array.isArray(backdrop))backdrop=backdrop[0]||null;
+  return{
+    cast:parseCast(pick(["cast","actors","actor"])),
+    director:detailText(pick(["director","directors"]),200),
+    plot:detailText(pick(["plot","description","overview"]),2000),
+    genre:detailText(pick(["genre","genres"]),200),
+    rating:rating!=null&&isFinite(+rating)?+rating:null,
+    duration:durSec,
+    year:yearOf(detailText(pick(["releaseDate","releasedate","release_date","year"]),40)),
+    poster:detailText(backdrop,500)
+  };
+}
+function actorKey(name){return norm(name||"");}
+function castHasActor(cast,actor){
+  var k=actorKey(actor);
+  if(!k)return false;
+  return parseCast(cast).some(function(n){return actorKey(n)===k;});
+}
+/* entries: [{item,cast}] -> items avec l'acteur, films puis séries,
+   alphabétique stable. Métadonnées connues seulement. */
+function itemsWithActor(entries,actor){
+  return (entries||[]).map(function(e,i){return{e:e,i:i};})
+    .filter(function(x){return x.e&&x.e.item&&castHasActor(x.e.cast,actor);})
+    .sort(function(a,b){
+      var ra=a.e.item.kind==="seriesGroup"?1:0;
+      var rb=b.e.item.kind==="seriesGroup"?1:0;
+      if(ra!==rb)return ra-rb;
+      var ka=norm(a.e.item.name||""),kb=norm(b.e.item.name||"");
+      return ka<kb?-1:ka>kb?1:a.i-b.i;
+    }).map(function(x){return x.e.item;});
+}
+
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -1872,7 +2027,9 @@ if(typeof module!=="undefined"&&module.exports){
     menuInitialAction:menuInitialAction,menuNextIndex:menuNextIndex,
     episodeNavTarget:episodeNavTarget,episodeHint:episodeHint,
     categoryLang:categoryLang,compareCategories:compareCategories,
-    sortCategories:sortCategories};
+    sortCategories:sortCategories,parseCast:parseCast,
+    normalizeDetail:normalizeDetail,actorKey:actorKey,
+    castHasActor:castHasActor,itemsWithActor:itemsWithActor};
 }
 </script>
 
@@ -3054,12 +3211,18 @@ function loadXtreamCatalog(src,gen){
       return{id:"xt-movie-"+s.stream_id,name:s.name||"Film",
         url:moviePrefix+s.stream_id+"."+(s.container_extension||"mp4"),logo:s.stream_icon||"",
         group:map[s.category_id]||"Films",kind:"movies",year:yearOf(s.name),
-        added:+s.added||0,rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.stream_id};}},
+        added:+s.added||0,rating:s.rating?+s.rating:null,
+        cast:parseCast(s.cast||s.actors).length?parseCast(s.cast||s.actors):null,
+        director:s.director||null,plot:s.plot||null,
+        archiveId:null,xtreamId:s.stream_id};}},
     {kind:"series",label:"Séries",action:"get_series",catAction:"get_series_categories",map:function(s,map){
       return{id:"xt-serie-"+s.series_id,name:s.name||"Série",
         url:null,logo:s.cover||"",group:map[s.category_id]||"Séries",kind:"seriesGroup",
         year:yearOf(s.releaseDate||s.name),added:+s.last_modified||0,
-        rating:s.rating?+s.rating:null,archiveId:null,xtreamId:s.series_id,episodes:null};}}
+        rating:s.rating?+s.rating:null,
+        cast:parseCast(s.cast||s.actors).length?parseCast(s.cast||s.actors):null,
+        director:s.director||null,plot:s.plot||null,
+        archiveId:null,xtreamId:s.series_id,episodes:null};}}
   ];
   var next={live:[],movies:[],series:[]},failed=[],errors={};
   function cancelled(){return gen!==generation;}
@@ -3366,6 +3529,7 @@ function updateFavButtons(){
   if(selectedLive)setFavBtn($("btnPreviewFav"),selectedLive);
   if(selectedVod)setFavBtn($("btnHeroFav"),selectedVod);
   if(currentSeries)setFavBtn($("btnSeriesFav"),currentSeries);
+  if(movieState)setFavBtn($("btnMovieFav"),movieState.item);
   if(currentPlaying)setFavBtn($("btnPlayerFav"),currentPlaying.item);
   updateViewChips();
 }
@@ -3407,7 +3571,8 @@ function snapshot(it){
     key:it.key||null,seasonCount:it.seasonCount||null,
     seriesId:it.seriesId||null,seriesName:it.seriesName||null,
     season:it.season==null?null:it.season,
-    episode:it.episode==null?null:it.episode};
+    episode:it.episode==null?null:it.episode,
+    cast:it.cast||null,director:it.director||null};
 }
 /* Marque un épisode de son identité série (persistée dans les
    récents) pour retrouver la reprise depuis la fiche série. */
@@ -3962,12 +4127,12 @@ function fillHero(it){
     "Série — valide pour choisir la saison et l’épisode.":
     (resume?"▶ Reprise à "+formatClock(resume)+
       " — valide pour reprendre ou repartir du début.":
-     "Film — valide pour lancer la lecture.");
+     "Film — valide pour ouvrir la fiche (acteurs, résumé), puis Lire.");
   $("btnHeroPlay").hidden=false;$("btnHeroFav").hidden=false;
   $("btnHeroPlay").textContent=cand?
     "▶ Reprendre "+formatSE(cand.season,cand.episode):
     it.kind==="seriesGroup"?"▶ Ouvrir la série":
-    (resume?"▶ Reprendre à "+formatClock(resume):"▶ Lire");
+    (resume?"▶ Reprendre à "+formatClock(resume):"🎬 Fiche du film");
   updateFavButtons();
 }
 function selectVod(it){
@@ -3980,7 +4145,7 @@ function validateVod(it){
   if(loading||!it)return;
   document.body.classList.remove("heroOpen");
   if(it.kind==="seriesGroup")validateSeries(it);
-  else requestPlayItem(it,currentList,currentList.indexOf(it));
+  else openMovieDetail(it);
 }
 function render(){
   if(loading)return;
@@ -4385,6 +4550,7 @@ function openSeries(group,afterLoad){
   else{sp.removeAttribute("src");sp.hidden=true;}
   $("epList").innerHTML="";$("seasonChips").innerHTML="";$("seriesStatus").textContent="Chargement…";
   updateEpisodeIndicator();
+  renderSeriesInfo(group);
   openModal("modalSeries");
   var src=activeSource();
   if(src&&src.type==="xtream"&&group.xtreamId&&!group.episodes){
@@ -4408,6 +4574,9 @@ function openSeries(group,afterLoad){
       var g2=groupSeries(eps.map(function(e){return e.item;}))[0];
       if(g2){group.episodes=g2.episodes;group.seasonCount=g2.seasonCount;}
       group.episodes.forEach(function(e){annotateEpisode(group,e);});
+      var detail=normalizeDetail(info);
+      applyDetail(group,detail);storeDetail(group,detail);
+      renderSeriesInfo(group,detail.cast.length?"":"Aucun acteur fourni par cette source pour cette série.");
       showSeasons(group);
       if(afterLoad)afterLoad();
     }).catch(function(){
@@ -4442,6 +4611,7 @@ function openSeries(group,afterLoad){
   }
   showSeasons(group);
   if(afterLoad)afterLoad();
+  loadSeriesDetail(group);
 }
 function showSeasons(group){
   $("seriesStatus").textContent="";
@@ -4563,6 +4733,8 @@ $("epList").addEventListener("scroll",updateEpisodeIndicator,{passive:true});
 $("modalSeries").addEventListener("focusin",updateEpisodeIndicator);
 document.addEventListener("keydown",function(ev){
   if(resumeDialog||menuOpen)return;
+  if($("modalMovie").classList.contains("open")||
+     $("modalActor").classList.contains("open"))return;
   if(!$("modalSeries").classList.contains("open"))return;
   if($("player").classList.contains("open"))return;
   var key=ev.key||"",code=ev.keyCode||ev.which||0;
@@ -4596,6 +4768,17 @@ document.addEventListener("keydown",function(ev){
   else if(key==="PageDown"||code===34)dir="pagedown";
   else if(key==="PageUp"||code===33)dir="pageup";
   if(!dir)return;
+  var castBox=$("seriesCast");
+  var castBtns=castBox?Array.prototype.slice.call(castBox.children||[]):[];
+  var castIdx=castBtns.indexOf(ae);
+  if(castIdx>=0){
+    if(dir==="left")go(castBtns[Math.max(0,castIdx-1)]);
+    else if(dir==="right")go(castBtns[Math.min(castBtns.length-1,castIdx+1)]);
+    else if(dir==="down"||dir==="pagedown")go(chipOn===fav?(items[0]||close):chipOn);
+    else if(dir==="end")go(items.length?items[items.length-1]:close);
+    else go(fav);
+    return;
+  }
   var idx=items.indexOf(ae);
   if(idx<0&&ae&&ae.closest)idx=items.indexOf(ae.closest(".epItem"));
   if(idx>=0){
@@ -4621,7 +4804,8 @@ document.addEventListener("keydown",function(ev){
     return;
   }
   if(ae===fav){
-    if(dir==="down"||dir==="right"||dir==="pagedown")go(chipOn===fav?(items[0]||close):chipOn);
+    if(dir==="down"||dir==="pagedown")go(castBtns.length?castBtns[0]:(chipOn===fav?(items[0]||close):chipOn));
+    else if(dir==="right")go(chipOn===fav?(items[0]||close):chipOn);
     else if(dir==="up"||dir==="left")go(close);
     else if(dir==="end")go(items.length?items[items.length-1]:close);
     else go(items[0]||close);
@@ -4813,6 +4997,392 @@ document.addEventListener("keydown",function(ev){
   go(items[0]||close);
 },true);
 
+/* --- Fiches film/série + acteurs (1.6.24) ---
+   Clic film = fiche (affiche, résumé, réalisateur, acteurs) puis
+   Lire (reprise conservée). Acteur cliquable = films ET séries du
+   catalogue de la source avec cet acteur, d'après les métadonnées
+   connues (listes Xtream/M3U + fiches en cache) ; si Xtream, scan
+   progressif annulable des fiches inconnues (2 en parallèle, cache
+   local réutilisé, catalogue jamais ralenti : tout est async après
+   l'affichage). Cast absent = dit proprement, rien d'inventé. */
+var detailCache={};
+try{
+  var dcStored=LS.get("detailCache",{});
+  if(dcStored&&typeof dcStored==="object"&&!Array.isArray(dcStored))
+    detailCache=dcStored;
+}catch(e){detailCache={};}
+var detailCacheDirty=0;
+function detailKey(it){
+  return activeId+"|"+(it?it.kind:"")+"|"+
+    (it&&it.xtreamId!=null?it.xtreamId:(it?it.id:""));
+}
+function cachedDetail(it){
+  var e=detailCache[detailKey(it)];
+  if(!e||!e.info)return null;
+  if(Date.now()-(e.at||0)>7*24*3600*1000)return null;
+  return e.info;
+}
+function saveDetailCache(force){
+  detailCacheDirty++;
+  if(!force&&detailCacheDirty<20)return;
+  detailCacheDirty=0;
+  var keys=Object.keys(detailCache);
+  if(keys.length>300){
+    keys.sort(function(a,b){
+      return (detailCache[a].at||0)-(detailCache[b].at||0);});
+    keys.slice(0,keys.length-300).forEach(function(k){
+      delete detailCache[k];});
+  }
+  LS.set("detailCache",detailCache);
+}
+function storeDetail(it,info){
+  if(!it||!info)return;
+  var src=activeSource();
+  var safe=Object.assign({},info);
+  /* Jamais d'identifiants dans le cache persistant. */
+  if(src&&src.pass&&safe.poster&&safe.poster.indexOf(src.pass)>=0)
+    safe.poster="";
+  detailCache[detailKey(it)]={at:Date.now(),info:safe};
+  saveDetailCache(false);
+}
+function infoFromItem(it){
+  return{cast:parseCast(it&&it.cast),director:(it&&it.director)||"",
+    plot:(it&&it.plot)||"",genre:(it&&it.genre)||"",
+    rating:it&&it.rating!=null?it.rating:null,
+    duration:it&&it.duration?it.duration:null,
+    year:it&&it.year?it.year:null,poster:(it&&it.logo)||""};
+}
+function mergeDetail(base,extra){
+  var out=Object.assign({},base||{});
+  if(!extra)return out;
+  ["director","plot","genre","poster"].forEach(function(k){
+    if(extra[k])out[k]=extra[k];});
+  if(extra.cast&&extra.cast.length)out.cast=extra.cast;
+  if(extra.rating!=null)out.rating=extra.rating;
+  if(extra.duration)out.duration=extra.duration;
+  if(extra.year)out.year=extra.year;
+  return out;
+}
+function applyDetail(it,info){
+  if(!it||!info)return;
+  if(info.cast&&info.cast.length)it.cast=info.cast;
+  if(info.director)it.director=info.director;
+  if(info.plot)it.plot=info.plot;
+  if(info.genre)it.genre=info.genre;
+  if(info.rating!=null)it.rating=info.rating;
+  if(info.duration)it.duration=info.duration;
+  if(info.year&&!it.year)it.year=info.year;
+  if(info.poster&&!it.logo)it.logo=info.poster;
+}
+function knownDetail(it){
+  return mergeDetail(infoFromItem(it),cachedDetail(it));
+}
+function fetchDetail(it){
+  var cached=cachedDetail(it);
+  if(cached){applyDetail(it,cached);return Promise.resolve(cached);}
+  var src=activeSource();
+  if(!src||src.type!=="xtream"||!it||it.xtreamId==null)
+    return Promise.resolve(null);
+  var action=it.kind==="seriesGroup"?"get_series_info":"get_vod_info";
+  var param=it.kind==="seriesGroup"?"&series_id=":"&vod_id=";
+  return fetchJson(xtApi(src,action,param+encodeURIComponent(it.xtreamId)),
+    null,{section:"Détails",retries:0,totalCapMs:15000,
+          firstByteCapMs:10000,stallCapMs:8000})
+    .then(function(raw){
+      var info=normalizeDetail(raw);
+      applyDetail(it,info);
+      storeDetail(it,info);
+      return info;
+    }).catch(function(){return null;});
+}
+function renderCastChips(box,cast){
+  box.innerHTML="";
+  (cast||[]).forEach(function(name){
+    var b=document.createElement("button");
+    b.textContent=name;
+    b.setAttribute("aria-label","Films et séries avec "+name);
+    b.onclick=function(){openActor(name);};
+    box.appendChild(b);
+  });
+}
+function detailMetaLine(it,info){
+  var parts=[];
+  if(info.year||it.year)parts.push(info.year||it.year);
+  if(it.group)parts.push(it.group);
+  if(info.genre)parts.push(info.genre);
+  if(info.rating!=null)parts.push("★ "+(+info.rating).toFixed(1));
+  if(info.duration)parts.push(formatClock(info.duration));
+  return parts.join(" • ");
+}
+var movieState=null;
+function renderMovieDetail(it,info,status){
+  $("movieTitle").textContent=it.name||"Film";
+  $("movieMeta").textContent=detailMetaLine(it,info);
+  var poster=$("moviePoster");
+  var src=info.poster||it.logo;
+  if(src){poster.src=src;poster.hidden=false;
+    poster.onerror=function(){poster.hidden=true;};}
+  else{poster.removeAttribute("src");poster.hidden=true;}
+  $("moviePlot").textContent=info.plot||"";
+  $("moviePlot").hidden=!info.plot;
+  $("movieDirector").textContent=info.director?
+    "Réalisateur : "+info.director:"";
+  $("movieDirector").hidden=!info.director;
+  $("movieCastWrap").hidden=!(info.cast&&info.cast.length);
+  renderCastChips($("movieCast"),info.cast||[]);
+  $("movieStatus").textContent=status||"";
+  var resume=resumePositionFor(it);
+  $("btnMoviePlay").textContent=resume?
+    "▶ Reprendre à "+formatClock(resume):"▶ Lire";
+  setFavBtn($("btnMovieFav"),it);
+}
+function openMovieDetail(it,opts){
+  if(loading||!it)return;
+  opts=opts||{};
+  var keepReturn=movieState&&$("modalMovie").classList.contains("open")?
+    movieState.returnFocus:null;
+  movieState={item:it,returnFocus:opts.returnFocus||keepReturn||
+    document.activeElement};
+  var info=knownDetail(it);
+  var src=activeSource();
+  var needFetch=src&&src.type==="xtream"&&it.xtreamId!=null&&
+    !cachedDetail(it);
+  renderMovieDetail(it,info,needFetch?"Chargement des détails…":
+    (!info.cast.length&&!info.plot&&!info.director?
+      "Aucun détail (acteurs, résumé) fourni par cette source pour ce film.":""));
+  if(!$("modalMovie").classList.contains("open"))openModal("modalMovie");
+  try{$("btnMoviePlay").focus({preventScroll:true});}
+  catch(e){try{$("btnMoviePlay").focus();}catch(e2){}}
+  if(needFetch){
+    fetchDetail(it).then(function(fetched){
+      if(!movieState||movieState.item!==it)return;
+      if(!$("modalMovie").classList.contains("open"))return;
+      var merged=mergeDetail(info,fetched);
+      renderMovieDetail(it,merged,fetched?
+        (!merged.cast.length&&!merged.plot&&!merged.director?
+          "Aucun détail (acteurs, résumé) fourni par cette source pour ce film.":""):
+        "Détails indisponibles pour le moment (source injoignable ou bloquée).");
+    });
+  }
+}
+function closeMovie(){
+  if(!$("modalMovie").classList.contains("open")){movieState=null;return;}
+  var target=movieState?movieState.returnFocus:null;
+  movieState=null;
+  $("modalMovie").classList.remove("open");
+  modalReturnFocus=null;
+  if(target&&document.contains(target))
+    try{target.focus();}catch(e){}
+}
+$("btnMovieClose").onclick=closeMovie;
+$("btnMovieFav").onclick=function(){
+  if(movieState)toggleFav(movieState.item);};
+$("btnMoviePlay").onclick=function(){
+  if(!movieState)return;
+  var it=movieState.item;
+  var list=currentList.indexOf(it)>=0?currentList:catalog.movies;
+  requestPlayItem(it,list,list.indexOf(it));
+};
+function renderSeriesInfo(group,status){
+  var info=knownDetail(group);
+  var has=!!(info.plot||info.director||(info.cast&&info.cast.length));
+  $("seriesInfo").hidden=!has&&!status;
+  $("seriesPlot").textContent=info.plot||"";
+  $("seriesPlot").hidden=!info.plot;
+  $("seriesDirector").textContent=info.director?
+    "Réalisateur : "+info.director:"";
+  $("seriesDirector").hidden=!info.director;
+  $("seriesCastWrap").hidden=!(info.cast&&info.cast.length);
+  renderCastChips($("seriesCast"),info.cast||[]);
+  $("seriesCastStatus").textContent=status||"";
+  return info;
+}
+function loadSeriesDetail(group){
+  var src=activeSource();
+  if(!src||src.type!=="xtream"||!group||group.xtreamId==null)return;
+  if(cachedDetail(group)){renderSeriesInfo(group);return;}
+  renderSeriesInfo(group,"Chargement des acteurs…");
+  fetchDetail(group).then(function(fetched){
+    if(currentSeries!==group)return;
+    if(!$("modalSeries").classList.contains("open"))return;
+    var info=renderSeriesInfo(group,fetched?"":
+      "Acteurs indisponibles pour le moment.");
+    if(fetched&&!info.cast.length&&!info.plot&&!info.director)
+      renderSeriesInfo(group,
+        "Aucun acteur fourni par cette source pour cette série.");
+  });
+}
+var actorState=null;
+function actorEntries(){
+  var entries=[];
+  (catalog.movies||[]).forEach(function(it){
+    entries.push({item:it,cast:knownDetail(it).cast});});
+  (seriesGroups||catalog.series||[]).forEach(function(it){
+    entries.push({item:it,cast:knownDetail(it).cast});});
+  return entries;
+}
+function renderActorResults(){
+  if(!actorState)return;
+  var results=itemsWithActor(actorEntries(),actorState.name);
+  var films=results.filter(function(it){return it.kind!=="seriesGroup";});
+  var series=results.filter(function(it){return it.kind==="seriesGroup";});
+  var ae=document.activeElement;
+  var focusKey=ae&&ae.getAttribute?ae.getAttribute("data-key"):null;
+  var ul=$("actorList");ul.innerHTML="";
+  results.forEach(function(it){
+    var li=document.createElement("li");
+    li.className="actorItem";li.tabIndex=0;li.setAttribute("role","button");
+    li.setAttribute("data-key",itemKey(it));
+    li.innerHTML=(it.logo?'<img loading="lazy" decoding="async" alt="" src="'+esc(it.logo)+'">':
+      '<div class="ph">'+(it.kind==="seriesGroup"?"📚":"🎬")+"</div>")+
+      '<div class="grow"><div class="t">'+esc(it.name)+'</div>'+
+      '<div class="s">'+esc((it.kind==="seriesGroup"?"Série":"Film")+
+        (it.year?" • "+it.year:"")+(it.group?" • "+it.group:""))+"</div></div>";
+    li._item=it;
+    li.addEventListener("click",function(){openActorResult(it);});
+    ul.appendChild(li);
+  });
+  var scan=actorState.scan;
+  var status=films.length+" film"+(films.length>1?"s":"")+" • "+
+    series.length+" série"+(series.length>1?"s":"")+
+    " avec "+actorState.name+" dans le catalogue de cette source.";
+  if(scan&&!scan.done)
+    status+=" Recherche en cours dans les fiches inconnues : "+
+      scan.checked+" / "+scan.total+" vérifiées… (Fermer pour arrêter)";
+  else if(scan&&scan.total)
+    status+=" Recherche terminée ("+scan.total+" fiches vérifiées).";
+  else if(!results.length)
+    status+=" Aucun autre titre connu : les métadonnées d'acteurs "+
+      "ne sont pas fournies pour le reste du catalogue.";
+  $("actorStatus").textContent=status;
+  if(focusKey){
+    var items=Array.prototype.slice.call(ul.children||[]);
+    for(var i=0;i<items.length;i++)
+      if(items[i].getAttribute("data-key")===focusKey){
+        try{items[i].focus({preventScroll:true});}catch(e){}
+        break;
+      }
+  }
+  return results;
+}
+function openActor(name){
+  if(loading||!name)return;
+  cancelActorScan();
+  actorState={name:name,returnFocus:document.activeElement,scan:null};
+  $("actorTitle").textContent=name;
+  $("modalActor").classList.add("open");
+  var results=renderActorResults();
+  var first=$("actorList").children&&$("actorList").children[0];
+  try{(first||$("btnActorClose")).focus({preventScroll:true});}
+  catch(e){try{(first||$("btnActorClose")).focus();}catch(e2){}}
+  startActorScan();
+}
+function cancelActorScan(){
+  if(actorState&&actorState.scan)actorState.scan.cancelled=true;
+}
+function closeActor(){
+  cancelActorScan();
+  saveDetailCache(true);
+  var target=actorState?actorState.returnFocus:null;
+  actorState=null;
+  $("modalActor").classList.remove("open");
+  if(target&&document.contains(target))
+    try{target.focus();}catch(e){}
+}
+$("btnActorClose").onclick=closeActor;
+function openActorResult(it){
+  var back=actorState?actorState.returnFocus:null;
+  closeActor();
+  if(it.kind==="seriesGroup"){
+    closeMovie();
+    validateSeries(it);
+  }else{
+    openMovieDetail(it,{returnFocus:back});
+  }
+}
+function startActorScan(){
+  var src=activeSource();
+  if(!actorState||!src||src.type!=="xtream")return;
+  var queue=[];
+  (catalog.movies||[]).concat(seriesGroups||catalog.series||[])
+    .forEach(function(it){
+      if(it.xtreamId!=null&&!cachedDetail(it)&&
+         !parseCast(it.cast).length)queue.push(it);
+    });
+  if(!queue.length)return;
+  var scan={cancelled:false,done:false,checked:0,total:queue.length};
+  actorState.scan=scan;
+  renderActorResults();
+  var idx=0;
+  function worker(){
+    if(scan.cancelled||!actorState||actorState.scan!==scan)
+      return Promise.resolve();
+    if(idx>=queue.length)return Promise.resolve();
+    var it=queue[idx++];
+    return fetchDetail(it).then(function(info){
+      scan.checked++;
+      var found=info&&castHasActor(info.cast,actorState.name);
+      if(found||scan.checked%25===0)renderActorResults();
+      return new Promise(function(res){setTimeout(res,30);});
+    }).then(worker);
+  }
+  Promise.all([worker(),worker()]).then(function(){
+    scan.done=true;
+    saveDetailCache(true);
+    if(actorState&&actorState.scan===scan&&
+       $("modalActor").classList.contains("open"))
+      renderActorResults();
+  });
+}
+document.addEventListener("keydown",function(ev){
+  var actorOpen=actorState&&$("modalActor").classList.contains("open");
+  var movieOpen=movieState&&$("modalMovie").classList.contains("open");
+  if(!actorOpen&&!movieOpen)return;
+  if(resumeDialog||menuOpen)return;
+  var key=ev.key||"",code=ev.keyCode||ev.which||0;
+  if(key==="Escape"||key==="BrowserBack"||key==="Backspace"||
+     code===10009||code===461||code===8){
+    ev.preventDefault();ev.stopPropagation();
+    if(actorOpen)closeActor();else closeMovie();
+    return;
+  }
+  if(!actorOpen)return;
+  var items=Array.prototype.slice.call($("actorList").children||[]);
+  var close=$("btnActorClose"),ae=document.activeElement;
+  var idx=items.indexOf(ae);
+  function go(el){
+    ev.preventDefault();ev.stopPropagation();
+    if(!el)return;
+    try{el.focus({preventScroll:true});}
+    catch(e){try{el.focus();}catch(e2){}}
+    try{el.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}
+  }
+  if((key==="Enter"||key===" "||code===13)&&idx>=0){
+    ev.preventDefault();ev.stopPropagation();
+    openActorResult(items[idx]._item);return;
+  }
+  if(key==="Tab"||code===9){
+    if(!ev.shiftKey&&ae===close){go(items[0]||close);return;}
+    if(ev.shiftKey&&items.length&&ae===items[0]){go(close);return;}
+    return;
+  }
+  var dir=null;
+  if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39)dir="down";
+  else if(key==="ArrowUp"||key==="ArrowLeft"||code===38||code===37)dir="up";
+  else if(key==="Home"||code===36)dir="home";
+  else if(key==="End"||code===35)dir="end";
+  else if(key==="PageDown"||code===34)dir="pagedown";
+  else if(key==="PageUp"||code===33)dir="pageup";
+  if(!dir)return;
+  if(idx>=0){
+    var target=episodeNavTarget(items.length,idx,dir,1);
+    go(target<0?close:(target>=items.length?close:items[target]));
+  }else if(ae===close){
+    go(dir==="up"||dir==="pageup"||dir==="end"?
+      (items.length?items[items.length-1]:close):(items[0]||close));
+  }else go(items[0]||close);
+},true);
+
 /* ---------- Sources ---------- */
 function openModal(id){
   var ae=document.activeElement;
@@ -4824,12 +5394,13 @@ function openModal(id){
 }
 function closeModals(){
   menuOpen=false;menuReturnFocus=null;
+  cancelActorScan();actorState=null;movieState=null;
   if(resumeDialog){resumeDialog=null;
     $("modalResume").classList.remove("open");}
   var wasOpen=!!document.querySelector(".modal.open")||
     $("modalSeries").classList.contains("open");
   document.querySelectorAll(".modal").forEach(function(m){m.classList.remove("open");});
-  ["modalSeries","modalSources","modalHelp","modalMenu","modalResume","modalChoice"]
+  ["modalSeries","modalSources","modalHelp","modalMenu","modalResume","modalChoice","modalMovie","modalActor"]
     .forEach(function(id){$(id).classList.remove("open");});
   if(!wasOpen)return;
   if(modalReturnFocus&&document.contains(modalReturnFocus)){
