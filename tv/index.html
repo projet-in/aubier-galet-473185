@@ -134,11 +134,22 @@ li.item.selected{outline:3px solid var(--acc);background:var(--card2)}
 .loadFill.partial{background:var(--acc2)}
 .loadFill.err{background:var(--err)}
 .loadFill.indet{width:40%;animation:loadSlide 1.1s ease-in-out infinite alternate}
+.loadSubSteps{color:var(--mut);font-size:12.5px;line-height:1.5;text-align:left;margin:-6px 0 12px}
 @keyframes loadSlide{from{margin-left:0}to{margin-left:60%}}
 .loadNote{color:var(--mut);line-height:1.45;margin:18px 0 14px}
 #btnLoadCancel{width:100%;padding:13px}
 #loadLog{color:var(--mut);font-size:13px;line-height:1.5;text-align:left;white-space:pre-wrap;word-break:break-word;margin:0 0 14px;max-height:9em;overflow:hidden}
 body.catalogLoading{overflow:hidden}
+/* Barre discrète d'actualisation arrière-plan (reprise rapide) */
+#bgBar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid #3a2b1e;border-radius:12px;padding:8px 12px;margin:0 0 10px}
+#bgBar[hidden]{display:none!important}
+#bgBarText{flex:1;min-width:0;color:var(--mut);font-size:13px;line-height:1.35}
+#bgBar.err #bgBarText{color:var(--err)}
+.bgTrack{flex:0 0 140px;height:8px;background:#17110d;border:1px solid #3a2b1e;border-radius:999px;overflow:hidden}
+#bgFill{height:100%;width:0;background:var(--acc);border-radius:999px;transition:width .2s}
+#bgFill.indet{width:40%;animation:loadSlide 1.1s ease-in-out infinite alternate}
+#bgFill.err{background:var(--err)}
+#btnBgCancel{flex:0 0 auto}
 #epList{clear:both}
 @media(max-width:699px){
 .previewBox{max-height:26vh;max-height:26dvh}
@@ -255,6 +266,10 @@ li.item.selected,.cardItem.selected{border-color:var(--acc)}
 .loadStep{margin:22px 0;font-size:28px}
 .loadBar{height:22px}
 .loadNote{font-size:25px}
+.loadSubSteps{font-size:22px;margin:-8px 0 16px}
+#bgBarText{font-size:21px}
+.bgTrack{flex-basis:220px;height:10px}
+#bgBar{padding:12px 18px;border-radius:16px}
 #btnLoadCancel{padding:20px;font-size:28px}
 @media(max-width:1400px){html{font-size:20px}ul.list{grid-template-columns:repeat(2,1fr)}#epList{grid-template-columns:1fr}header{padding:18px 32px 12px}main{padding:18px 32px 48px}}
 
@@ -320,6 +335,88 @@ li.item .s{font-size:12px}
 #bottomNav button .ic{font-size:20px;line-height:1}
 #bottomNav button.on{background:var(--card2);color:var(--acc2)}
 }
+
+/* --- TV / grand écran 1.6.11 (>=600px, viewport TV 1920) : en-tête une
+   ligne, recherche + catégorie + tri + année sur une ligne, hero et
+   affiches réduits, titre de catégorie/rangée épinglé sous le hero pour
+   rester toujours visible à la télécommande. Mobile <600px inchangé. --- */
+.toolbar{display:contents}
+@media(min-width:600px){
+:root{--toolbarH:70px;--heroH:196px}
+header{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:12px 40px}
+.headTop{flex:0 0 auto}
+h1{font-size:32px}
+h1 .dot{width:40px;height:40px;font-size:22px}
+#srcName{flex:1 1 120px;min-width:0;margin:0;font-size:20px}
+header .row{margin:0;flex:0 0 auto;flex-wrap:nowrap}
+header .tabs{margin:0;flex:0 0 auto}
+.tabs button{flex:0 0 auto;padding:12px 26px;font-size:24px;line-height:1.2}
+button.small{padding:10px 18px;font-size:20px;line-height:1.2}
+main{padding:12px 40px 56px}
+.toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;position:sticky;top:var(--headerH);z-index:19;background:var(--bg);height:var(--toolbarH);padding:8px 0}
+.chips{flex:0 0 auto;flex-wrap:nowrap;margin:0}
+.chips button{padding:10px 20px;font-size:21px;line-height:1.2;white-space:nowrap}
+.filters{flex:1 1 auto;flex-wrap:nowrap;margin:0;min-width:0}
+.filters select,.filters input{padding:12px 16px;font-size:22px;line-height:1.2}
+.filters input[type=search]{flex:2 1 220px}
+.filters select{flex:1 1 200px}
+.filters input[type=number]{flex:0 1 120px}
+#status{font-size:20px;margin:4px 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status.err{white-space:pre-wrap}
+.previewPane{top:calc(var(--headerH) + var(--toolbarH) + 10px)}
+.chan{scroll-margin-top:calc(var(--headerH) + var(--toolbarH) + 16px)}
+#vodHero{top:calc(var(--headerH) + var(--toolbarH));height:var(--heroH);padding:16px 20px;gap:24px;margin-bottom:6px;overflow:hidden}
+.heroPoster,.heroPh{width:118px;height:164px}
+.heroPh{font-size:52px}
+.heroText{overflow:hidden}
+.heroTitle{font-size:34px;line-height:1.1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.heroSub{font-size:22px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.heroMeta{font-size:20px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.heroActions{margin-top:12px}
+.heroActions button{padding:12px 22px;font-size:22px;line-height:1.2}
+#vodHero .previewHint{display:none}
+.rowSection{margin:10px 0 2px}
+.rowTitle{position:sticky;top:calc(var(--headerH) + var(--toolbarH) + var(--heroH));z-index:11;background:var(--bg);font-size:28px;line-height:1.2;margin:0;padding:8px 2px}
+.rowTrack{gap:16px;padding:8px 4px 12px}
+.cardItem{flex-basis:168px;padding:10px;scroll-margin-top:calc(var(--headerH) + var(--toolbarH) + var(--heroH) + 58px)}
+.cardItem .poster,.cardItem .ph{height:224px}
+.cardItem .ph{font-size:52px}
+.cardItem .t{font-size:22px;min-height:54px;margin-top:8px}
+.cardItem .s{font-size:19px}
+.cardItem .star{font-size:26px}
+}
+@media(min-width:600px) and (max-width:1149px){
+:root{--toolbarH:124px}
+.toolbar{align-content:center}
+.filters{flex:1 1 100%}
+}
+@media(min-width:1100px){
+header{flex-wrap:nowrap}
+}
+@media(min-width:600px) and (max-width:1400px){
+:root{--heroH:168px}
+header{padding:10px 28px;gap:14px}
+h1{font-size:26px}
+h1 .dot{width:34px;height:34px;font-size:18px}
+#srcName{font-size:17px}
+.tabs button{padding:10px 20px;font-size:20px}
+button.small{padding:8px 14px;font-size:17px}
+main{padding:10px 28px 48px}
+.chips button{padding:8px 16px;font-size:18px}
+.filters select,.filters input{padding:10px 12px;font-size:19px}
+#status{font-size:17px}
+#vodHero{padding:12px 16px;gap:18px}
+.heroPoster,.heroPh{width:100px;height:144px}
+.heroTitle{font-size:28px}
+.heroSub{font-size:19px}
+.heroMeta{font-size:17px}
+.heroActions button{padding:10px 18px;font-size:19px}
+.rowTitle{font-size:24px;padding:7px 2px}
+.cardItem{flex-basis:140px;scroll-margin-top:calc(var(--headerH) + var(--toolbarH) + var(--heroH) + 50px)}
+.cardItem .poster,.cardItem .ph{height:186px}
+.cardItem .t{font-size:19px;min-height:46px}
+.cardItem .s{font-size:16px}
+}
 </style>
 </head>
 <body>
@@ -347,6 +444,7 @@ li.item .s{font-size:12px}
 <main>
   <section id="welcome"></section>
   <section id="browser" hidden>
+    <div class="toolbar">
     <div class="chips" id="viewChips">
       <button data-view="all" class="on">Tout</button>
       <button data-view="fav">★ Favoris</button>
@@ -363,7 +461,13 @@ li.item .s{font-size:12px}
       </select>
       <input type="number" id="year" placeholder="Année" min="1900" max="2100" inputmode="numeric">
     </div>
+    </div>
     <div id="status"></div>
+    <div id="bgBar" hidden role="status" aria-live="polite">
+      <div id="bgBarText"></div>
+      <div class="bgTrack"><div id="bgFill"></div></div>
+      <button id="btnBgCancel" class="ghost small">Annuler</button>
+    </div>
     <div id="liveLayout" hidden>
       <ul class="list" id="chanList"></ul>
       <div class="previewPane" id="previewPane">
@@ -417,10 +521,11 @@ li.item .s{font-size:12px}
     <div id="loadSource"></div>
     <div id="loadPhase">Étape 1/2 : connexion à la source…</div>
     <div class="loadStep"><div class="loadStepHead"><span>1. Connexion à la source</span><span class="loadStepState" id="loadState-connect">En attente</span></div><div class="loadBar"><div class="loadFill" id="loadFill-connect"></div></div></div>
+    <div class="loadSubSteps" id="loadConnectSteps" aria-live="polite"></div>
     <div class="loadStep"><div class="loadStepHead"><span>2. Direct</span><span class="loadStepState" id="loadState-live">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-live"></div></div></div>
     <div class="loadStep"><div class="loadStepHead"><span>2. Films</span><span class="loadStepState" id="loadState-movies">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-movies"></div></div></div>
     <div class="loadStep"><div class="loadStepHead"><span>2. Séries</span><span class="loadStepState" id="loadState-series">En attente de la connexion</span></div><div class="loadBar"><div class="loadFill" id="loadFill-series"></div></div></div>
-    <p class="loadNote">D’abord la connexion à la source, vérifiée. Le catalogue (Direct, Films, Séries) ne charge qu’ensuite, et l’aperçu ne démarre qu’à la fin. Les touches et clics sont ignorés pendant le chargement.</p>
+    <p class="loadNote">Étape 1/2 : connexion à la source, vérifiée — barre animée sans pourcentage inventé (sous-étapes, essai et temps écoulé ; un pourcentage seulement quand une taille réelle est connue). Étape 2/2 : le catalogue (Direct, Films, Séries) ne charge qu’ensuite, et l’aperçu ne démarre qu’à la fin. Les touches et clics sont ignorés pendant le chargement.</p>
     <div id="loadLog" aria-live="polite"></div>
     <button id="btnLoadCancel" class="ghost">Annuler le chargement</button>
   </div>
@@ -479,6 +584,8 @@ li.item .s{font-size:12px}
   <p>Chaque appareil garde ses propres sources, favoris et récents, uniquement en local. Aucune publicité, aucun suivi, aucun compte.</p>
   <h2>Direct et rangées</h2>
   <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
+  <h2>Reprise rapide</h2>
+  <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
   <h2>Limites du navigateur TV</h2>
   <p>• Les sources en <b>http non chiffré</b> et les serveurs qui n’autorisent pas les requêtes web (<b>CORS</b>) peuvent être <b>bloqués par le navigateur</b>, alors qu’ils marchent dans l’app Android. Aucun proxy n’est utilisé, pour que tes identifiants ne passent jamais par un tiers.</p>
   <p>• Le navigateur Samsung lit en général le <b>HLS (.m3u8)</b> et le <b>mp4</b>. Les fichiers <b>.mkv / .avi / .ts</b> ne sont en général pas lus.</p>
@@ -615,10 +722,41 @@ function groupSeries(items){
    null = en cours sans total connu (barre indéterminée). */
 function loadStepPercent(step){
   if(!step)return 0;
-  if(step.state==="done"||step.state==="partial"||step.state==="error")return 100;
+  if(step.state==="error")return 100;
   if(step.state==="wait")return 0;
+  /* done/partial avec un total réel : pourcentage réel (ex. playlists
+     publiques accessibles 3/8), 100 seulement si tout est là. */
+  if(step.state==="done"||step.state==="partial"){
+    if(step.total>0)return Math.max(0,Math.min(100,Math.round(step.done/step.total*100)));
+    return 100;
+  }
   if(step.total>0)return Math.max(0,Math.min(99,Math.round(step.done/step.total*100)));
-  return null;
+  return null; /* indéterminé animé : jamais de pourcentage inventé */
+}
+/* Barre de connexion honnête (1.6.11) : sous-étape réelle, essai en
+   cours et octets reçus si connus. Le temps écoulé est ajouté par
+   l'affichage (battement 500 ms). Aucun pourcentage dans le libellé :
+   la barre n'affiche un % que si une taille/un compte réel est connu,
+   sinon elle est animée en indéterminé. */
+function connectProgressLabel(info){
+  info=info||{};
+  var phases={prepare:"Préparation de la connexion",
+    request:"Requête envoyée — attente de la réponse du serveur",
+    response:"Réponse du serveur reçue — lecture",
+    verify:"Vérification de la connexion",
+    retry:"Nouvel essai de connexion",
+    done:"Connexion vérifiée",error:"Échec de la connexion"};
+  var parts=[info.label||phases[info.phase]||phases.request];
+  if(info.attempt&&info.attempts)parts.push("essai "+info.attempt+"/"+info.attempts);
+  if(info.phase==="response"||(info.got!=null&&info.got>0))
+    parts.push((info.gotText||((info.got||0)+" o"))+
+      (info.totalText?" / "+info.totalText:"")+" reçus");
+  else if(info.detail)parts.push(info.detail);
+  return parts.join(" • ");
+}
+function connectSubStepIndex(phase){
+  var idx={prepare:0,request:1,retry:1,response:2,verify:3,error:3,done:4}[phase];
+  return idx==null?0:idx;
 }
 /* --- Connexion à la source d'abord (1.6.10) ---
    Séquence stricte, visible : 1) connexion à la source, vérifiée ;
@@ -847,6 +985,135 @@ function buildXtStreamUrl(server,user,pass,kind,id,ext){
   return (server||"").replace(/\/+$/,"")+"/"+seg+cred+"/"+id+
     (ext?"."+ext:(kind==="live"?".m3u8":""));
 }
+
+/* --- Reprise rapide : cache catalogue local complet (1.6.11) ---
+   Catalogue complet de moins de 24 h affiché immédiatement à la
+   réouverture, reconnexion + actualisation en arrière-plan (barre
+   discrète). Cache absent/incomplet/trop vieux/source modifiée =
+   chargement bloquant comme avant. Aucune session permanente : la
+   connexion est revérifiée à chaque actualisation, aucun jeton
+   n'est conservé, et le cache ne contient pas le mot de passe
+   (URL Xtream reconstruites depuis l'identifiant de flux, secrets
+   connus retirés des autres URL). */
+var CATALOG_CACHE_MAX_AGE_MS=24*60*60*1000;
+function catalogCacheUsable(entry,now){
+  if(!entry||entry.v!==1||!entry.complete||!entry.savedAt)return false;
+  var age=(now||Date.now())-entry.savedAt;
+  if(age<-60000||age>CATALOG_CACHE_MAX_AGE_MS)return false;
+  var c=entry.catalog||{};
+  return !!(((c.live||[]).length+(c.movies||[]).length+(c.series||[]).length)>0);
+}
+function catalogCacheAgeLabel(savedAt,now){
+  var sec=Math.max(0,Math.round(((now||Date.now())-savedAt)/1000));
+  if(sec<90)return "à l’instant";
+  if(sec<3600)return "il y a "+Math.round(sec/60)+" min";
+  var h=Math.floor(sec/3600),m=Math.round((sec-h*3600)/60);
+  return "il y a "+h+" h"+(m?" "+(m<10?"0":"")+m:"");
+}
+function sourceFingerprint(src){
+  if(!src)return "";
+  var identity=[src.type||"",src.server||src.url||"",
+    src.useCredentials?src.user||"":"",
+    src.text?("texte:"+src.text.length+":"+src.text.slice(0,64)+src.text.slice(-64)):""
+  ].join("|");
+  var h=0x811c9dc5;
+  for(var i=0;i<identity.length;i++){
+    h^=identity.charCodeAt(i);
+    h=(h*0x01000193)>>>0;
+  }
+  return "fp"+h.toString(16);
+}
+function scrubCacheSecrets(text,src){
+  var out=(text==null?"":String(text));
+  if(!out||!src)return out;
+  [[src.user,"\u0001u\u0001"],[src.pass,"\u0001p\u0001"]].forEach(function(pair){
+    var secret=pair[0];
+    if(!secret||secret.length<2)return;
+    [secret,encodeURIComponent(secret)].forEach(function(form){
+      if(form)out=out.split(form).join(pair[1]);
+    });
+  });
+  return out;
+}
+function unscrubCacheSecrets(text,src){
+  var out=(text==null?"":String(text));
+  if(!out||!src)return out;
+  return out.split("\u0001u\u0001").join(src.user||"")
+            .split("\u0001p\u0001").join(src.pass||"");
+}
+function encodeCatalogCache(catalog,src,now,iaState){
+  var groups=[],groupIdx={};
+  function gi(g){
+    g=g||"Sans catégorie";
+    if(groupIdx[g]==null){groupIdx[g]=groups.length;groups.push(g);}
+    return groupIdx[g];
+  }
+  function enc(it){
+    var url=it.url||null,ext=null;
+    if(it.xtreamId!=null&&(it.kind==="live"||it.kind==="movies")){
+      ext=extOf(url)||(it.kind==="movies"?"mp4":null);
+      url=null; /* reconstruite à la restauration, sans identifiants stockés */
+    }else{
+      url=url?scrubCacheSecrets(url,src):null;
+    }
+    var id=it.id||null;
+    if(id&&id===it.url)id=null;
+    else if(id)id=scrubCacheSecrets(id,src);
+    var extra=null;
+    if(it.kind==="seriesGroup")
+      extra={key:it.key||null,seasonCount:it.seasonCount||null,
+             years:it.years||null};
+    return [id,it.name||"",url,scrubCacheSecrets(it.logo||"",src),gi(it.group),
+      it.kind||null,it.year||null,it.added||0,
+      it.rating==null?null:it.rating,it.archiveId||null,
+      it.xtreamId==null?null:it.xtreamId,ext,extra];
+  }
+  return {v:1,sourceId:src?src.id:null,fp:sourceFingerprint(src),
+    savedAt:now||Date.now(),complete:true,groups:groups,
+    catalog:{live:(catalog.live||[]).map(enc),
+             movies:(catalog.movies||[]).map(enc),
+             series:(catalog.series||[]).map(enc)},
+    ia:iaState?{movies:{page:iaState.movies.page||0,total:iaState.movies.total||0},
+                series:{page:iaState.series.page||0,total:iaState.series.total||0}}:null};
+}
+function decodeCatalogCache(entry,src,buildUrl){
+  if(!entry||entry.v!==1||!src||entry.sourceId!==src.id||
+     entry.fp!==sourceFingerprint(src)||!entry.catalog)return null;
+  var groups=entry.groups||[];
+  function dec(t){
+    if(!t||typeof t!=="object")return null;
+    var url=t[2]?unscrubCacheSecrets(t[2],src):null;
+    var kind=t[5];
+    if(!url&&t[10]!=null&&(kind==="live"||kind==="movies")&&buildUrl)
+      url=buildUrl(kind,t[10],t[11]);
+    var id=t[0]?unscrubCacheSecrets(t[0],src):url;
+    var it={id:id,name:t[1]||"",url:url,
+      logo:unscrubCacheSecrets(t[3]||"",src),
+      group:groups[t[4]]||"Sans catégorie",kind:kind,
+      year:t[6]||null,added:t[7]||0,rating:t[8]==null?null:t[8],
+      archiveId:t[9]||null,xtreamId:t[10]==null?null:t[10]};
+    if(kind==="seriesGroup"){
+      it.episodes=null;
+      if(t[12]){it.key=t[12].key;it.seasonCount=t[12].seasonCount;it.years=t[12].years;}
+    }
+    return it;
+  }
+  function list(arr){
+    return (Array.isArray(arr)?arr:[]).map(dec).filter(function(x){return !!x;});
+  }
+  var catalog={live:list(entry.catalog.live),movies:list(entry.catalog.movies),
+               series:list(entry.catalog.series)};
+  if(!catalog.live.length&&!catalog.movies.length&&!catalog.series.length)
+    return null;
+  function iaFor(kind){
+    var meta=entry.ia&&entry.ia[kind]?entry.ia[kind]:{page:0,total:0};
+    return {page:meta.page||0,total:meta.total||0,
+      items:catalog[kind].filter(function(it){return !!it.archiveId;})};
+  }
+  return {catalog:catalog,ia:{movies:iaFor("movies"),series:iaFor("series")},
+          savedAt:entry.savedAt};
+}
+
 function basicAuthHeader(user,pass){
   var raw=(user||"")+":"+(pass||""),b64;
   try{b64=btoa(unescape(encodeURIComponent(raw)));}catch(e){b64=btoa(raw);}
@@ -864,7 +1131,12 @@ if(typeof module!=="undefined"&&module.exports){
     buildXtStreamUrl:buildXtStreamUrl,basicAuthHeader:basicAuthHeader,
     createM3UParser:createM3UParser,createSeriesGrouper:createSeriesGrouper,
     loadStepPercent:loadStepPercent,xtAuthVerdict:xtAuthVerdict,
-    connectErrorKind:connectErrorKind};
+    connectErrorKind:connectErrorKind,connectProgressLabel:connectProgressLabel,
+    connectSubStepIndex:connectSubStepIndex,
+    CATALOG_CACHE_MAX_AGE_MS:CATALOG_CACHE_MAX_AGE_MS,
+    catalogCacheUsable:catalogCacheUsable,catalogCacheAgeLabel:catalogCacheAgeLabel,
+    sourceFingerprint:sourceFingerprint,encodeCatalogCache:encodeCatalogCache,
+    decodeCatalogCache:decodeCatalogCache};
 }
 </script>
 
@@ -879,6 +1151,8 @@ var tab="live", view="all", catalog={live:[],movies:[],series:[]}, seriesGroups=
 var shown=120, generation=0, ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
 var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
 var displayedSourceId=null, loading=false;
+var bgLoading=false, loadMode=null, catalogSavedAt=0, bgFailedSourceId=null;
+var pendingCatalogRender=false, bgBarTimer=null;
 var IS_TV=true;
 var selectedLive=null, selectedLiveIdx=-1, selectedVod=null;
 var previewGen=0, previewPlaying=false, previewUrl=null, previewItemKey=null;
@@ -887,6 +1161,7 @@ var previewGate=makeStableGate(PREVIEW_DELAY_MS);
 var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
+var connectInfo=null;
 /* Délais courts + réessai limité (1.6.9) : un serveur qui pend ne
    bloque plus l'écran à 0 % muet. firstByte = attente des en-têtes,
    stall = aucun octet reçu, total = plafond par tentative.
@@ -988,9 +1263,11 @@ function fetchText(url,headers,onProgress,opts){
       var err=new Error(code);err.code=code;rejectTimeout(err);
     },200);
     function progress(){
-      if(onProgress)onProgress(got,total&&got<=total?total:0,n,maxAttempts);
+      if(onProgress)onProgress(got,total&&got<=total?total:0,n,maxAttempts,
+        gotHeaders?"response":"request");
     }
     loadLog(section,"tentative "+n+"/"+maxAttempts+"…");
+    if(opts.onPhase)opts.onPhase("request",n,maxAttempts);
     progress();
     var req;
     try{req=fetch(url,o);}
@@ -1000,6 +1277,7 @@ function fetchText(url,headers,onProgress,opts){
       try{total=parseInt(r.headers.get("content-length")||"0",10)||0;}catch(e){}
       loadLog(section,"réponse HTTP "+r.status+(total?", "+fmtBytes(total)+" annoncés":"")+
         " en "+Math.round((Date.now()-start)/100)/10+" s");
+      if(opts.onPhase)opts.onPhase("response",n,maxAttempts,r.status);
       if(!r.ok){var err=new Error("HTTP "+r.status);err.code="http";err.status=r.status;throw err;}
       progress();
       if(r.body&&r.body.getReader&&typeof TextDecoder!=="undefined"){
@@ -1061,6 +1339,7 @@ function fetchJson(url,onProgress,opts){
     /* Laisser l'écran de chargement se repeindre avant l'analyse JSON
        (potentiellement lourde sur les très gros catalogues). */
     if(opts&&opts.section)loadLog(opts.section,"analyse JSON ("+fmtBytes(t.length)+")…");
+    if(opts&&opts.onPhase)opts.onPhase("verify");
     return yieldUi().then(function(){return JSON.parse(t);});
   });
 }
@@ -1134,6 +1413,7 @@ function renderLoadSteps(force){
       detail+=" • "+Math.round(((s.endedAt||Date.now())-s.since)/1000)+" s";
     st.textContent=detail;
   });
+  if(bgLoading)renderBgBar();
 }
 function setLoadStep(kind,state,done,total,label){
   if(!loadSteps||!loadSteps[kind])return;
@@ -1146,21 +1426,157 @@ function setLoadStep(kind,state,done,total,label){
   if(state==="done"||state==="partial"||state==="error")s.endedAt=Date.now();
   renderLoadSteps(state==="done"||state==="error"||state==="partial");
 }
+/* Stockage du cache catalogue : IndexedDB (gros catalogues), repli
+   localStorage borné si IndexedDB est absent/refusé. Tout reste sur
+   l'appareil, par origine (Pages et relais PC ont chacun leur cache). */
+var catalogCacheDbPromise=null;
+function idbCatalogDb(){
+  if(catalogCacheDbPromise)return catalogCacheDbPromise;
+  catalogCacheDbPromise=new Promise(function(resolve,reject){
+    if(typeof indexedDB==="undefined"){reject(new Error("no-idb"));return;}
+    var req;
+    try{req=indexedDB.open("donbonbon-cache",1);}
+    catch(e){reject(e);return;}
+    req.onupgradeneeded=function(){
+      try{req.result.createObjectStore("catalogs");}catch(e){}
+    };
+    req.onsuccess=function(){resolve(req.result);};
+    req.onerror=function(){reject(req.error||new Error("idb"));};
+    req.onblocked=function(){reject(new Error("idb-blocked"));};
+  });
+  catalogCacheDbPromise.catch(function(){catalogCacheDbPromise=null;});
+  return catalogCacheDbPromise;
+}
+function idbCatalogOp(mode,fn){
+  return idbCatalogDb().then(function(db){
+    return new Promise(function(resolve,reject){
+      var tx=db.transaction("catalogs",mode);
+      var req=fn(tx.objectStore("catalogs"));
+      if(req){
+        req.onsuccess=function(){resolve(req.result);};
+        req.onerror=function(){reject(req.error||new Error("idb-op"));};
+      }else{
+        tx.oncomplete=function(){resolve(true);};
+        tx.onerror=function(){reject(tx.error||new Error("idb-tx"));};
+      }
+    });
+  });
+}
+function readCatalogCache(src){
+  if(!src)return Promise.resolve(null);
+  return idbCatalogOp("readonly",function(store){return store.get(src.id);})
+    .then(function(entry){
+      if(entry)return entry;
+      return LS.get("catalogCache_"+src.id,null);
+    }).catch(function(){
+      return LS.get("catalogCache_"+src.id,null);
+    });
+}
+function saveCatalogCache(src){
+  if(!src||!catalogHasItems())return Promise.resolve(false);
+  var entry;
+  try{entry=encodeCatalogCache(catalog,src,Date.now(),ia);}
+  catch(e){return Promise.resolve(false);}
+  catalogSavedAt=entry.savedAt;
+  var validIds={};
+  sources.forEach(function(s){validIds[s.id]=1;});
+  return idbCatalogOp("readwrite",function(store){
+    store.put(entry,src.id);
+    var keysReq=store.getAllKeys?store.getAllKeys():null;
+    if(keysReq)keysReq.onsuccess=function(){
+      (keysReq.result||[]).forEach(function(k){
+        if(!validIds[k]){try{store.delete(k);}catch(e){}}
+      });
+    };
+    return null;
+  }).then(function(){
+    try{localStorage.removeItem("donbonbon_catalogCache_"+src.id);}catch(e){}
+    return true;
+  }).catch(function(){
+    /* Repli localStorage seulement si la taille reste raisonnable. */
+    try{
+      var json=JSON.stringify(entry);
+      if(json.length>3500000)return false;
+      localStorage.setItem("donbonbon_catalogCache_"+src.id,json);
+      return true;
+    }catch(e){return false;}
+  });
+}
+function deleteCatalogCache(sourceId){
+  try{localStorage.removeItem("donbonbon_catalogCache_"+sourceId);}catch(e){}
+  idbCatalogOp("readwrite",function(store){store.delete(sourceId);return null;})
+    .catch(function(){});
+}
+/* Barre discrète : reconnexion/actualisation arrière-plan pendant que
+   le catalogue en cache reste affiché et utilisable. */
+function bgOverallPercent(){
+  if(!loadSteps)return null;
+  var parts=["connect","live","movies","series"].map(function(k){
+    return loadStepPercent(loadSteps[k]);
+  });
+  if(parts.some(function(p){return p===null;}))return null;
+  return Math.round(parts.reduce(function(a,b){return a+b;},0)/parts.length);
+}
+function renderBgBar(){
+  var bar=$("bgBar");if(!bar||!bgLoading)return;
+  var elapsed=loadStartedAt?Math.round((Date.now()-loadStartedAt)/1000):0;
+  var detail="";
+  if(loadSteps&&loadSteps.connect.state==="active")
+    detail=(loadSteps.connect.detail||loadSteps.connect.label||"");
+  else if(loadSteps)
+    detail=["live","movies","series"].map(function(k){
+      var s=loadSteps[k];
+      return (k==="live"?"Direct":k==="movies"?"Films":"Séries")+" : "+
+        (s.detail||s.label||"");
+    }).join(" • ");
+  $("bgBarText").textContent=
+    "Catalogue en cache"+(catalogSavedAt?
+      " ("+catalogCacheAgeLabel(catalogSavedAt)+")":"")+
+    " affiché — reconnexion et actualisation en arrière-plan"+
+    (detail?" : "+detail:"")+" • "+elapsed+" s";
+  var pct=bgOverallPercent(),fill=$("bgFill");
+  if(pct===null){fill.className="indet";fill.style.width="";}
+  else{fill.className="";fill.style.width=pct+"%";}
+}
+function showBgBarMessage(text,isErr,autoHideMs){
+  var bar=$("bgBar");if(!bar)return;
+  if(bgBarTimer){clearTimeout(bgBarTimer);bgBarTimer=null;}
+  bar.hidden=false;
+  bar.className=isErr?"err":"";
+  $("bgBarText").textContent=text;
+  var fill=$("bgFill");
+  fill.className=isErr?"err":"";
+  fill.style.width="100%";
+  $("btnBgCancel").textContent="Fermer";
+  if(autoHideMs)bgBarTimer=setTimeout(function(){
+    bgBarTimer=null;bar.hidden=true;
+  },autoHideMs);
+}
+function hideBgBar(){
+  if(bgBarTimer){clearTimeout(bgBarTimer);bgBarTimer=null;}
+  var bar=$("bgBar");if(bar){bar.hidden=true;bar.className="";}
+}
 function setAllLoadSteps(state,done,total,label){
   ["live","movies","series"].forEach(function(k){
     setLoadStep(k,state,done,total,label);
   });
 }
-function beginCatalogLoad(src){
-  loading=true;loadCommittedGen=-1;
-  loadStartedAt=Date.now();loadLogEntries=[];
+function beginCatalogLoad(src,mode){
+  /* mode "background" : catalogue en cache affiché et utilisable,
+     reconnexion/actualisation discrète. Sinon bloquant (premier
+     lancement, cache absent/incomplet/trop vieux, source modifiée). */
+  loadMode=(mode==="background")?"background":"blocking";
+  loading=(loadMode==="blocking");
+  bgLoading=(loadMode==="background");
+  loadCommittedGen=-1;
+  loadStartedAt=Date.now();loadLogEntries=[];connectInfo=null;
   var logEl=$("loadLog");if(logEl)logEl.textContent="";
   loadLog("Catalogue","début ("+(src&&src.type==="free"?"source gratuite":"source personnelle")+")");
   if(loadHeartbeat)clearInterval(loadHeartbeat);
   /* Battement d'affichage : même sans aucun octet, l'écran montre la
      section, l'étape et les secondes écoulées (jamais 0 % muet). */
   loadHeartbeat=setInterval(function(){
-    if(!loading)return;
+    if(!loading&&!bgLoading)return;
     renderLoadPhase();renderLoadSteps(true);
   },500);
   loadSteps={
@@ -1171,27 +1587,54 @@ function beginCatalogLoad(src){
   $("loadSource").textContent=src?src.name:"";
   $("loadTitle").textContent="Connexion à la source…";
   setLoadPhase("Étape 1/2 : connexion à la source…");
-  $("loadOverlay").hidden=false;
-  document.body.classList.add("catalogLoading");
+  if(bgLoading){
+    $("loadOverlay").hidden=true;
+    document.body.classList.remove("catalogLoading");
+    hideBgBar();
+    $("bgBar").hidden=false;
+    $("bgBar").className="";
+    $("btnBgCancel").textContent="Annuler";
+    renderBgBar();
+  }else{
+    hideBgBar();
+    $("loadOverlay").hidden=false;
+    document.body.classList.add("catalogLoading");
+  }
+  renderConnectSubSteps();
   renderLoadSteps(true);
   updateReloadBtn();
 }
-function endCatalogLoad(){
-  loading=false;loadSteps=null;
+function endCatalogLoad(bgMsg,bgIsErr,bgAutoHideMs){
+  var wasBg=bgLoading;
+  loading=false;bgLoading=false;loadMode=null;loadSteps=null;connectInfo=null;
   if(loadHeartbeat){clearInterval(loadHeartbeat);loadHeartbeat=null;}
   $("loadOverlay").hidden=true;
   document.body.classList.remove("catalogLoading");
+  if(wasBg&&bgMsg)showBgBarMessage(bgMsg,!!bgIsErr,bgAutoHideMs||0);
+  else if(wasBg)hideBgBar();
   updateReloadBtn();
+}
+function abortLoadControllers(){
+  loadControllers.slice().forEach(function(c){
+    c.__dbUserAbort=true;try{c.abort();}catch(e){}
+  });
+  loadControllers=[];
 }
 /* Seule interaction admise pendant le chargement : annuler. Les
    requêtes en cours sont abandonnées et l'ancien catalogue (ou un
    écran vide avec accès aux sources) est réaffiché. */
 function cancelCatalogLoad(){
+  if(bgLoading){
+    generation++;
+    abortLoadControllers();
+    endCatalogLoad();
+    setStatus("Actualisation arrière-plan annulée : le catalogue en cache reste affiché.");
+    return;
+  }
   if(!loading)return;
   var gen=generation;
   generation++;
-  loadControllers.slice().forEach(function(c){c.__dbUserAbort=true;try{c.abort();}catch(e){}});
-  loadControllers=[];
+  abortLoadControllers();
   previewGate.cancel();stopPreviewStream();
   var committed=loadCommittedGen===gen;
   endCatalogLoad();
@@ -1231,11 +1674,17 @@ function rebuildSeriesAsync(gen){
 }
 /* Fin de chargement : regroupement par tranches, puis seulement
    l'écran se lève et la liste s'affiche (aperçu possible ensuite). */
-function finishLoad(gen,msg){
+function finishLoad(gen,msg,complete){
   if(gen!==generation)return Promise.resolve(false);
   loadCommittedGen=gen;
-  if(loadSteps&&loadSteps.connect.state==="active")
+  var wasBg=bgLoading;
+  var prevLiveKey=selectedLive?itemKey(selectedLive):null;
+  var previewWas=previewPlaying||previewState==="pending";
+  if(loadSteps&&loadSteps.connect.state==="active"){
+    if(connectInfo)connectInfo.phase="done";
+    renderConnectSubSteps();
     setLoadStep("connect","done",1,1,"Connexion vérifiée");
+  }
   setLoadPhase("Préparation de l’affichage…");
   return rebuildSeriesAsync(gen).then(function(ok){
     if(!ok||gen!==generation)return false;
@@ -1250,10 +1699,46 @@ function finishLoad(gen,msg){
     });
     loadLog("Catalogue","terminé en "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
     displayedSourceId=activeId;
+    bgFailedSourceId=null;
     buildCats();
-    endCatalogLoad();
-    render();
+    var playerOpen=$("player").classList.contains("open");
+    endCatalogLoad(wasBg?
+      "Catalogue actualisé en arrière-plan ✓":"",false,wasBg?3000:0);
+    if(playerOpen){
+      /* Ne pas perturber la lecture/zapping : nouvel affichage à la
+         fermeture du lecteur. */
+      pendingCatalogRender=true;
+    }else{
+      render();
+      if(prevLiveKey&&tab==="live"){
+        var restored=null,restoredIdx=-1;
+        currentList.forEach(function(it,i){
+          if(itemKey(it)===prevLiveKey){restored=it;restoredIdx=i;}
+        });
+        if(restored){
+          selectedLive=restored;selectedLiveIdx=restoredIdx;
+          markSelectedLive();
+          $("previewTitle").textContent=restored.name;
+          $("previewSub").textContent=subLine(restored);
+          $("btnPreviewFull").hidden=false;$("btnPreviewFav").hidden=false;
+          updateFavButtons();
+          if(previewWas)schedulePreview();
+        }
+      }
+    }
     if(msg)setStatus(msg);
+    /* Cache local seulement si le catalogue est complet : un catalogue
+       partiel ne remplace jamais le dernier cache complet. */
+    if(complete!==false&&catalogHasItems()){
+      var srcAtFinish=activeSource();
+      saveCatalogCache(srcAtFinish).then(function(saved){
+        if(!saved){
+          loadLog("Cache","catalogue complet non enregistré (stockage local plein ou indisponible)");
+          if(wasBg&&gen===generation)
+            showBgBarMessage("Catalogue actualisé, mais cache local non enregistré (stockage plein ou indisponible) : prochain démarrage avec chargement.",true,6000);
+        }
+      });
+    }
     return true;
   }).catch(function(){
     if(gen!==generation)return false;
@@ -1262,8 +1747,10 @@ function finishLoad(gen,msg){
   });
 }
 function updateReloadBtn(){
-  var b=$("btnReload");if(!b)return;
-  b.disabled=loading;b.textContent=loading?"↻ Actualisation…":"↻ Actualiser";
+  var busy=loading||bgLoading;
+  var b=$("btnReload");
+  if(b){b.disabled=busy;b.textContent=busy?"↻ Actualisation…":"↻ Actualiser";}
+  var m=$("btnReloadM");if(m)m.disabled=busy;
 }
 function catalogHasItems(){
   return catalog.live.length||catalog.movies.length||catalog.series.length;
@@ -1275,6 +1762,15 @@ function loadFailed(gen,msg){
   loadLog("Catalogue","échec après "+Math.round((Date.now()-loadStartedAt)/1000)+" s");
   if(loadLogEntries.length)
     msg+="\n— Journal (sans identifiants) —\n"+loadLogEntries.slice(-8).join("\n");
+  if(bgLoading){
+    /* Échec arrière-plan : le catalogue en cache reste affiché et
+       utilisable, erreur en barre discrète + statut. Un nouvel appui
+       sur Actualiser forcera alors le chargement bloquant. */
+    bgFailedSourceId=activeId;
+    endCatalogLoad("Actualisation arrière-plan impossible — catalogue en cache toujours affiché. Actualiser forcera un rechargement complet.",true,0);
+    setStatus(msg+"\nActualisation arrière-plan impossible : le catalogue en cache reste affiché.",true);
+    return;
+  }
   endCatalogLoad();
   if(displayedSourceId===activeId&&catalogHasItems()){
     setStatus(msg+"\nActualisation impossible : l’ancien catalogue reste affiché.",true);
@@ -1293,14 +1789,48 @@ function fmtExpDate(sec){
   try{return new Date(sec*1000).toLocaleDateString("fr-FR");}
   catch(e){return "";}
 }
+function renderConnectSubSteps(){
+  var el=$("loadConnectSteps");if(!el)return;
+  var phase=connectInfo?connectInfo.phase:"prepare";
+  var idx=connectSubStepIndex(phase);
+  var names=["Préparation","Requête au serveur","Réponse","Vérification"];
+  el.textContent=names.map(function(n,i){
+    return (phase==="done"||i<idx?"✓ ":i===idx?"● ":"○ ")+n;
+  }).join("  →  ");
+}
+/* Progression connexion : barre indéterminée animée tant qu'aucune
+   taille/compte réel n'est connu, pourcentage réel sinon (octets
+   annoncés par le serveur, playlists accessibles). Libellé =
+   sous-étape + essai + octets, temps écoulé ajouté à l'affichage. */
+function setConnectProgress(phase,opts){
+  opts=opts||{};
+  connectInfo={phase:phase,
+    attempt:opts.attempt||(connectInfo&&connectInfo.attempt)||1,
+    attempts:opts.attempts||(connectInfo&&connectInfo.attempts)||(1+LOAD_CFG.retries),
+    got:opts.got,total:opts.total,label:opts.label,detail:opts.detail,
+    gotText:opts.got!=null?fmtBytes(opts.got):null,
+    totalText:opts.total?fmtBytes(opts.total):null};
+  var done=0,total=0;
+  if(opts.done!=null&&opts.totalCount){done=opts.done;total=opts.totalCount;}
+  else if(phase==="response"&&opts.total>0){done=opts.got||0;total=opts.total;}
+  setLoadStep("connect","active",done,total,connectProgressLabel(connectInfo));
+  renderConnectSubSteps();
+  renderLoadSteps(true);
+}
 function beginConnectStep(label){
   $("loadTitle").textContent="Connexion à la source…";
   setLoadPhase("Étape 1/2 : connexion à la source…");
   setAllLoadSteps("wait",0,0,"En attente de la connexion");
-  setLoadStep("connect","active",0,0,label||"Connexion en cours…");
+  connectInfo={phase:"prepare",attempt:1,attempts:1+LOAD_CFG.retries};
+  setLoadStep("connect","active",0,0,
+    connectProgressLabel({phase:"prepare",label:label,
+      attempt:1,attempts:1+LOAD_CFG.retries}));
+  renderConnectSubSteps();
   renderLoadSteps(true);
 }
 function connectOkStep(detail){
+  if(connectInfo)connectInfo.phase="done";
+  renderConnectSubSteps();
   setLoadStep("connect","done",1,1,detail||"Connexion vérifiée");
   loadLog("Connexion","vérifiée, chargement du catalogue");
   $("loadTitle").textContent="Chargement du catalogue…";
@@ -1355,6 +1885,8 @@ function connectErrorMsg(e,url,what){
 }
 function connectFailed(gen,msg){
   if(gen!==generation)return;
+  if(connectInfo)connectInfo.phase="error";
+  renderConnectSubSteps();
   setLoadStep("connect","error",0,0,"Échec de la connexion");
   loadLog("Connexion","échec, aucun catalogue lancé");
   loadFailed(gen,msg);
@@ -1413,21 +1945,36 @@ function loadFree(gen){
     }));
   }
   var jobs=FREE_PLAYLISTS.map(function(p){
-    return fetchText(p.url,null,function(gotBytes,total,att,atts){
+    return fetchText(p.url,null,function(gotBytes,total,att,atts,phase){
       if(gen!==generation||connectDone)return;
-      setLoadStep("connect","active",playlistsOk,FREE_PLAYLISTS.length,
-        p.prefix+" : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
-        (atts>1?" • tentative "+att+"/"+atts:""));
+      setConnectProgress(phase||"request",{attempt:att,attempts:atts,
+        got:gotBytes,total:total,done:playlistsOk,
+        totalCount:FREE_PLAYLISTS.length,
+        label:p.prefix+" — "+(phase==="response"?"réponse reçue, lecture":
+          "requête envoyée, attente de la réponse"),
+        detail:playlistsOk+"/"+FREE_PLAYLISTS.length+" playlists accessibles"});
     },{section:p.prefix,cancelled:function(){return gen!==generation;},
-       onRetry:function(att,atts,e){
-         if(gen===generation&&!connectDone)setLoadStep("connect","active",
-           playlistsOk,FREE_PLAYLISTS.length,
-           p.prefix+" : "+shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+       onPhase:function(phase,att,atts){
+         if(gen!==generation||connectDone||phase!=="verify")return;
+         setConnectProgress("verify",{attempt:att,attempts:atts,
+           done:playlistsOk,totalCount:FREE_PLAYLISTS.length,
+           label:p.prefix+" — vérification de l’accès"});
+       },
+       onRetry:function(att,atts,e,delay){
+         if(gen===generation&&!connectDone)setConnectProgress("retry",
+           {attempt:att,attempts:atts,done:playlistsOk,
+            totalCount:FREE_PLAYLISTS.length,
+            label:p.prefix+" — nouvel essai de connexion",
+            detail:shortLoadError(e)+", reprise dans "+
+              Math.round(delay/100)/10+" s"});
        }}).then(function(text){
       if(gen!==generation)return;
       playlistsOk++;
       if(!connectDone){
         connectDone=true;
+        setConnectProgress("verify",{done:playlistsOk,
+          totalCount:FREE_PLAYLISTS.length,
+          label:"Première playlist accessible — vérification"});
         connectOkStep("Playlists publiques accessibles");
         startIA();
       }
@@ -1469,13 +2016,13 @@ function loadFree(gen){
     }
     catalog=next;
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
-      " — le reste de la source gratuite est affiché.":"");
+      " — le reste de la source gratuite est affiché.":"",failed.length===0);
   }).catch(function(e){
     if(gen===generation)loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
 function loadIA(kind,page,gen){
-  if(loading)return;
+  if(loading||bgLoading)return;
   var src=activeSource();if(!src||src.type!=="free")return;
   var q=$("q").value.trim(),sort=$("sort").value,year=$("year").value.trim();
   fetchJson(iaSearchUrl(kind,q,page,sort,year),null,
@@ -1500,22 +2047,31 @@ function loadM3u(src,gen){
   var got;
   if(src.text){
     beginConnectStep("Playlist collée : aucun serveur à joindre");
-    connectOkStep("Playlist collée prête");
+    setConnectProgress("verify",{label:"Playlist collée — vérification locale",
+      detail:"aucun serveur à joindre"});
+    connectOkStep("Playlist collée prête (aucun serveur à joindre)");
     got=Promise.resolve(src.text);
   }else{
     beginConnectStep("Accès à la playlist…");
-    got=fetchText(src.url,headers,function(gotBytes,total,att,atts){
+    got=fetchText(src.url,headers,function(gotBytes,total,att,atts,phase){
       if(gen!==generation)return;
-      setLoadStep("connect","active",gotBytes,total,
-        "Accès à la playlist : "+fmtBytes(gotBytes)+(total?" / "+fmtBytes(total):"")+
-        (atts>1?" • tentative "+att+"/"+atts:""));
+      setConnectProgress(phase||"request",{attempt:att,attempts:atts,
+        got:gotBytes,total:total,
+        label:phase==="response"?"Playlist : réponse reçue, lecture":
+          "Playlist : requête envoyée, attente de la réponse"});
     },{section:"Connexion playlist",cancelled:function(){return gen!==generation;},
-       onRetry:function(att,atts,e){
-         if(gen===generation)setLoadStep("connect","active",0,0,
-           shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+       onRetry:function(att,atts,e,delay){
+         if(gen===generation)setConnectProgress("retry",
+           {attempt:att,attempts:atts,
+            label:"Playlist — nouvel essai de connexion",
+            detail:shortLoadError(e)+", reprise dans "+
+              Math.round(delay/100)/10+" s"});
        }}).then(function(text){
-      if(gen===generation)
+      if(gen===generation){
+        setConnectProgress("verify",{got:text.length,
+          label:"Playlist reçue — vérification"});
         connectOkStep("Playlist accessible • "+fmtBytes(text.length)+" reçus");
+      }
       return text;
     },function(e){
       if(gen===generation&&(!e||e.code!=="cancelled"))
@@ -1573,16 +2129,24 @@ function xtStream(src,kind,id,ext){
    avant ce verdict. */
 function connectXtream(src,gen){
   beginConnectStep("Vérification du compte Xtream…");
-  return fetchJson(xtApi(src,null),function(gotBytes,total,att,atts){
+  return fetchJson(xtApi(src,null),function(gotBytes,total,att,atts,phase){
     if(gen!==generation)return;
-    setLoadStep("connect","active",gotBytes,total,
-      "Vérification du compte : "+fmtBytes(gotBytes)+
-      (total?" / "+fmtBytes(total):"")+
-      (atts>1?" • tentative "+att+"/"+atts:""));
+    setConnectProgress(phase||"request",{attempt:att,attempts:atts,
+      got:gotBytes,total:total,
+      label:phase==="response"?"Compte Xtream : réponse reçue, lecture":
+        "Compte Xtream : requête envoyée, attente du serveur"});
   },{section:"Connexion",cancelled:function(){return gen!==generation;},
-     onRetry:function(att,atts,e){
-       if(gen===generation)setLoadStep("connect","active",0,0,
-         shortLoadError(e)+", nouvel essai "+att+"/"+atts+"…");
+     onPhase:function(phase,att,atts){
+       if(gen!==generation||phase!=="verify")return;
+       setConnectProgress("verify",{attempt:att,attempts:atts,
+         label:"Vérification du compte Xtream (authentification, statut, expiration)"});
+     },
+     onRetry:function(att,atts,e,delay){
+       if(gen===generation)setConnectProgress("retry",
+         {attempt:att,attempts:atts,
+          label:"Compte Xtream — nouvel essai de connexion",
+          detail:shortLoadError(e)+", reprise dans "+
+            Math.round(delay/100)/10+" s"});
      }}).then(function(data){
     if(gen!==generation)return null;
     var v=xtAuthVerdict(data,Math.floor(Date.now()/1000));
@@ -1696,29 +2260,14 @@ function loadXtreamCatalog(src,gen){
     }
     catalog=next;
     finishLoad(gen,failed.length?"Partie(s) indisponible(s) : "+failed.join(", ")+
-      " — le reste du catalogue est affiché.":"");
+      " — le reste du catalogue est affiché.":"",failed.length===0);
   }).catch(function(e){
     if(!cancelled())loadFailed(gen,"Chargement interrompu ("+shortLoadError(e)+"). Réessaie avec Actualiser.");
   });
 }
-function loadActive(){
-  stopPreview(true);
-  generation++;var gen=generation;
-  var src=activeSource();
-  $("srcName").textContent=src?("Source active : "+src.name):"Aucune source";
-  renderWelcome();
-  if(!src){
-    endCatalogLoad();
-    clearCatalog();
-    $("browser").hidden=true;
-    return;
-  }
-  if(displayedSourceId!==src.id)clearCatalog();
-  $("browser").hidden=false;
-  /* Écran bloquant dès le départ : l'ancienne liste (actualisation ou
-     changement de source) reste derrière, non cliquable, sans aperçu,
-     jusqu'à la fin complète du chargement. */
-  beginCatalogLoad(src);
+function startSourceLoad(src,gen,mode){
+  if(mode!=="background")stopPreview(true);
+  beginCatalogLoad(src,mode);
   if(src.type==="free")loadFree(gen);
   else if(src.type==="m3u")loadM3u(src,gen);
   else if(src.type==="xtream"){
@@ -1726,6 +2275,74 @@ function loadActive(){
       loadM3u({url:src.server,text:""},gen);
     else loadXtream(src,gen);
   }
+}
+/* Reprise rapide (1.6.11) : catalogue complet en cache local de moins
+   de 24 h = affichage immédiat, puis reconnexion (étape 1 revérifiée,
+   aucune session permanente) et actualisation complète en
+   arrière-plan avec barre discrète, catalogue utilisable pendant ce
+   temps. Bloquant seulement si premier lancement, cache absent,
+   incomplet, trop vieux (>24 h), source modifiée, ou Actualiser
+   après un échec arrière-plan. */
+function loadActive(opts){
+  opts=opts||{};
+  abortLoadControllers();
+  generation++;var gen=generation;
+  var src=activeSource();
+  $("srcName").textContent=src?("Source active : "+src.name):"Aucune source";
+  renderWelcome();
+  if(!src){
+    stopPreview(true);
+    endCatalogLoad();
+    clearCatalog();
+    displayedSourceId=null;
+    $("browser").hidden=true;
+    return;
+  }
+  $("browser").hidden=false;
+  var forceBlocking=!!opts.forceBlocking||
+    (opts.manual&&bgFailedSourceId===src.id);
+  if(!forceBlocking&&displayedSourceId===src.id&&catalogHasItems()){
+    startSourceLoad(src,gen,"background");
+    return;
+  }
+  readCatalogCache(src).then(function(entry){
+    if(gen!==generation)return;
+    var decoded=entry?decodeCatalogCache(entry,src,function(kind,id,ext){
+      return xtStream(src,kind,id,ext);
+    }):null;
+    if(decoded&&!forceBlocking&&catalogCacheUsable(entry,Date.now())){
+      catalog=decoded.catalog;
+      ia=decoded.ia;
+      displayedSourceId=src.id;
+      catalogSavedAt=entry.savedAt;
+      return rebuildSeriesAsync(gen).then(function(ok){
+        if(!ok||gen!==generation)return;
+        buildCats();
+        render();
+        setStatus("Catalogue en cache ("+
+          catalogCacheAgeLabel(entry.savedAt)+") affiché — "+
+          "reconnexion et actualisation en arrière-plan…");
+        startSourceLoad(src,gen,"background");
+      });
+    }
+    if(decoded){
+      /* Cache trop vieux ou rechargement forcé : catalogue conservé
+         derrière l'écran bloquant, réaffiché si le chargement échoue. */
+      catalog=decoded.catalog;
+      ia=decoded.ia;
+      displayedSourceId=src.id;
+      catalogSavedAt=entry.savedAt;
+      rebuildSeries();
+    }else if(displayedSourceId!==src.id){
+      clearCatalog();
+      displayedSourceId=null;
+    }
+    startSourceLoad(src,gen,"blocking");
+  }).catch(function(){
+    if(gen!==generation)return;
+    if(displayedSourceId!==src.id){clearCatalog();displayedSourceId=null;}
+    startSourceLoad(src,gen,"blocking");
+  });
 }
 function favKey(it){return activeId+"|"+(it.id||it.url);}
 function isFav(it){return !!favs[favKey(it)];}
@@ -2170,6 +2787,10 @@ function closePlayer(){
     try{playerReturnFocus.focus();}catch(e){}
   }
   playerReturnFocus=null;
+  if(pendingCatalogRender){
+    pendingCatalogRender=false;
+    buildCats();render();
+  }
   if(tab==="live"&&selectedLive&&!document.querySelector(".modal.open"))
     schedulePreview();
 }
@@ -2332,6 +2953,7 @@ function renderSources(){
     bDel.onclick=function(){
       if(editingId===s.id)cancelEdit();
       sources=sources.filter(function(x){return x.id!==s.id;});
+      deleteCatalogCache(s.id);
       if(activeId===s.id)activeId=sources.length?sources[0].id:null;
       saveSources();renderSources();loadActive();
     };
@@ -2412,7 +3034,8 @@ function afterSourceSaved(s,wasEditing){
   saveSources();
   cancelEdit();
   if(wasEditing&&!wasActive){renderSources();return;}
-  activeId=s.id;saveSources();closeModals();loadActive();
+  activeId=s.id;saveSources();closeModals();
+  loadActive(wasEditing?{forceBlocking:true}:{});
 }
 
 
@@ -2430,6 +3053,10 @@ function afterSourceSaved(s,wasEditing){
   },true);
 });
 $("btnLoadCancel").onclick=cancelCatalogLoad;
+$("btnBgCancel").onclick=function(){
+  if(bgLoading)cancelCatalogLoad();
+  else hideBgBar();
+};
 /* Mobile (<600px) : barre basse + en-tête compact ; grand écran et
    TV inchangés (éléments mobiles masqués, hors parcours télécommande). */
 function isMobileLayout(){
@@ -2459,7 +3086,7 @@ $("btnSearchToggle").onclick=function(){
     $("q").focus();
   }
 };
-$("btnReloadM").onclick=function(){loadActive();};
+$("btnReloadM").onclick=function(){loadActive({manual:true});};
 $("btnHelpM").onclick=function(){openModal("modalHelp");};
 $("btnHeroClose").onclick=function(){document.body.classList.remove("heroOpen");};
 $("viewChips").addEventListener("click",function(ev){
@@ -2492,7 +3119,7 @@ $("btnMoreIA").onclick=function(){
 };
 $("btnSources").onclick=function(){renderSources();openModal("modalSources");};
 $("btnHelp").onclick=function(){openModal("modalHelp");};
-$("btnReload").onclick=function(){loadActive();};
+$("btnReload").onclick=function(){loadActive({manual:true});};
 $("btnFree").onclick=addFree;
 $("btnAddM3u").onclick=function(){
   var url=$("m3uUrl").value.trim(),text=$("m3uText").value.trim();
@@ -2615,8 +3242,11 @@ function focusEl(el){
   lastFocus=el;
   try{el.focus();}catch(e){}
   var cls=el.classList;
-  var center=cls&&(cls.contains("chan")||cls.contains("cardItem"));
-  try{el.scrollIntoView({block:center?"center":"nearest",
+  var isCard=cls&&cls.contains("cardItem");
+  var center=cls&&cls.contains("chan");
+  /* Affiche : alignée sous en-tête + filtres + hero + titre de rangée
+     épinglé (scroll-margin-top), pour que la catégorie reste visible. */
+  try{el.scrollIntoView({block:isCard?"start":(center?"center":"nearest"),
     inline:cls&&cls.contains("cardItem")?"center":"nearest"});}catch(e){
     try{el.scrollIntoView(false);}catch(e2){}
   }
@@ -2653,10 +3283,27 @@ function moveFocus(dir){
   if(cls&&cls.contains("cardItem")){
     var track=ae.parentNode;
     var idx=Array.prototype.indexOf.call(track.children,ae);
-    if(dir==="left"&&idx<=0)return;
-    if(dir==="right"&&idx>=track.children.length-1)return;
-    if(dir==="up"&&track===document.querySelector("#rows .rowTrack")&&
-       !$("btnHeroPlay").hidden){focusEl($("btnHeroPlay"));return;}
+    if(dir==="left"){if(idx>0)focusEl(track.children[idx-1]);return;}
+    if(dir==="right"){
+      if(idx<track.children.length-1)focusEl(track.children[idx+1]);
+      return;
+    }
+    if(dir==="up"||dir==="down"){
+      /* Rangée à rangée, même colonne (bornée) : le hero épinglé ne
+         doit pas capter le haut/bas entre deux rangées. */
+      var tracks=document.querySelectorAll("#rows .rowTrack");
+      var ti=Array.prototype.indexOf.call(tracks,track);
+      var target=tracks[ti+(dir==="down"?1:-1)];
+      if(target&&target.children.length){
+        focusEl(target.children[Math.min(idx,target.children.length-1)]);
+        return;
+      }
+      if(dir==="up"&&ti<=0&&!$("btnHeroPlay").hidden){
+        focusEl($("btnHeroPlay"));return;
+      }
+      if(dir==="up")return;
+      /* bas depuis la dernière rangée : navigation spatiale (Afficher plus) */
+    }
   }
   var els=focusables();
   if(!els.length)return;
@@ -2734,7 +3381,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=10",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=11",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
