@@ -20,7 +20,9 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.SubtitleView;
 
 import java.util.List;
 
@@ -69,6 +71,20 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         playerView.setShowNextButton(false);
         playerView.setShowPreviousButton(false);
+        // Cadrage FIT explicite (VideoLayout) : image entière,
+        // aucun zoom/recadrage, sous-titres incrustés du bas
+        // jamais rognés. Sous-titres de piste remontés et
+        // contrôles masqués vite pour libérer le bas.
+        playerView.setResizeMode(
+                AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        SubtitleView subtitleView = playerView.getSubtitleView();
+        if (subtitleView != null) {
+            subtitleView.setBottomPaddingFraction(
+                    VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+        }
+        playerView.setControllerShowTimeoutMs(
+                VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS);
+        playerView.setControllerHideOnTouch(true);
         root.addView(playerView);
 
         // Barre supérieure : retour, titre, zapping

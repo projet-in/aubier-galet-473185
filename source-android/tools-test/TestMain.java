@@ -22,6 +22,7 @@ import be.donbonbon.tv.SourceCredentials;
 import be.donbonbon.tv.SourceImport;
 import be.donbonbon.tv.SeriesSeasons;
 import be.donbonbon.tv.UpdateChecker;
+import be.donbonbon.tv.VideoLayout;
 import be.donbonbon.tv.XtreamUrls;
 
 import java.io.ByteArrayInputStream;
@@ -80,6 +81,7 @@ public class TestMain {
         testSourceImport();
         testMixedJsonTypes();
         testAuthSimulation1613();
+        testVideoLayout();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -3463,4 +3465,46 @@ public class TestMain {
                         && manifest.contains(
                                 "android:largeHeap=\"true\""));
     }
+    // Cadrage vidéo (1.6.16) : FIT explicite plein écran +
+    // aperçu, sous-titres remontés, contrôles masqués vite.
+    private static void testVideoLayout() throws Exception {
+        check("Vidéo: marge basse sous-titres > défaut Media3 0,08",
+                VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION > 0.08f
+                        && VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION
+                                <= 0.20f);
+        check("Vidéo: contrôles masqués en 3 s (< défaut 5 s)",
+                VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS == 3000);
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("Vidéo: plein écran FIT explicite, aucun zoom/crop",
+                player.contains("playerView.setResizeMode(")
+                        && player.contains(
+                                "AspectRatioFrameLayout.RESIZE_MODE_FIT")
+                        && !player.contains("RESIZE_MODE_ZOOM")
+                        && !player.contains("RESIZE_MODE_FILL"));
+        check("Vidéo: aperçu FIT explicite, aucun zoom/crop",
+                main.contains("previewView.setResizeMode(")
+                        && main.contains(
+                                "AspectRatioFrameLayout.RESIZE_MODE_FIT")
+                        && !main.contains("RESIZE_MODE_ZOOM")
+                        && !main.contains("RESIZE_MODE_FILL"));
+        check("Vidéo: sous-titres remontés plein écran + aperçu",
+                player.contains("setBottomPaddingFraction(")
+                        && main.contains("setBottomPaddingFraction(")
+                        && player.contains(
+                                "VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION")
+                        && main.contains(
+                                "VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION"));
+        check("Vidéo: timeout contrôles + masquage au toucher",
+                player.contains("setControllerShowTimeoutMs(")
+                        && player.contains(
+                                "VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS")
+                        && player.contains(
+                                "setControllerHideOnTouch(true)"));
+    }
+
 }

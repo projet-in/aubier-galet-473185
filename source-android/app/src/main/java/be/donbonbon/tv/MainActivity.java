@@ -75,7 +75,9 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.SubtitleView;
 
 /**
  * Donbonbon TV — lecteur IPTV pour les sources légales de l'utilisateur.
@@ -1043,6 +1045,17 @@ public class MainActivity extends Activity {
         });
         previewView = new PlayerView(this);
         previewView.setUseController(false);
+        // Cadrage FIT explicite (VideoLayout) : aperçu sans
+        // zoom/recadrage, bas de l'image (sous-titres
+        // incrustés) jamais rogné ; sous-titres de piste
+        // remontés comme en plein écran.
+        previewView.setResizeMode(
+                AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        SubtitleView previewSubtitles = previewView.getSubtitleView();
+        if (previewSubtitles != null) {
+            previewSubtitles.setBottomPaddingFraction(
+                    VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+        }
         previewView.setFocusable(false);
         previewView.setClickable(false);
         previewView.setBackgroundColor(0xFF000000);
