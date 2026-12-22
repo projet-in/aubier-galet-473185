@@ -195,7 +195,9 @@ header .row,header .tabs{display:none}
 .headIcons{display:flex;gap:6px;flex:0 0 auto}
 .headIcons button{width:38px;height:38px;padding:0;font-size:17px;border-radius:10px;background:var(--card2)}
 body.searchOpen #btnSearchToggle{background:var(--acc);color:#fff}
-main{padding:10px 10px calc(94px + env(safe-area-inset-bottom));max-width:none}
+/* 1.6.15 : réserve basse = hauteur barre (76px + zone sûre) + 16px,
+   le contenu défile entièrement au-dessus de la navigation. */
+main{padding:10px 10px calc(92px + max(env(safe-area-inset-bottom,0px),20px));max-width:none}
 .chips{flex-wrap:nowrap;overflow-x:auto;margin-bottom:8px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
 .chips button{flex:0 0 auto;padding:6px 12px;font-size:13px}
@@ -209,7 +211,7 @@ body.searchOpen .filters input[type=search]{display:block}
 /* Films/Séries : plus de hero fixe pendant la navigation dans les
    rangées ; le détail s'ouvre en feuille basse au toucher d'une affiche. */
 #vodHero{display:none}
-body.heroOpen #vodHero{display:flex;position:fixed;left:8px;right:8px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:45;padding:12px;gap:12px;box-shadow:0 10px 34px rgba(0,0,0,.6)}
+body.heroOpen #vodHero{display:flex;position:fixed;left:8px;right:8px;bottom:calc(84px + max(env(safe-area-inset-bottom,0px),20px));z-index:45;padding:12px;gap:12px;box-shadow:0 10px 34px rgba(0,0,0,.6)}
 .heroPoster,.heroPh{width:76px;height:114px}
 .heroPh{font-size:34px}
 .heroTitle{font-size:17px;padding-right:36px}
@@ -235,8 +237,12 @@ li.item img,li.item .ph{width:44px;height:44px}
 li.item .t{font-size:15px}
 li.item .s{font-size:12px}
 .modal{z-index:70}
-#bottomNav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:55;background:rgba(24,18,13,.98);border-top:1px solid #3a2e23;padding:6px 6px calc(6px + env(safe-area-inset-bottom));gap:4px}
-#bottomNav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 2px 5px;background:transparent;border-radius:12px;font-size:11.5px;font-weight:600;color:var(--mut)}
+.sheet{padding-bottom:calc(18px + max(env(safe-area-inset-bottom,0px),20px))}
+/* 1.6.15 : icônes au-dessus de la zone système (barre gestuelle/
+   boutons) : safe-area + marge 12px, plancher 20px quand le
+   navigateur rapporte 0 (Android) ; fond prolongé jusqu'au bord. */
+#bottomNav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:55;background:rgba(24,18,13,.98);border-top:1px solid #3a2e23;padding:8px 8px calc(12px + max(env(safe-area-inset-bottom,0px),20px));gap:4px}
+#bottomNav button{flex:1;min-height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 2px;background:transparent;border-radius:12px;font-size:12px;font-weight:600;color:var(--mut)}
 #bottomNav button .ic{font-size:20px;line-height:1}
 #bottomNav button.on{background:var(--card2);color:var(--acc2)}
 }
@@ -305,7 +311,7 @@ main{max-width:none;padding:12px 28px 64px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.14</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.15</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -3357,7 +3363,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=13",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=15",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
