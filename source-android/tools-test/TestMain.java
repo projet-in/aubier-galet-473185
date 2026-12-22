@@ -23,6 +23,7 @@ import be.donbonbon.tv.SourceImport;
 import be.donbonbon.tv.SeriesSeasons;
 import be.donbonbon.tv.UpdateChecker;
 import be.donbonbon.tv.VideoLayout;
+import be.donbonbon.tv.SafeStartup;
 import be.donbonbon.tv.XtreamUrls;
 
 import java.io.ByteArrayInputStream;
@@ -82,6 +83,7 @@ public class TestMain {
         testMixedJsonTypes();
         testAuthSimulation1613();
         testVideoLayout();
+        testSafeStartupBoitier1618();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -3064,6 +3066,110 @@ public class TestMain {
         check("Import: type inconnu refusé",
                 importFails("{\"url\":\"https://exemple.invalid\","
                         + "\"type\":\"autre\"}"));
+        // --- Modèle txt livré (donbonbon-source.txt, 1.6.19) ---
+        String modeleExact = "# Donbonbon TV - source a importer "
+                + "depuis la cle USB\n"
+                + "# Remplis les lignes ci-dessous, enregistre, puis "
+                + "mets ce fichier\n"
+                + "# a la racine de la cle USB, a cote de "
+                + "DonbonbonTV.apk.\n"
+                + "# Ne mets les identifiants que si ton serveur les "
+                + "demande.\n\n"
+                + "nom=Mon serveur\n"
+                + "url=http://adresse-du-serveur:port\n"
+                + "utiliser_identifiants=non\n"
+                + "identifiant=\n"
+                + "mot_de_passe=\n";
+        java.util.List<SourceImport.Imported> txtModele =
+                SourceImport.parse(modeleExact);
+        check("Import txt: modèle exact sans identifiants = xtream",
+                txtModele.size() == 1
+                        && "Mon serveur".equals(txtModele.get(0).name)
+                        && "xtream".equals(txtModele.get(0).type)
+                        && !txtModele.get(0).useCredentials
+                        && txtModele.get(0).username.isEmpty()
+                        && txtModele.get(0).password.isEmpty());
+        java.util.List<SourceImport.Imported> txtXtream =
+                SourceImport.parse("nom=Maison\ntype=xtream\n"
+                        + "url=https://exemple.invalid:8080\n"
+                        + "utiliser_identifiants=oui\n"
+                        + "identifiant=u\nmot_de_passe=p\n");
+        check("Import txt: Xtream type explicite + identifiants oui",
+                txtXtream.size() == 1
+                        && "xtream".equals(txtXtream.get(0).type)
+                        && txtXtream.get(0).useCredentials
+                        && "u".equals(txtXtream.get(0).username)
+                        && "p".equals(txtXtream.get(0).password));
+        java.util.List<SourceImport.Imported> txtM3u =
+                SourceImport.parse("nom=Playlist\n"
+                        + "url=https://exemple.invalid/liste.m3u8?x=1\n"
+                        + "utiliser_identifiants=non\n"
+                        + "identifiant=u\nmot_de_passe=p\n");
+        check("Import txt: .m3u8 déduit m3u, identifiants non effacés",
+                "m3u".equals(txtM3u.get(0).type)
+                        && !txtM3u.get(0).useCredentials
+                        && txtM3u.get(0).username.isEmpty()
+                        && txtM3u.get(0).password.isEmpty());
+        java.util.List<SourceImport.Imported> txtM3uCred =
+                SourceImport.parse(
+                        "url=https://exemple.invalid/liste.m3u\n"
+                                + "utiliser_identifiants=oui\n"
+                                + "identifiant=u\nmot_de_passe=p\n");
+        check("Import txt: identifiants oui mais .m3u = m3u",
+                "m3u".equals(txtM3uCred.get(0).type)
+                        && txtM3uCred.get(0).useCredentials);
+        java.util.List<SourceImport.Imported> txtAlias =
+                SourceImport.parse("name=Alias\n"
+                        + "server=https://exemple.invalid\n"
+                        + "useCredentials=true\nusername=u\n"
+                        + "password=p\n");
+        check("Import txt: alias EN acceptés",
+                "Alias".equals(txtAlias.get(0).name)
+                        && "xtream".equals(txtAlias.get(0).type)
+                        && txtAlias.get(0).useCredentials);
+        java.util.List<SourceImport.Imported> txtMulti =
+                SourceImport.parse("nom=Un\n"
+                        + "url=https://exemple.invalid:8080\n"
+                        + "utiliser_identifiants=non\n---\n"
+                        + "nom=Deux\ntype=m3u\n"
+                        + "url=https://exemple.invalid/sans-extension\n"
+                        + "utiliser_identifiants=non\n[source]\n"
+                        + "nom=Trois\n"
+                        + "url=https://exemple.invalid/liste.m3u\n");
+        check("Import txt: sources multiples --- et [source]",
+                txtMulti.size() == 3
+                        && "xtream".equals(txtMulti.get(0).type)
+                        && "m3u".equals(txtMulti.get(1).type)
+                        && "Trois".equals(txtMulti.get(2).name)
+                        && "m3u".equals(txtMulti.get(2).type));
+        check("Import txt: identifiants oui incomplets refusés",
+                importFails("url=https://exemple.invalid\n"
+                        + "utiliser_identifiants=oui\nidentifiant=u\n"));
+        check("Import txt: url manquante refusée",
+                importFails("nom=Sans adresse\n"
+                        + "utiliser_identifiants=non\n"));
+        check("Import txt: ligne sans = refusée, sans recopier",
+                importFails("nom=X\nligne libre\n"
+                        + "url=https://exemple.invalid\n"));
+        check("Import txt: oui/non invalide refusé",
+                importFails("url=https://exemple.invalid\n"
+                        + "utiliser_identifiants=peut-etre\n"));
+        check("Import txt: type inconnu refusé",
+                importFails("type=autre\n"
+                        + "url=https://exemple.invalid\n"));
+        check("Import txt: commentaires seuls refusés",
+                importFails("# rien\n# que des commentaires\n"));
+        String secretMsg = "";
+        try {
+            SourceImport.parse("url=https://exemple.invalid\n"
+                    + "utiliser_identifiants=oui\n"
+                    + "identifiant=SECRET_U\n");
+        } catch (IllegalArgumentException e) {
+            secretMsg = e.getMessage();
+        }
+        check("Import txt: erreur sanitisée sans valeur recopiée",
+                !secretMsg.isEmpty() && !secretMsg.contains("SECRET_U")
+                        && !secretMsg.contains("exemple.invalid"));
         String main = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
         String audio = java.nio.file.Files.readString(java.nio.file.Path.of(
@@ -3071,7 +3177,21 @@ public class TestMain {
         check("Import: bouton USB/fichier écran accueil + Mes sources",
                 main.contains("Importer depuis USB/fichier")
                         && main.contains("REQ_IMPORT")
-                        && main.contains("SourceImport.parse(json)"));
+                        && main.contains("SourceImport.parse(content)"));
+        check("Import 1.6.19: bouton haut formulaire Ajouter (M3U ou Xtream)",
+                main.contains("Importer depuis USB/fichier (M3U ou Xtream)")
+                        && main.contains("showImportSourcePicker()"));
+        check("Import 1.6.19: sélecteur interne USB + repli système",
+                main.contains("scanStorageFiles(")
+                        && main.contains("\"/storage\"")
+                        && main.contains("\"/mnt/media_rw\"")
+                        && main.contains("getExternalFilesDirs(null)")
+                        && main.contains("donbonbon-source.txt")
+                        && main.contains("donbonbon-source.json")
+                        && main.contains("launchDocumentPicker(")
+                        && main.contains("ACTION_OPEN_DOCUMENT")
+                        && main.contains("showM3uFilePicker()")
+                        && main.contains("Fichier de source introuvable"));
         check("Décodeur: FFmpeg préféré en décodage boîtier, repli sinon",
                 audio.contains("EXTENSION_RENDERER_MODE_PREFER")
                         && audio.contains("EXTENSION_RENDERER_MODE_ON")
@@ -3465,10 +3585,10 @@ public class TestMain {
                         "app/src/main/java/be/donbonbon/tv/"
                                 + "XtreamClient.java"));
         check("Démarrage 1.6.13 smartphone séquentiel sans reprise",
-                main.contains("phoneSafeStartup = isPhoneLayout()")
+                main.contains("safeStartup = isSafeStartup()")
                         && main.contains("!hadCatalog "
-                                + "&& !phoneSafeStartup")
-                        && main.contains("phoneSafeStartup ? 1")
+                                + "&& !safeStartup")
+                        && main.contains("catalogParallelism(")
                         && xtream.contains("parallelism=1"));
         check("Démarrage 1.6.13 défenses connexion/UI/journal",
                 main.contains("progression-connexion")
@@ -3521,4 +3641,106 @@ public class TestMain {
                                 "setControllerHideOnTouch(true)"));
     }
 
+    // Boîtier faible 1.6.18 : connexion simulée Formuler-like
+    // (leanback/TV/sans tactile/compact/léger), repli sûr
+    // séquentiel sans cache affiché, FFmpeg lecture seule.
+    private static void testSafeStartupBoitier1618() throws Exception {
+        check("Boîtier 1.6.18: Formuler-like = démarrage sûr",
+                SafeStartup.safeStartup(false, true, true, true,
+                        true, true));
+        check("Boîtier 1.6.18: chaque signal douteux suffit",
+                SafeStartup.safeStartup(true, false, false, false,
+                        false, false)
+                        && SafeStartup.safeStartup(false, true,
+                                false, false, false, false)
+                        && SafeStartup.safeStartup(false, false,
+                                true, false, false, false)
+                        && SafeStartup.safeStartup(false, false,
+                                false, true, false, false)
+                        && SafeStartup.safeStartup(false, false,
+                                false, false, true, false)
+                        && SafeStartup.safeStartup(false, false,
+                                false, false, false, true));
+        check("Boîtier 1.6.18: tablette tactile non légère seule rapide",
+                !SafeStartup.safeStartup(false, false, false,
+                        false, false, false));
+        check("Boîtier 1.6.18: séquentiel + bloquant + cache non affiché",
+                SafeStartup.catalogParallelism(true, 3) == 1
+                        && SafeStartup.catalogParallelism(false, 3) == 3
+                        && SafeStartup.blockingFromStart(true, false)
+                        && !SafeStartup
+                                .cacheShownBeforeConnection(true)
+                        && SafeStartup
+                                .cacheShownBeforeConnection(false));
+        // Connexion simulée boîtier faible : auth d'abord,
+        // catalogue seulement après, jamais l'inverse ; échec
+        // auth = aucun catalogue (comme smartphone 1.6.13).
+        java.util.List<String> order = new java.util.ArrayList<>();
+        String ok = SourceConnection.connectThenLoad(
+                () -> {
+                    order.add("auth");
+                    return new SourceConnection.Info("ok", 1);
+                },
+                info -> order.add("connecte"),
+                () -> {
+                    order.add("catalogue-sequentiel");
+                    return "pret";
+                });
+        check("Boîtier 1.6.18: connexion simulée avant catalogue",
+                "pret".equals(ok)
+                        && order.equals(java.util.List.of("auth",
+                                "connecte",
+                                "catalogue-sequentiel")));
+        order.clear();
+        try {
+            SourceConnection.connectThenLoad(
+                    () -> {
+                        order.add("auth");
+                        throw new SourceConnection.Failure(
+                                SourceConnection.Category.UNREACHABLE,
+                                "injoignable", -1, 10, 3);
+                    },
+                    info -> order.add("connecte"),
+                    () -> {
+                        order.add("catalogue");
+                        return "x";
+                    });
+            check("Boîtier 1.6.18: échec auth levé", false);
+        } catch (SourceConnection.Failure e) {
+            check("Boîtier 1.6.18: échec auth = aucun catalogue",
+                    order.equals(java.util.List.of("auth")));
+        }
+        // Structure : aucun FFmpeg/lecteur au démarrage ni à la
+        // connexion, défenses Throwable, journal sanitisé.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String audio = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerAudio.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        check("Boîtier 1.6.18: MainActivity sans référence FFmpeg",
+                !main.contains("FfmpegLibrary")
+                        && !main.contains("loadLibrary"));
+        check("Boîtier 1.6.18: lecteur seulement aperçu/plein écran",
+                main.contains("previewPlayer = PlayerAudio.newPlayer")
+                        && player.contains("player = PlayerAudio.newPlayer")
+                        && audio.contains("ffmpegAvailable()")
+                        && audio.contains("EXTENSION_RENDERER_MODE_OFF"));
+        check("Boîtier 1.6.18: aperçu bloqué pendant chargement",
+                main.contains("if (!loadGate.previewAllowed()) return;"));
+        check("Boîtier 1.6.18: défenses Throwable connexion/lecture",
+                main.contains("journalStartup(\"apercu-lecture\"")
+                        && main.contains("journalStartup(\"ouverture-lecture\"")
+                        && main.contains("journalStartup(\"insets-barres-systeme\"")
+                        && main.contains("journalStartup(\"reconnexion-section\"")
+                        && player.contains("demarrage lecture impossible"));
+        check("Boîtier 1.6.18: journal mode sanitisé sans URL",
+                main.contains("demarrage-connexion mode=")
+                        && main.contains("sur-sequentiel-sans-cache-affiche"));
+        check("Boîtier 1.6.18: MAJ différée pendant arrière-plan",
+                main.contains("loadGate.isBackground()"));
+    }
 }

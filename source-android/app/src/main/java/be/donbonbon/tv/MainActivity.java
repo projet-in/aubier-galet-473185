@@ -386,7 +386,13 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         installCrashJournal();
-        posterPolicy = detectPosterPolicy();
+        try {
+            posterPolicy = detectPosterPolicy();
+        } catch (Throwable e) {
+            // Détection impossible = doute = appareil faible.
+            posterPolicy = PosterPolicy.light();
+            journalStartup("detection-appareil", e);
+        }
         logoCache = new LruCache<String, Bitmap>(
                 posterPolicy.memoryCacheBytes) {
             @Override
@@ -416,12 +422,26 @@ public class MainActivity extends Activity {
                     }
                     if (!executor.isShutdown()) executor.execute(task);
                 });
-        store = new Store(this);
-        catalogCache = new CatalogCache(this);
-        sortFilms = store.catalogSort("films");
-        sortSeries = store.catalogSort("series");
-        yearFilms = store.catalogYear("films");
-        yearSeries = store.catalogYear("series");
+        try {
+            store = new Store(this);
+            catalogCache = new CatalogCache(this);
+            sortFilms = store.catalogSort("films");
+            sortSeries = store.catalogSort("series");
+            yearFilms = store.catalogYear("films");
+            yearSeries = store.catalogYear("series");
+        } catch (Throwable e) {
+            // Préférences/cache illisibles : valeurs par défaut,
+            // jamais de fermeture au démarrage (boîtier faible).
+            journalStartup("init-stockage", e);
+            if (store == null) {
+                try { store = new Store(this); }
+                catch (Throwable ignored) {}
+            }
+            if (catalogCache == null) {
+                try { catalogCache = new CatalogCache(this); }
+                catch (Throwable ignored) {}
+            }
+        }
         try {
             buildUi();
         } catch (Throwable e) {
@@ -509,10 +529,14 @@ public class MainActivity extends Activity {
         }
         // Retour des réglages « installer des apps inconnues » :
         // si l'autorisation vient d'être accordée, lancer l'installeur.
-        if (pendingUpdateApk != null && canInstallPackages()) {
-            File apk = pendingUpdateApk;
-            pendingUpdateApk = null;
-            launchUpdateInstaller(apk);
+        try {
+            if (pendingUpdateApk != null && canInstallPackages()) {
+                File apk = pendingUpdateApk;
+                pendingUpdateApk = null;
+                launchUpdateInstaller(apk);
+            }
+        } catch (Throwable e) {
+            journalStartup("reprise-installeur", e);
         }
     }
 
@@ -523,7 +547,8 @@ public class MainActivity extends Activity {
         // que l'écran n'est plus au premier plan (plein écran,
         // dialogue système, autre app). Il repart au retour via
         // refreshList() dans onResume(), après le délai anti-rebond.
-        stopPreview();
+        try { stopPreview(); }
+        catch (Throwable e) { journalStartup("pause-apercu", e); }
         super.onPause();
     }
 
@@ -554,12 +579,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        stopCatalogTicker();
-        if (logoIo != null) logoIo.shutdownNow();
-        stopPreview();
-        if (previewPlayer != null) {
-            previewPlayer.release();
-            previewPlayer = null;
+        try {
+            stopCatalogTicker();
+            if (logoIo != null) logoIo.shutdownNow();
+            stopPreview();
+            if (previewPlayer != null) {
+                previewPlayer.release();
+                previewPlayer = null;
+            }
+        } catch (Throwable ignored) {
         }
         super.onDestroy();
     }
@@ -576,6 +604,12 @@ public class MainActivity extends Activity {
                 // jamais le message (peut contenir URL/identifiant).
                 StringBuilder msg = new StringBuilder(error == null
                         ? "?" : error.getClass().getName());
+                if (error != null && error.getCause() != null
+                        && error.getCause() != error) {
+                    msg.append("\ncause=")
+                            .append(error.getCause().getClass()
+                                    .getName());
+                }
                 if (error != null) {
                     int frames = 0;
                     for (StackTraceElement frame
@@ -652,6 +686,15 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        try {
+            onConfigurationChangedInternal(newConfig);
+        } catch (Throwable e) {
+            journalStartup("changement-configuration", e);
+        }
+    }
+
+    private void onConfigurationChangedInternal(
+            Configuration newConfig) {
         // Rotation sans recréation (configChanges du manifeste) :
         // basculer liste/aperçu côte à côte ou empilés.
         // Passage en paysage TV compact sur appareil faible :
@@ -1049,12 +1092,17 @@ public class MainActivity extends Activity {
         // zoom/recadrage, bas de l'image (sous-titres
         // incrustés) jamais rogné ; sous-titres de piste
         // remontés comme en plein écran.
-        previewView.setResizeMode(
-                AspectRatioFrameLayout.RESIZE_MODE_FIT);
-        SubtitleView previewSubtitles = previewView.getSubtitleView();
-        if (previewSubtitles != null) {
-            previewSubtitles.setBottomPaddingFraction(
-                    VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+        try {
+            previewView.setResizeMode(
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            SubtitleView previewSubtitles =
+                    previewView.getSubtitleView();
+            if (previewSubtitles != null) {
+                previewSubtitles.setBottomPaddingFraction(
+                        VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+            }
+        } catch (Throwable e) {
+            journalStartup("apercu-cadrage-fit", e);
         }
         previewView.setFocusable(false);
         previewView.setClickable(false);
@@ -1282,6 +1330,17 @@ public class MainActivity extends Activity {
      */
     private void installSystemBarInsets(final View root,
                                         final int basePaddingPx) {
+        try {
+            installSystemBarInsetsInternal(root, basePaddingPx);
+        } catch (Throwable e) {
+            // Insets impossibles (boîtier exotique) : mise en
+            // page d'origine conservée, jamais de plantage.
+            journalStartup("insets-barres-systeme", e);
+        }
+    }
+
+    private void installSystemBarInsetsInternal(final View root,
+                                        final int basePaddingPx) {
         Configuration c = getResources().getConfiguration();
         boolean leanback = getPackageManager().hasSystemFeature(
                 PackageManager.FEATURE_LEANBACK);
@@ -1305,6 +1364,7 @@ public class MainActivity extends Activity {
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
         root.setOnApplyWindowInsetsListener((v, insets) -> {
+          try {
             int left, top, right, bottom;
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(
@@ -1329,6 +1389,9 @@ public class MainActivity extends Activity {
                             basePaddingPx, right),
                     PhoneLayout.contentPaddingPx(true,
                             basePaddingPx, bottom));
+          } catch (Throwable e) {
+            journalStartup("insets-appliques", e);
+          }
             return insets;
         });
         root.requestApplyInsets();
@@ -2917,6 +2980,32 @@ public class MainActivity extends Activity {
         refreshList();
     }
 
+    /** Démarrage sûr (SafeStartup) : smartphone, boîtier/TV,
+     *  écran compact ou mode léger = bloquant, séquentiel,
+     *  sans reprise cache affichée, aucun lecteur/natif avant
+     *  la fin du catalogue. Détection en échec = sûr. */
+    private boolean isSafeStartup() {
+        try {
+            Configuration c = getResources().getConfiguration();
+            boolean leanback = getPackageManager()
+                    .hasSystemFeature(
+                            PackageManager.FEATURE_LEANBACK);
+            boolean television = (c.uiMode
+                    & Configuration.UI_MODE_TYPE_MASK)
+                    == Configuration.UI_MODE_TYPE_TELEVISION;
+            boolean notouch = c.touchscreen
+                    == Configuration.TOUCHSCREEN_NOTOUCH;
+            boolean compact = CatalogLayout.forScreen(
+                    c.screenWidthDp, c.screenHeightDp).compact;
+            return SafeStartup.safeStartup(isPhoneLayout(),
+                    leanback, television, notouch, compact,
+                    posterPolicy != null && posterPolicy.light);
+        } catch (Throwable e) {
+            journalStartup("detection-demarrage-sur", e);
+            return true;
+        }
+    }
+
     private String loadingSourceId = null;
 
     private void loadActiveSource() {
@@ -2950,14 +3039,16 @@ public class MainActivity extends Activity {
         // bloquant inchangé. Aucune session Xtream n'est
         // maintenue app fermée : la reconnexion a toujours lieu,
         // simplement en arrière-plan quand le cache le permet.
-        // 1.6.13 smartphone : retour au démarrage 1.6.10 qui
-        // fonctionnait (bloquant, aucune reprise cache affichée,
-        // catalogue séquentiel). La reprise rapide 1.6.11 et le
-        // parallélisme 1.6.12 sont les régressions suspectées du
-        // crash immédiat (pic mémoire cache + 2e catalogue).
-        // Boîtier/TV : reprise rapide et parallèle conservés.
-        final boolean phoneSafeStartup = isPhoneLayout();
-        final int generation = hadCatalog || phoneSafeStartup
+        // 1.6.18 : le repli sûr smartphone 1.6.13 (bloquant,
+        // aucune reprise cache affichée, catalogue séquentiel)
+        // s'applique aussi au boîtier/TV et à tout appareil
+        // faible ou douteux (SafeStartup) : le Formuler Z10 SE
+        // plantait à la connexion en gardant reprise cache
+        // affichée + catalogue parallèle (deux catalogues en
+        // mémoire, 2 Go). Seule une tablette tactile non
+        // légère garde reprise rapide + parallélisme.
+        final boolean safeStartup = isSafeStartup();
+        final int generation = hadCatalog || safeStartup
                 ? loadGate.begin(true)
                 : loadGate.beginBackground(false);
         forceSectionRefresh = false;
@@ -2969,11 +3060,16 @@ public class MainActivity extends Activity {
             catalogLive[i].reset();
             catalogErrorDetail[i] = "";
         }
+        journalCatalog("demarrage-connexion mode="
+                + (safeStartup ? "sur-sequentiel-sans-cache-affiche"
+                        : "rapide-cache-parallele")
+                + " type=" + (FreeSource.isFreeType(source.type)
+                        ? "gratuit" : source.type));
         beginConnectionPhase(FreeSource.isFreeType(source.type)
                 ? "gratuit" : source.type);
         startCatalogTicker();
         renderBlockingOverlay("");
-        setLoading(true, hadCatalog || phoneSafeStartup ? "Connexion à la source…"
+        setLoading(true, hadCatalog || safeStartup ? "Connexion à la source…"
                 : "Lecture du catalogue local…");
         io.execute(() -> {
             // Cache local chiffré, lu avant toute requête réseau :
@@ -2985,7 +3081,7 @@ public class MainActivity extends Activity {
             // On attend l'application sur le fil principal avant
             // de lancer le réseau (ordre d'affichage garanti).
             try {
-            if (!hadCatalog && !phoneSafeStartup) {
+            if (!hadCatalog && !safeStartup) {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
                 CatalogCacheCodec.Snapshot cached = catalogCache == null
@@ -3148,9 +3244,11 @@ public class MainActivity extends Activity {
                                             () -> !loadGate.isCurrent(
                                                     generation),
                                             catalogFetchListener,
-                                            phoneSafeStartup ? 1
-                                                    : XtreamClient
-                                                            .PARALLEL_REQUESTS));
+                                            SafeStartup
+                                                    .catalogParallelism(
+                                                            safeStartup,
+                                                            XtreamClient
+                                                                    .PARALLEL_REQUESTS)));
                     newLive = r.live;
                     // Échec Films/Séries : repli (cache/ancien)
                     // conservé, réessai à l'ouverture de l'onglet.
@@ -3742,8 +3840,18 @@ public class MainActivity extends Activity {
                 showConnectionFailureDialog(e, true, retry);
             });
             return false;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            journalStartup("reconnexion-section", e);
             connectionPhase = false;
+            runOnUiThread(() -> {
+                try {
+                    if (!loadGate.isCurrent(gen)) return;
+                    vodCatalogLoading = false;
+                    seriesCatalogLoading = false;
+                    genericLoading = false;
+                    finishCatalogBlocking(gen);
+                } catch (Throwable ignored) {}
+            });
             return false;
         }
     }
@@ -4955,7 +5063,8 @@ public class MainActivity extends Activity {
      */
     private void checkForUpdate(final boolean manual) {
         if (updateChecking) return;
-        if (!manual && loadGate.isBlocking()) {
+        if (!manual && (loadGate.isBlocking()
+                || loadGate.isBackground())) {
             // Pas de dialogue pendant l'écran bloquant : après.
             pendingUpdateCheck = true;
             return;
@@ -4983,8 +5092,12 @@ public class MainActivity extends Activity {
                 if (release == null) {
                     failure = new java.io.IOException("Réponse illisible");
                 }
-            } catch (Exception e) {
-                failure = e;
+            } catch (Throwable e) {
+                failure = e instanceof Exception
+                        ? (Exception) e
+                        : new java.io.IOException(
+                                "vérification impossible");
+                journalStartup("verification-maj", e);
             }
             final UpdateChecker.Release found = release;
             final Exception error = failure;
@@ -5073,8 +5186,11 @@ public class MainActivity extends Activity {
                             label.setText("Téléchargement de la version "
                                     + release.version + "… " + percent + " %");
                         }));
-            } catch (Exception e) {
-                failure = e;
+            } catch (Throwable e) {
+                failure = e instanceof Exception ? (Exception) e
+                        : new java.io.IOException(
+                                "téléchargement impossible");
+                journalStartup("telechargement-maj", e);
             }
             final File downloaded = apk;
             final Exception error = failure;
@@ -5404,6 +5520,28 @@ public class MainActivity extends Activity {
         form.setBackgroundColor(BG);
         scroll.addView(form);
 
+        // Import USB/fichier en haut du formulaire d'ajout, quel
+        // que soit le type choisi ensuite (M3U ou Xtream) : le
+        // fichier pré-enregistré évite la saisie à la télécommande.
+        final AlertDialog[] sourceDialogHolder = new AlertDialog[1];
+        if (!editing) {
+            Button importBtn = makeButton(
+                    "Importer depuis USB/fichier (M3U ou Xtream)");
+            importBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            importBtn.setOnClickListener(v -> {
+                if (sourceDialogHolder[0] != null) {
+                    sourceDialogHolder[0].dismiss();
+                }
+                showImportSourcePicker();
+            });
+            form.addView(importBtn);
+            form.addView(makeLabel(
+                    "Ou remplis le formulaire ci-dessous à la main.",
+                    13, MUTED));
+        }
+
         form.addView(makeLabel("Type de source", 15, TEXT));
         RadioGroup typeGroup = new RadioGroup(this);
         typeGroup.setOrientation(RadioGroup.HORIZONTAL);
@@ -5486,12 +5624,7 @@ public class MainActivity extends Activity {
         pasteBtn.setOnClickListener(v -> showPasteDialog());
         m3uButtons.addView(pasteBtn);
         Button fileBtn = makeButton("Fichier local…");
-        fileBtn.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.setType("*/*");
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(intent, REQ_FILE);
-        });
+        fileBtn.setOnClickListener(v -> showM3uFilePicker());
         m3uButtons.addView(fileBtn);
         m3uSection.addView(m3uButtons);
         form.addView(m3uSection);
@@ -5528,7 +5661,7 @@ public class MainActivity extends Activity {
                         + "Elles ne sont envoyées qu'au serveur que tu indiques ici.",
                 13, MUTED));
 
-        new AlertDialog.Builder(this)
+        AlertDialog sourceDialog = new AlertDialog.Builder(this)
                 .setTitle(editing ? "Modifier la source" : "Ajouter une source")
                 .setView(scroll)
                 .setPositiveButton(editing ? "Enregistrer" : "Ajouter", (dialog, which) -> {
@@ -5625,7 +5758,9 @@ public class MainActivity extends Activity {
                   }
                 })
                 .setNegativeButton("Annuler", null)
-                .show();
+                .create();
+        sourceDialogHolder[0] = sourceDialog;
+        sourceDialog.show();
     }
 
     private void showPasteDialog() {
@@ -5660,34 +5795,309 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Import d'une source pré-enregistrée depuis un fichier JSON
-     *  séparé (clé USB…), choisi par l'utilisateur : aucun scan
-     *  automatique, aucune permission de stockage large. Le fichier
-     *  rempli peut contenir des identifiants : il n'est ni inclus
-     *  dans l'APK, ni journalisé, ni recopié ailleurs ; les sources
-     *  importées rejoignent le stockage chiffré de l'appareil. */
+    /** Import d'une source pré-enregistrée depuis un fichier
+     *  séparé (clé USB…) : donbonbon-source.txt (modèle clé=valeur)
+     *  ou .json. Sélecteur interne d'abord : scan des volumes
+     *  USB/stockage et liste navigable à la télécommande, car le
+     *  sélecteur système ACTION_OPEN_DOCUMENT est absent ou
+     *  inutilisable sur certains boîtiers (Formuler). Repli sur le
+     *  sélecteur système si rien n'est détecté. Le fichier rempli
+     *  peut contenir des identifiants : jamais inclus dans l'APK,
+     *  ni journalisé ; les sources importées rejoignent le
+     *  stockage chiffré de l'appareil, puis connexion. */
     private void showImportSourcePicker() {
         stopPreview();
+        io.execute(() -> {
+            List<File> files = scanStorageFiles(
+                    new String[]{"donbonbon-source.txt",
+                            "donbonbon-source.json"},
+                    new String[]{".txt", ".json"});
+            runOnUiThread(() -> showStorageFilePicker(
+                    "Importer depuis USB/fichier",
+                    "Fichier de source introuvable : aucune clé USB "
+                            + "détectée, ou aucun "
+                            + "donbonbon-source.txt/.json à sa racine. "
+                            + "Branche la clé avec le fichier à la "
+                            + "racine, puis « Réessayer », ou choisis "
+                            + "le fichier manuellement. S'il contient "
+                            + "tes identifiants, garde-le privé.",
+                    files, REQ_IMPORT,
+                    this::showImportSourcePicker,
+                    this::readImportFile));
+        });
+    }
+
+    /** Playlist M3U locale : même sélecteur interne (scan USB/
+     *  stockage, télécommande), même repli système. */
+    private void showM3uFilePicker() {
+        io.execute(() -> {
+            List<File> files = scanStorageFiles(new String[0],
+                    new String[]{".m3u", ".m3u8"});
+            runOnUiThread(() -> showStorageFilePicker(
+                    "Playlist M3U locale",
+                    "Aucune playlist .m3u/.m3u8 détectée sur la clé "
+                            + "USB ou le stockage. Branche la clé, "
+                            + "puis « Réessayer », ou choisis le "
+                            + "fichier manuellement.",
+                    files, REQ_FILE,
+                    this::showM3uFilePicker,
+                    this::readM3uFile));
+        });
+    }
+
+    /** Liste de fichiers navigable au D-pad (ListView du dialogue,
+     *  focus demandé) + repli sélecteur système. */
+    private void showStorageFilePicker(
+            String title, String emptyMessage, List<File> files,
+            int requestCode, Runnable retry,
+            java.util.function.Consumer<File> onPick) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setPositiveButton("Choisir un fichier…",
+                        (d, w) -> launchDocumentPicker(requestCode))
+                .setNeutralButton("Réessayer", (d, w) -> retry.run())
+                .setNegativeButton("Annuler", null);
+        if (files.isEmpty()) {
+            builder.setMessage(emptyMessage);
+        } else {
+            String[] labels = new String[files.size()];
+            for (int i = 0; i < files.size(); i++) {
+                File f = files.get(i);
+                String parent = f.getParent();
+                labels[i] = (f.getName().toLowerCase(java.util.Locale.ROOT)
+                        .startsWith("donbonbon-source") ? "★ " : "")
+                        + f.getName()
+                        + (parent == null ? "" : "\n" + parent);
+            }
+            builder.setItems(labels,
+                    (dialog, which) -> onPick.accept(files.get(which)));
+        }
+        AlertDialog dialog = builder.create();
+        dialog.show();
+        if (dialog.getListView() != null) {
+            dialog.getListView().requestFocus();
+            dialog.getListView().setSelection(0);
+        }
+    }
+
+    /** Repli sélecteur système ; absent sur certains boîtiers :
+     *  erreur claire plutôt qu'un plantage ou un écran vide. */
+    private void launchDocumentPicker(int requestCode) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.setType("*/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent, requestCode);
+        } catch (Exception e) {
+            showErrorDialog("Sélecteur de fichiers indisponible",
+                    "Le sélecteur de fichiers système est absent ou "
+                            + "inutilisable sur cet appareil. Branche "
+                            + "la clé USB avec donbonbon-source.txt "
+                            + "(ou la playlist .m3u) à la racine : "
+                            + "l'application la détecte elle-même "
+                            + "avec « Réessayer ».");
+        }
+    }
+
+    /** Scan borné des volumes montés : /storage/*, /mnt/media_rw/*,
+     *  stockage externe principal et répertoires externes de l'app
+     *  (dont on remonte à la racine du volume, ex. clé USB).
+     *  Racine + un niveau de sous-dossiers, fichiers préférés
+     *  d'abord. Aucune permission de stockage large demandée :
+     *  un volume illisible est simplement ignoré ici, puis le
+     *  repli système prend le relais. */
+    private List<File> scanStorageFiles(String[] preferredNames,
+                                        String[] extensions) {
+        java.util.LinkedHashSet<String> rootPaths =
+                new java.util.LinkedHashSet<>();
+        addVolumeChildren(rootPaths, new File("/storage"));
+        addVolumeChildren(rootPaths, new File("/mnt/media_rw"));
+        addRootPath(rootPaths, new File("/mnt/usb"));
+        try {
+            addRootPath(rootPaths,
+                    android.os.Environment.getExternalStorageDirectory());
+        } catch (Exception ignored) {}
+        try {
+            File[] externalDirs = getExternalFilesDirs(null);
+            if (externalDirs != null) {
+                for (File dir : externalDirs) {
+                    if (dir == null) continue;
+                    addRootPath(rootPaths, dir);
+                    // …/Android/data/<paquet>/files -> racine volume
+                    File volume = dir;
+                    for (int i = 0; i < 4 && volume != null; i++) {
+                        volume = volume.getParentFile();
+                    }
+                    addRootPath(rootPaths, volume);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        java.util.LinkedHashMap<String, File> found =
+                new java.util.LinkedHashMap<>();
+        for (String rootPath : rootPaths) {
+            collectStorageFiles(new File(rootPath), 0,
+                    extensions, found);
+        }
+        List<File> files = new ArrayList<>(found.values());
+        files.sort((a, b) -> {
+            int pa = preferredRank(a, preferredNames);
+            int pb = preferredRank(b, preferredNames);
+            if (pa != pb) return Integer.compare(pa, pb);
+            int byName = a.getName().compareToIgnoreCase(b.getName());
+            return byName != 0 ? byName
+                    : a.getAbsolutePath().compareTo(b.getAbsolutePath());
+        });
+        if (files.size() > 50) {
+            files = new ArrayList<>(files.subList(0, 50));
+        }
+        return files;
+    }
+
+    private void addRootPath(java.util.Set<String> roots, File dir) {
+        if (dir != null) roots.add(dir.getAbsolutePath());
+    }
+
+    private void addVolumeChildren(java.util.Set<String> roots,
+                                   File parent) {
+        try {
+            File[] children = parent.listFiles();
+            if (children == null) return;
+            for (File child : children) {
+                if (child.isDirectory()) {
+                    roots.add(child.getAbsolutePath());
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void collectStorageFiles(
+            File dir, int depth, String[] extensions,
+            java.util.Map<String, File> found) {
+        File[] children;
+        try {
+            children = dir.listFiles();
+        } catch (Exception e) {
+            return;
+        }
+        if (children == null) return;
+        for (File child : children) {
+            try {
+                if (child.isDirectory()) {
+                    if (depth == 0
+                            && !"Android".equals(child.getName())
+                            && !child.getName().startsWith(".")) {
+                        collectStorageFiles(child, depth + 1,
+                                extensions, found);
+                    }
+                } else if (child.isFile()) {
+                    String name = child.getName()
+                            .toLowerCase(java.util.Locale.ROOT);
+                    for (String ext : extensions) {
+                        if (name.endsWith(ext)) {
+                            found.put(child.getAbsolutePath(), child);
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private int preferredRank(File file, String[] preferredNames) {
+        for (int i = 0; i < preferredNames.length; i++) {
+            if (file.getName().equalsIgnoreCase(preferredNames[i])) {
+                return i;
+            }
+        }
+        return preferredNames.length;
+    }
+
+    /** Lecture directe bornée d'un fichier détecté (clé USB). */
+    private String readStorageFile(File file, int maxBytes)
+            throws java.io.IOException {
+        if (file.length() > maxBytes) {
+            throw new java.io.IOException("trop volumineux");
+        }
+        try (java.io.FileInputStream in =
+                     new java.io.FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > maxBytes) {
+                    throw new java.io.IOException("trop volumineux");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        }
+    }
+
+    private void readImportFile(File file) {
+        io.execute(() -> {
+            try {
+                String content = readStorageFile(
+                        file, SourceImport.MAX_BYTES);
+                runOnUiThread(() -> importSourcesFrom(content));
+            } catch (java.io.IOException e) {
+                boolean tooBig = "trop volumineux".equals(e.getMessage());
+                runOnUiThread(() -> showStorageReadError(
+                        tooBig ? "Fichier de configuration trop "
+                                + "volumineux."
+                                : "Clé/fichier détecté mais illisible "
+                                + "(accès refusé par Android ou fichier "
+                                + "endommagé). Essaie « Choisir un "
+                                + "fichier… », ou remets "
+                                + "donbonbon-source.txt à la racine "
+                                + "de la clé puis réessaie.",
+                        REQ_IMPORT));
+            }
+        });
+    }
+
+    private void readM3uFile(File file) {
+        io.execute(() -> {
+            try {
+                String content = readStorageFile(file, 20_000_000);
+                runOnUiThread(() -> {
+                    pendingM3uContent = content;
+                    if (pendingM3uLabel != null) {
+                        pendingM3uLabel.setText("Fichier local chargé : "
+                                + content.length() + " caractères");
+                    }
+                    Toast.makeText(this, "Fichier de playlist chargé",
+                            Toast.LENGTH_SHORT).show();
+                });
+            } catch (java.io.IOException e) {
+                boolean tooBig = "trop volumineux".equals(e.getMessage());
+                runOnUiThread(() -> showStorageReadError(
+                        tooBig ? "Fichier trop volumineux (plus de "
+                                + "20 Mio). Utilise plutôt l'adresse "
+                                + "(URL) de la playlist."
+                                : "Playlist détectée mais illisible "
+                                + "(accès refusé par Android ou fichier "
+                                + "endommagé). Essaie « Choisir un "
+                                + "fichier… ».",
+                        REQ_FILE));
+            }
+        });
+    }
+
+    private void showStorageReadError(String message, int requestCode) {
         new AlertDialog.Builder(this)
-                .setTitle("Importer depuis USB/fichier")
-                .setMessage("Choisis ton fichier de configuration "
-                        + "(donbonbon-source.json) sur la clé USB ou "
-                        + "l'appareil. S'il contient tes identifiants, "
-                        + "garde ce fichier privé : ne le partage pas.")
-                .setPositiveButton("Choisir le fichier…", (d, w) -> {
-                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    intent.setType("*/*");
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    startActivityForResult(intent, REQ_IMPORT);
-                })
-                .setNegativeButton("Annuler", null)
+                .setTitle("Lecture impossible")
+                .setMessage(message)
+                .setPositiveButton("Choisir un fichier…",
+                        (d, w) -> launchDocumentPicker(requestCode))
+                .setNegativeButton("Fermer", null)
                 .show();
     }
 
-    private void importSourcesFrom(String json) {
+    private void importSourcesFrom(String content) {
         List<SourceImport.Imported> imported;
         try {
-            imported = SourceImport.parse(json);
+            imported = SourceImport.parse(content);
         } catch (IllegalArgumentException e) {
             showErrorDialog("Import impossible", e.getMessage());
             return;
@@ -6117,6 +6527,14 @@ public class MainActivity extends Activity {
     }
 
     private void playAt(int pos) {
+        try {
+            playAtInternal(pos);
+        } catch (Throwable e) {
+            journalStartup("ouverture-lecture", e);
+        }
+    }
+
+    private void playAtInternal(int pos) {
         if (loadGate.isBlocking()) return;
         if (pos < 0 || pos >= displayed.size()) return;
         Channel chosen = displayed.get(pos);
@@ -6375,6 +6793,38 @@ public class MainActivity extends Activity {
     }
 
     private void startPreview(Channel channel) {
+        // Lecture seulement (jamais connexion/catalogue) et
+        // filet Throwable : un échec lecteur/FFmpeg natif ne
+        // doit jamais fermer l'app, l'aperçu devient
+        // simplement indisponible.
+        if (!loadGate.previewAllowed()) return;
+        try {
+            startPreviewInternal(channel);
+        } catch (Throwable e) {
+            journalStartup("apercu-lecture", e);
+            try {
+                if (previewPlayer != null) {
+                    previewPlayer.release();
+                    previewPlayer = null;
+                    previewListener = null;
+                }
+                if (previewView != null) {
+                    previewView.setPlayer(null);
+                }
+                previewStartedKey = "";
+                if (channel != null) {
+                    previewFailedKey = channel.key();
+                }
+                if (previewStatus != null) {
+                    previewStatus.setText("Aperçu indisponible — "
+                            + "OK/clic pour essayer en plein écran");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void startPreviewInternal(Channel channel) {
         if (!loadGate.previewAllowed()) return;
         if (!activityResumed || !"direct".equals(tab)
                 || previewChannel != channel) {
@@ -6401,8 +6851,13 @@ public class MainActivity extends Activity {
                 @Override
                 public void onTracksChanged(
                         androidx.media3.common.Tracks tracks) {
-                    PlayerAudio.onTracksChanged(MainActivity.this,
-                            previewPlayer, tracks, "apercu");
+                    try {
+                        PlayerAudio.onTracksChanged(
+                                MainActivity.this,
+                                previewPlayer, tracks, "apercu");
+                    } catch (Throwable e) {
+                        journalStartup("apercu-pistes-audio", e);
+                    }
                 }
 
                 @Override

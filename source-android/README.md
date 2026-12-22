@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.17 (versionCode 25)
+- Version : 1.6.19 (versionCode 27)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,45 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.19
+
+Import USB boîtier réparé : le modèle `donbonbon-source.txt`
+(clé=valeur : `nom=`, `type=xtream|m3u` optionnel, `url=`,
+`utiliser_identifiants=oui|non`, `identifiant=`,
+`mot_de_passe=`, commentaires `#`, sources multiples
+séparées par `---` ou `[source]`) est enfin accepté, en plus
+du JSON inchangé. Sélecteur interne navigable à la
+télécommande : scan des volumes USB/stockage
+(`/storage/*`, `/mnt/media_rw/*`, répertoires externes de
+l'app) cherchant `donbonbon-source.txt/.json`, lecture
+directe, repli sur le sélecteur système si rien n'est
+détecté (absent/inutilisable sur certains boîtiers
+Formuler) ; même sélecteur pour la playlist M3U locale.
+Bouton « Importer depuis USB/fichier (M3U ou Xtream) » en
+haut du formulaire « Ajouter une source », quel que soit le
+type, en plus de l'accueil vide et de « Mes sources ».
+Import = ajout + connexion, comme avant.
+
+## Nouveauté 1.6.18
+
+Correctif plantage boîtier à la connexion (Formuler Z10 SE
+2 Go en 1.6.17, smartphone OK) : le repli sûr smartphone
+1.6.13 s'applique désormais aussi au boîtier/TV et à tout
+appareil faible ou douteux (`SafeStartup`) — écran bloquant,
+aucune reprise cache lue ni affichée avant la connexion,
+catalogue Xtream strictement séquentiel (1 requête à la
+fois au lieu de 3 en parallèle avec cache affiché, soit
+deux catalogues en mémoire). Aucun lecteur ni bibliothèque
+native FFmpeg au démarrage, à la connexion ou pendant le
+catalogue : FFmpeg n'est sondé/chargé qu'à la première
+lecture (aperçu après chargement ou plein écran), avec
+repli lecteur sans extension si la sonde/création échoue.
+Défenses `Throwable` ajoutées (démarrage, insets, aperçu,
+plein écran, reconnexion de section, mise à jour) et journal
+local sanitisé du mode de démarrage (aucune URL ni
+identifiant). Seule une tablette tactile non légère garde
+reprise rapide cache + parallélisme.
 
 ## Nouveauté 1.6.17
 

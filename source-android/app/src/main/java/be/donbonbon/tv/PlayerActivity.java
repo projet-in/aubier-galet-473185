@@ -77,13 +77,18 @@ public class PlayerActivity extends Activity {
         // contrôles masqués vite pour libérer le bas.
         playerView.setResizeMode(
                 AspectRatioFrameLayout.RESIZE_MODE_FIT);
-        SubtitleView subtitleView = playerView.getSubtitleView();
-        if (subtitleView != null) {
-            subtitleView.setBottomPaddingFraction(
-                    VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+        try {
+            SubtitleView subtitleView = playerView.getSubtitleView();
+            if (subtitleView != null) {
+                subtitleView.setBottomPaddingFraction(
+                        VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+            }
+            playerView.setControllerShowTimeoutMs(
+                    VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS);
+        } catch (Throwable ignored) {
+            // FIT reste appliqué ; sous-titres/contrôles par
+            // défaut plutôt qu'un plantage plein écran.
         }
-        playerView.setControllerShowTimeoutMs(
-                VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS);
         playerView.setControllerHideOnTouch(true);
         root.addView(playerView);
 
@@ -176,9 +181,20 @@ public class PlayerActivity extends Activity {
 
         setContentView(root);
         hideSystemUi();
-        if (!adoptPreviewPlayer()) {
-            initPlayer();
-            playCurrent(false);
+        try {
+            if (!adoptPreviewPlayer()) {
+                initPlayer();
+                playCurrent(false);
+            }
+        } catch (Throwable e) {
+            // Échec lecteur/FFmpeg à la lecture : message
+            // clair + retour liste, jamais de fermeture.
+            android.util.Log.w("DonbonbonPlayer",
+                    "demarrage lecture impossible ("
+                            + e.getClass().getSimpleName() + ")");
+            showError("Lecture impossible sur cet appareil. "
+                    + "Retourne à la liste et réessaie, ou "
+                    + "vérifie les mises à jour.");
         }
     }
 
@@ -264,8 +280,14 @@ public class PlayerActivity extends Activity {
                 // Sélection piste audio FR/principale, pas commentaire ;
                 // journal sanitisé codec/piste (PlayerAudio).
                 lastTracks = tracks;
-                PlayerAudio.Status status = PlayerAudio.onTracksChanged(
-                        PlayerActivity.this, player, tracks, "plein-ecran");
+                PlayerAudio.Status status;
+                try {
+                    status = PlayerAudio.onTracksChanged(
+                            PlayerActivity.this, player, tracks,
+                            "plein-ecran");
+                } catch (Throwable e) {
+                    status = PlayerAudio.Status.OK;
+                }
                 if (!audioWarned
                         && status != PlayerAudio.Status.OK) {
                     audioWarned = true;
@@ -394,6 +416,15 @@ public class PlayerActivity extends Activity {
     }
 
     private void recreatePlayerKeepingPosition() {
+      try {
+        recreatePlayerKeepingPositionInternal();
+      } catch (Throwable e) {
+        showError("Changement de sortie audio impossible. "
+                + "Retourne à la liste et réessaie.");
+      }
+    }
+
+    private void recreatePlayerKeepingPositionInternal() {
         long position = player == null ? 0 : player.getCurrentPosition();
         boolean wasPlaying = player != null && player.getPlayWhenReady();
         Channel c = channels.get(index);
@@ -461,15 +492,21 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (player != null) player.pause();
+        try {
+            if (player != null) player.pause();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (player != null) {
-            player.release();
-            player = null;
+        try {
+            if (player != null) {
+                player.release();
+                player = null;
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

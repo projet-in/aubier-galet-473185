@@ -122,6 +122,7 @@ public final class PlayerAudio {
 
     /** Boîtier Android / Android TV ? (smartphone jamais dégradé) */
     public static boolean isTvBox(Context context) {
+      try {
         Object svc = context.getSystemService(
                 Context.UI_MODE_SERVICE);
         UiModeManager uiMode = svc instanceof UiModeManager
@@ -136,6 +137,10 @@ public final class PlayerAudio {
         boolean telephony = pm.hasSystemFeature(
                 PackageManager.FEATURE_TELEPHONY);
         return AudioTrackChoice.isTvBox(tv, leanback, touchscreen, telephony);
+      } catch (Throwable e) {
+        // Doute : boîtier (décodage/stéréo, le plus sûr).
+        return true;
+      }
     }
 
     /** Mode effectif : AUTO = décodage/stéréo sur boîtier,
@@ -183,7 +188,51 @@ public final class PlayerAudio {
      * Le mode est figé à la création (AudioSink) : changer de mode
      * impose de recréer le lecteur.
      */
+    /**
+     * Crée un lecteur de LECTURE uniquement : jamais appelé au
+     * démarrage, à la connexion ni pendant le catalogue
+     * (aperçu bloqué par CatalogLoadGate, plein écran sur
+     * action de l'utilisateur après chargement). La
+     * bibliothèque native FFmpeg n'est donc chargée qu'ici,
+     * à la première lecture. Filet Throwable : si la sonde
+     * FFmpeg ou la création avec extension échoue (liaison
+     * native, mémoire boîtier faible), repli sur un lecteur
+     * sans extension FFmpeg au lieu de fermer l'app ; seul
+     * un crash natif (signal) resterait non rattrapable, et
+     * il ne peut plus survenir à la connexion.
+     */
     public static ExoPlayer newPlayer(Context context) {
+        try {
+            return newPlayerInternal(context, true);
+        } catch (Throwable e) {
+            Log.w(TAG, "lecteur avec FFmpeg impossible ("
+                    + e.getClass().getSimpleName()
+                    + "), repli sans extension");
+            return newPlayerInternal(context, false);
+        }
+    }
+
+    /** Sonde FFmpeg sanitisée, lecture uniquement. */
+    private static boolean ffmpegAvailable() {
+        try {
+            boolean available = FfmpegLibrary.isAvailable();
+            Log.i(TAG, "ffmpeg disponible=" + available
+                    + " version=" + FfmpegLibrary.getVersion()
+                    + " ac3=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC3)
+                    + " eac3=" + FfmpegLibrary.supportsFormat(
+                            MimeTypes.AUDIO_E_AC3)
+                    + " dts=" + FfmpegLibrary.supportsFormat(
+                            MimeTypes.AUDIO_DTS));
+            return available;
+        } catch (Throwable e) {
+            Log.w(TAG, "sonde ffmpeg impossible ("
+                    + e.getClass().getSimpleName() + ")");
+            return false;
+        }
+    }
+
+    private static ExoPlayer newPlayerInternal(Context context,
+                                               boolean allowFfmpeg) {
         final Mode mode = mode(context);
         DefaultRenderersFactory factory = new DefaultRenderersFactory(context) {
             @Override
@@ -215,7 +264,9 @@ public final class PlayerAudio {
         // déclare non supporté et le matériel reprend la main.
         // Mode passthrough (défaut smartphone, son déjà OK) :
         // matériel/passthrough d'abord, FFmpeg en repli.
-        factory.setExtensionRendererMode(mode == Mode.DECODE_STEREO
+        factory.setExtensionRendererMode(!allowFfmpeg
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                : mode == Mode.DECODE_STEREO
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
         ExoPlayer player = new ExoPlayer.Builder(context)
@@ -223,13 +274,8 @@ public final class PlayerAudio {
                 .build();
         PLAYER_MODES.put(player, mode);
         configure(context, player);
-        Log.i(TAG, "ffmpeg disponible=" + FfmpegLibrary.isAvailable()
-                + " version=" + FfmpegLibrary.getVersion()
-                + " ac3=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_AC3)
-                + " eac3=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_E_AC3)
-                + " dts=" + FfmpegLibrary.supportsFormat(MimeTypes.AUDIO_DTS));
-        if (mode == Mode.DECODE_STEREO
-                && !FfmpegLibrary.isAvailable()) {
+        boolean ffmpeg = allowFfmpeg && ffmpegAvailable();
+        if (mode == Mode.DECODE_STEREO && !ffmpeg) {
             Log.w(TAG, "FFmpeg indisponible en mode décodage : "
                     + "bibliothèque native absente de l'APK ?");
         }

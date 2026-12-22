@@ -7,20 +7,39 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Import d'une source depuis un fichier de configuration JSON
- * séparé (clé USB / fichier choisi par l'utilisateur), jamais
- * inclus dans l'APK. Logique pure, testable hors Android.
+ * Import d'une source depuis un fichier de configuration séparé
+ * (clé USB / fichier choisi par l'utilisateur), jamais inclus
+ * dans l'APK. Logique pure, testable hors Android.
  *
  * <p>Formats acceptés :
  * <pre>
+ * # donbonbon-source.txt (modèle livré, clé=valeur, # = commentaire)
+ * nom=Mon serveur
+ * type=xtream            (ou m3u ; vide/absent = déduit, voir plus bas)
+ * url=http://adresse-du-serveur:port
+ * utiliser_identifiants=oui
+ * identifiant=…
+ * mot_de_passe=…
+ * ---                    (séparateur, ou [source], pour une 2e source)
+ * nom=Playlist
+ * url=https://…/playlist.m3u
+ * utiliser_identifiants=non
+ *
  * {"sources":[{"name":"Maison","url":"https://…","type":"xtream",
  *   "useCredentials":true,"username":"…","password":"…"}]}
  * {"name":"Maison","url":"https://…/playlist.m3u","type":"m3u",
  *   "useCredentials":false}
  * [ { … }, { … } ]
  * </pre>
- * Champs : {@code name} (défaut « Ma source »), {@code url} (ou
- * {@code server}/{@code m3uUrl}) requis, {@code type}
+ * Alias txt acceptés : {@code name}, {@code server}/{@code adresse},
+ * {@code useCredentials}, {@code username}/{@code user},
+ * {@code password}, {@code epgUrl}… Booléens txt :
+ * {@code oui/non}, {@code true/false}, {@code 1/0}, {@code yes/no}.
+ * Déduction du type en txt si {@code type} absent/vide : URL en
+ * {@code .m3u}/{@code .m3u8} = m3u, sinon xtream (donc
+ * identifiants = oui donne xtream, sauf playlist .m3u).
+ * Champs JSON : {@code name} (défaut « Ma source »), {@code url}
+ * (ou {@code server}/{@code m3uUrl}) requis, {@code type}
  * {@code m3u}|{@code xtream} (déduit si absent),
  * {@code useCredentials} (déduit des identifiants si absent ;
  * décoché = identifiants du fichier ignorés/effacés, cochée =
@@ -56,13 +75,29 @@ public final class SourceImport {
 
     private SourceImport() {}
 
-    /** Analyse et valide le fichier ; lève IllegalArgumentException
+    /** Analyse et valide le fichier (txt clé=valeur du modèle
+     *  donbonbon-source.txt, ou JSON) ; lève IllegalArgumentException
      *  avec un message français sanitisé si invalide. */
-    public static List<Imported> parse(String json) {
-        if (json == null || json.trim().isEmpty()) {
+    public static List<Imported> parse(String content) {
+        if (content == null) {
             throw new IllegalArgumentException(
                     "Fichier de configuration vide.");
         }
+        String text = content.startsWith("\uFEFF")
+                ? content.substring(1) : content;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Fichier de configuration vide.");
+        }
+        // JSON inchangé : objet ou tableau. Tout le reste = txt.
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return parseJson(text);
+        }
+        return parseTxt(text);
+    }
+
+    private static List<Imported> parseJson(String json) {
         Object root = new JsonParser(json).parseValue();
         List<Map<String, Object>> entries = new ArrayList<>();
         if (root instanceof Map) {
@@ -95,12 +130,138 @@ public final class SourceImport {
         }
         List<Imported> out = new ArrayList<>();
         for (int i = 0; i < entries.size(); i++) {
-            out.add(convert(entries.get(i), i + 1));
+            out.add(convert(entries.get(i), i + 1, false));
         }
         return out;
     }
 
-    private static Imported convert(Map<String, Object> map, int position) {
+    /** Txt clé=valeur : commentaires #, sources multiples séparées
+     *  par une ligne --- ou [source]. Clés inconnues ignorées
+     *  (compatibilité future), ligne sans « = » refusée. */
+    private static List<Imported> parseTxt(String text) {
+        List<Map<String, Object>> entries = new ArrayList<>();
+        Map<String, Object> current = new LinkedHashMap<>();
+        String[] lines = text.split("\r\n|\r|\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.isEmpty() || line.startsWith("#")
+                    || line.startsWith(";")) {
+                continue;
+            }
+            if (line.matches("-{3,}") || line.equalsIgnoreCase("[source]")
+                    || line.toLowerCase(Locale.ROOT)
+                            .matches("\\[source\\s+\\d+\\]")) {
+                if (!current.isEmpty()) {
+                    entries.add(current);
+                    current = new LinkedHashMap<>();
+                }
+                continue;
+            }
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                throw new IllegalArgumentException(
+                        "Fichier de configuration illisible : ligne "
+                                + (i + 1) + " sans « clé=valeur » "
+                                + "(voir le modèle donbonbon-source.txt).");
+            }
+            String key = normalizeKey(line.substring(0, eq));
+            String value = unquote(line.substring(eq + 1).trim());
+            switch (key) {
+                case "nom": case "name": case "titre":
+                    current.put("name", value); break;
+                case "url": case "adresse": case "serveur":
+                case "server": case "m3uurl": case "playlist":
+                    current.put("url", value); break;
+                case "type":
+                    current.put("type", value); break;
+                case "utiliseridentifiants":
+                case "utiliserlesidentifiants":
+                case "usecredentials": case "identifiants":
+                case "credentials":
+                    if (!value.isEmpty()) {
+                        current.put("useCredentials",
+                                parseBoolean(value, i + 1));
+                    }
+                    break;
+                case "identifiant": case "username": case "user":
+                case "login": case "utilisateur":
+                case "nomdutilisateur":
+                    current.put("username", value); break;
+                case "motdepasse": case "password": case "pass":
+                case "pwd": case "mdp":
+                    current.put("password", value); break;
+                case "epgurl": case "urlepg": case "epg":
+                    current.put("epgUrl", value); break;
+                case "xtreamepg": case "epgxtream":
+                case "guidefournisseur":
+                    if (!value.isEmpty()) {
+                        current.put("xtreamEpg",
+                                parseBoolean(value, i + 1));
+                    }
+                    break;
+                default:
+                    // Clé inconnue : ignorée, jamais recopiée.
+                    break;
+            }
+        }
+        if (!current.isEmpty()) entries.add(current);
+        if (entries.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Aucune source dans le fichier : vérifie les lignes "
+                            + "nom= et url= du modèle "
+                            + "donbonbon-source.txt.");
+        }
+        if (entries.size() > MAX_SOURCES) {
+            throw new IllegalArgumentException(
+                    "Trop de sources dans le fichier (maximum "
+                            + MAX_SOURCES + ").");
+        }
+        List<Imported> out = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            out.add(convert(entries.get(i), i + 1, true));
+        }
+        return out;
+    }
+
+    /** Clé normalisée : minuscules, sans accents, espaces,
+     *  tirets ni soulignés (utiliser_identifiants = useCredentials
+     *  après passage par les alias ci-dessus). */
+    private static String normalizeKey(String key) {
+        String k = key.trim().toLowerCase(Locale.ROOT);
+        k = java.text.Normalizer.normalize(k,
+                java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "");
+        return k.replaceAll("[\\s_\\-]+", "");
+    }
+
+    private static String unquote(String value) {
+        if (value.length() >= 2
+                && ((value.startsWith("\"") && value.endsWith("\""))
+                || (value.startsWith("'") && value.endsWith("'")))) {
+            return value.substring(1, value.length() - 1);
+        }
+        return value;
+    }
+
+    private static Boolean parseBoolean(String value, int line) {
+        switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "oui": case "true": case "1": case "yes":
+            case "vrai": case "on":
+                return Boolean.TRUE;
+            case "non": case "false": case "0": case "no":
+            case "faux": case "off":
+                return Boolean.FALSE;
+            default:
+                throw new IllegalArgumentException(
+                        "Fichier de configuration illisible : ligne "
+                                + line + ", valeur oui/non attendue "
+                                + "pour les identifiants (voir le modèle "
+                                + "donbonbon-source.txt).");
+        }
+    }
+
+    private static Imported convert(Map<String, Object> map, int position,
+                                    boolean txtMode) {
         Imported s = new Imported();
         String name = string(map, "name");
         if (!name.trim().isEmpty()) s.name = name.trim();
@@ -112,9 +273,21 @@ public final class SourceImport {
                             + " : adresse (URL) manquante dans le fichier.");
         }
         String type = string(map, "type").trim().toLowerCase(Locale.ROOT);
+        if (txtMode && type.contains("xtream")) {
+            type = "xtream";
+        } else if (txtMode && (type.equals("m3u8")
+                || type.equals("playlist"))) {
+            type = "m3u";
+        }
         if (type.isEmpty()) {
-            type = (s.url.contains("player_api.php")
-                    || s.url.contains("/get.php")) ? "xtream" : "m3u";
+            if (txtMode) {
+                // Modèle txt : playlist .m3u/.m3u8 = m3u, sinon
+                // serveur Xtream (identifiants oui ou non).
+                type = isPlaylistUrl(s.url) ? "m3u" : "xtream";
+            } else {
+                type = (s.url.contains("player_api.php")
+                        || s.url.contains("/get.php")) ? "xtream" : "m3u";
+            }
         }
         if (!type.equals("m3u") && !type.equals("xtream")) {
             throw new IllegalArgumentException(
@@ -144,10 +317,23 @@ public final class SourceImport {
         return s;
     }
 
+    /** URL de playlist directe (.m3u/.m3u8, paramètres ignorés). */
+    private static boolean isPlaylistUrl(String url) {
+        String path = url.trim().toLowerCase(Locale.ROOT);
+        int cut = path.length();
+        int q = path.indexOf('?');
+        if (q >= 0) cut = Math.min(cut, q);
+        int h = path.indexOf('#');
+        if (h >= 0) cut = Math.min(cut, h);
+        path = path.substring(0, cut);
+        return path.endsWith(".m3u") || path.endsWith(".m3u8");
+    }
+
     private static IllegalArgumentException invalid() {
         return new IllegalArgumentException(
-                "Fichier de configuration illisible (JSON attendu, "
-                        + "voir le modèle donbonbon-source.exemple.json).");
+                "Fichier de configuration illisible (modèle "
+                        + "donbonbon-source.txt ou JSON "
+                        + "donbonbon-source.exemple.json attendu).");
     }
 
     @SuppressWarnings("unchecked")
