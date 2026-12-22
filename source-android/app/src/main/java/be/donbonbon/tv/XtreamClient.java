@@ -437,6 +437,10 @@ public final class XtreamClient {
                 String year = "";
                 String rating = "";
                 String rating5 = "";
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue();
+                    continue;
+                }
                 reader.beginObject();
                 while (reader.hasNext()) {
                     String key = reader.nextName();
@@ -558,6 +562,10 @@ public final class XtreamClient {
                         String added = "";
                         String duration = "";
                         String releaseDate = "";
+                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                            reader.skipValue();
+                            continue;
+                        }
                         reader.beginObject();
                         while (reader.hasNext()) {
                             String k = reader.nextName();
@@ -722,6 +730,10 @@ public final class XtreamClient {
                     long startMs = 0;
                     long stopMs = 0;
                     boolean hasArchive = false;
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue();
+                        continue;
+                    }
                     reader.beginObject();
                     while (reader.hasNext()) {
                         String k = reader.nextName();
@@ -883,6 +895,10 @@ public final class XtreamClient {
                 if (map.size() >= MAX_CATEGORIES) break;
                 String id = "";
                 String name = "";
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue();
+                    continue;
+                }
                 reader.beginObject();
                 while (reader.hasNext()) {
                     String key = reader.nextName();
@@ -979,6 +995,10 @@ public final class XtreamClient {
                 String year = "";
                 String rating = "";
                 String rating5 = "";
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue();
+                    continue;
+                }
                 reader.beginObject();
                 while (reader.hasNext()) {
                     String key = reader.nextName();

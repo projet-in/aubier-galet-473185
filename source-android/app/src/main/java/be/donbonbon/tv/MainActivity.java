@@ -524,8 +524,8 @@ public class MainActivity extends Activity {
         long totalRam = 0;
         int memoryClass = 0;
         boolean lowRam = false;
-        ActivityManager am = (ActivityManager)
-                getSystemService(ACTIVITY_SERVICE);
+        ActivityManager am =
+                getSystemService(ActivityManager.class);
         if (am != null) {
             memoryClass = am.getMemoryClass();
             lowRam = am.isLowRamDevice();
@@ -1298,8 +1298,8 @@ public class MainActivity extends Activity {
                 phoneSearchOpen, query);
         phoneSearchOpen = !visible;
         applyPhoneChrome();
-        InputMethodManager imm = (InputMethodManager)
-                getSystemService(Context.INPUT_METHOD_SERVICE);
+        InputMethodManager imm =
+                getSystemService(InputMethodManager.class);
         if (phoneSearchOpen && searchField != null) {
             searchField.requestFocus();
             if (imm != null) {
