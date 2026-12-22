@@ -438,7 +438,7 @@ header button:active,.tabs button:active,.chips button:active,.headIcons button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.24</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.25</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -952,34 +952,133 @@ function seasonsOf(group){
   out.sort(function(a,b){var x=a==null?999:a,y=b==null?999:b;return x-y;});
   return out;
 }
+/* --- Performance catalogue/recherche (1.6.25) ---
+   Cause des blocages : chaque frappe relançait en synchrone
+   filtre + tri de tout le catalogue (recherche 1 lettre = presque
+   tout le catalogue), renormalisations répétées dans les tris de
+   catégories, et rescan acteurs complet à chaque progression.
+   Correctifs : debounce 300 ms (UI), index normalisé précalculé
+   une fois par élément, filtrage par tranches avec rendement
+   (yield) et annulation par génération, tri de catégories en
+   cache, rendu limité, scan acteur seulement au clic. */
+var SEARCH_DEBOUNCE_MS=300;
+var FILTER_TIME_BUDGET_MS=8;
+var ACTOR_RENDER_LIMIT=120;
+var ACTOR_SCAN_MAX=600;
 function normName(it){
-  /* Nom normalisé mis en cache sur l'élément : la recherche et le tri
-     A→Z sur 13 000 séries ne renormalisent plus à chaque frappe. */
-  if(it._norm==null)it._norm=norm(it.name);
+  /* Nom normalisé mis en cache sur l'élément (index précalculé une
+     fois) : recherche et tri A→Z ne renormalisent plus à chaque
+     frappe. _normName détecte un nom modifié après indexation. */
+  if(it._norm==null||it._normName!==it.name){
+    it._norm=norm(it.name);it._normName=it.name;
+  }
   return it._norm;
 }
+function indexItem(it){
+  if(!it)return it;
+  normName(it);
+  if(it._catGroup!==it.group){
+    it._catGroup=it.group;
+    it._catKey=categoryLangCached(it.group||"Autres");
+  }
+  return it;
+}
+function buildSearchIndex(items){
+  var n=0;
+  (items||[]).forEach(function(it){if(it){indexItem(it);n++;}});
+  return n;
+}
+function prepareFilter(opts){
+  opts=opts||{};
+  return{q:norm(opts.q||""),cat:opts.cat||"",
+    year:opts.year?+opts.year:null,sort:opts.sort||"added"};
+}
+function matchesFilter(it,p){
+  if(!it)return false;
+  if(p.cat&&it.group!==p.cat)return false;
+  if(p.year){
+    var ys=it.years&&it.years.length?it.years:(it.year?[it.year]:[]);
+    if(ys.indexOf(p.year)<0)return false;
+  }
+  if(p.q&&normName(it).indexOf(p.q)<0)return false;
+  return true;
+}
+function compareItems(a,b,sort){
+  if(sort==="recent")return (b._recentAt||0)-(a._recentAt||0);
+  if(sort==="fav")return (b._favAt||0)-(a._favAt||0);
+  if(sort==="none")return 0;
+  if(sort==="az"){
+    var x=normName(a),y=normName(b);
+    return x<y?-1:(x>y?1:0);
+  }
+  if(sort==="year"){
+    var d=(b.year||0)-(a.year||0);
+    if(d)return d;
+    var x2=normName(a),y2=normName(b);
+    return x2<y2?-1:(x2>y2?1:0);
+  }
+  if(sort==="rating")return (b.rating||0)-(a.rating||0);
+  return (b.added||0)-(a.added||0);
+}
 function filterSort(items,opts){
-  opts=opts||{};var q=norm(opts.q||""),out=items.filter(function(it){
-    if(!it)return false;
-    if(opts.cat&&it.group!==opts.cat)return false;
-    if(opts.year){
-      var ys=it.years&&it.years.length?it.years:(it.year?[it.year]:[]);
-      if(ys.indexOf(+opts.year)<0)return false;
-    }
-    if(q&&normName(it).indexOf(q)<0)return false;
-    return true;
-  });
-  var sort=opts.sort||"added";
-  out.sort(function(a,b){
-    if(sort==="recent")return (b._recentAt||0)-(a._recentAt||0);
-    if(sort==="fav")return (b._favAt||0)-(a._favAt||0);
-    if(sort==="none")return 0;
-    if(sort==="az")return normName(a)<normName(b)?-1:(normName(a)>normName(b)?1:0);
-    if(sort==="year")return (b.year||0)-(a.year||0)||normName(a).localeCompare(normName(b));
-    if(sort==="rating")return (b.rating||0)-(a.rating||0);
-    return (b.added||0)-(a.added||0);
-  });
+  var p=prepareFilter(opts);
+  var out=(items||[]).filter(function(it){return matchesFilter(it,p);});
+  out.sort(function(a,b){return compareItems(a,b,p.sort);});
   return out;
+}
+/* Filtrage par tranches : première tranche immédiate (petit
+   catalogue = résultat sans attente), puis rendement dès que le
+   budget temps est dépassé, pour laisser l'interface respirer
+   (frappe suivante, Retour, défilement). isCancelled() vrai =
+   génération périmée : on abandonne et on résout null, l'appelant
+   ne touche pas au DOM. hooks injectables pour les tests :
+   {isCancelled, yieldFn, now, budgetMs}. */
+function filterSortAsync(items,opts,hooks){
+  hooks=hooks||{};
+  var p=prepareFilter(opts),list=items||[],out=[],i=0;
+  var budget=hooks.budgetMs==null?FILTER_TIME_BUDGET_MS:hooks.budgetMs;
+  var now=hooks.now||function(){return Date.now();};
+  var yieldFn=hooks.yieldFn||function(cb){setTimeout(cb,0);};
+  var cancelled=hooks.isCancelled||function(){return false;};
+  return new Promise(function(resolve){
+    function step(){
+      if(cancelled()){resolve(null);return;}
+      var sliceStart=now();
+      while(i<list.length){
+        var endI=Math.min(list.length,i+512);
+        for(;i<endI;i++)
+          if(matchesFilter(list[i],p))out.push(list[i]);
+        if(i<list.length&&now()-sliceStart>=budget){
+          yieldFn(step);return;
+        }
+      }
+      if(cancelled()){resolve(null);return;}
+      out.sort(function(a,b){return compareItems(a,b,p.sort);});
+      resolve(cancelled()?null:out);
+    }
+    step();
+  });
+}
+/* Anti-rebond générique testable (recherche/année : 300 ms). */
+function makeDebouncer(delay,setT,clearT){
+  setT=setT||setTimeout;clearT=clearT||clearTimeout;
+  var timer=null,pendingCb=null;
+  return{
+    schedule:function(cb){
+      pendingCb=cb;
+      if(timer!==null)clearT(timer);
+      timer=setT(function(){
+        timer=null;var f=pendingCb;pendingCb=null;
+        if(f)f();
+      },delay);
+    },
+    cancel:function(){
+      pendingCb=null;
+      if(timer!==null)clearT(timer);
+      timer=null;
+    },
+    pending:function(){return pendingCb!==null;}
+  };
 }
 var IA_SORT={added:"publicdate desc",year:"date desc",az:"titleSorter asc",rating:"avg_rating desc"};
 function iaSearchUrl(kind,q,page,sort,year){
@@ -1081,18 +1180,39 @@ function categoryLang(name){
   if(lang==="ar")return{lang:"ar",rank:3,key:rest||n};
   return{lang:lang,rank:4,key:rest||n};
 }
+var categoryLangCache={};
+function categoryLangCached(name){
+  var k=(name==null?"":String(name));
+  if(!categoryLangCache[k])categoryLangCache[k]=categoryLang(k);
+  return categoryLangCache[k];
+}
 function compareCategories(a,b){
-  var x=categoryLang(a),y=categoryLang(b);
+  /* Clés langue/rang précalculées en cache : plus de renormalisation
+     à chaque comparaison du tri (rangées + liste catégories). */
+  var x=categoryLangCached(a),y=categoryLangCached(b);
   if(x.rank!==y.rank)return x.rank-y.rank;
   if(x.rank===4&&x.lang!==y.lang)return x.lang<y.lang?-1:1;
   if(x.key!==y.key)return x.key<y.key?-1:1;
   return 0;
 }
+var sortCategoriesCache={},sortCategoriesCacheSize=0;
 function sortCategories(names){
-  return (names||[]).map(function(name,i){return{name:name,i:i};})
+  /* Tri de catégories calculé une fois par ensemble de noms, puis
+     servi depuis le cache (copie, pour ne pas muter le cache). */
+  var list=names||[];
+  var key=list.join("\u0001");
+  var hit=sortCategoriesCache[key];
+  if(hit)return hit.slice();
+  var out=list.map(function(name,i){return{name:name,i:i};})
     .sort(function(a,b){
       return compareCategories(a.name,b.name)||a.i-b.i;})
     .map(function(x){return x.name;});
+  if(sortCategoriesCacheSize>=32){
+    sortCategoriesCache={};sortCategoriesCacheSize=0;
+  }
+  sortCategoriesCache[key]=out.slice();
+  sortCategoriesCacheSize++;
+  return out;
 }
 function buildRows(items){
   var rows=[],by={};
@@ -1972,21 +2092,32 @@ function normalizeDetail(raw){
   };
 }
 function actorKey(name){return norm(name||"");}
+function actorKeysOf(cast){
+  return parseCast(cast).map(function(n){return actorKey(n);})
+    .filter(function(k){return !!k;});
+}
 function castHasActor(cast,actor){
   var k=actorKey(actor);
   if(!k)return false;
-  return parseCast(cast).some(function(n){return actorKey(n)===k;});
+  return actorKeysOf(cast).indexOf(k)>=0;
 }
-/* entries: [{item,cast}] -> items avec l'acteur, films puis séries,
-   alphabétique stable. Métadonnées connues seulement. */
+/* entries: [{item,cast|castKeys}] -> items avec l'acteur, films
+   puis séries, alphabétique stable. Métadonnées connues seulement.
+   castKeys précalculées acceptées : aucun re-parse par rendu. */
 function itemsWithActor(entries,actor){
+  var k=actorKey(actor);
+  if(!k)return [];
   return (entries||[]).map(function(e,i){return{e:e,i:i};})
-    .filter(function(x){return x.e&&x.e.item&&castHasActor(x.e.cast,actor);})
+    .filter(function(x){
+      if(!x.e||!x.e.item)return false;
+      var keys=x.e.castKeys||actorKeysOf(x.e.cast);
+      return keys.indexOf(k)>=0;
+    })
     .sort(function(a,b){
       var ra=a.e.item.kind==="seriesGroup"?1:0;
       var rb=b.e.item.kind==="seriesGroup"?1:0;
       if(ra!==rb)return ra-rb;
-      var ka=norm(a.e.item.name||""),kb=norm(b.e.item.name||"");
+      var ka=normName(a.e.item),kb=normName(b.e.item);
       return ka<kb?-1:ka>kb?1:a.i-b.i;
     }).map(function(x){return x.e.item;});
 }
@@ -2010,7 +2141,12 @@ if(typeof module!=="undefined"&&module.exports){
     catalogCacheUsable:catalogCacheUsable,catalogCacheAgeLabel:catalogCacheAgeLabel,
     sourceFingerprint:sourceFingerprint,encodeCatalogCache:encodeCatalogCache,
     decodeCatalogCache:decodeCatalogCache,shouldRetryLoad:shouldRetryLoad,
-    seasonsOf:seasonsOf,normName:normName,
+    seasonsOf:seasonsOf,normName:normName,indexItem:indexItem,
+    buildSearchIndex:buildSearchIndex,filterSortAsync:filterSortAsync,
+    makeDebouncer:makeDebouncer,SEARCH_DEBOUNCE_MS:SEARCH_DEBOUNCE_MS,
+    FILTER_TIME_BUDGET_MS:FILTER_TIME_BUDGET_MS,
+    ACTOR_RENDER_LIMIT:ACTOR_RENDER_LIMIT,ACTOR_SCAN_MAX:ACTOR_SCAN_MAX,
+    categoryLangCached:categoryLangCached,actorKeysOf:actorKeysOf,
     itemTabOf:itemTabOf,itemIdentity:itemIdentity,favKeyFor:favKeyFor,
     cleanPosition:cleanPosition,formatClock:formatClock,
     progressPercent:progressPercent,normalizeFavRecents:normalizeFavRecents,
@@ -2115,6 +2251,11 @@ var resumePendingTarget=0;
 var previewGen=0, previewPlaying=false, previewUrl=null, previewItemKey=null;
 var previewState="idle"; /* idle|pending|playing|stopped|error */
 var previewGate=makeStableGate(PREVIEW_DELAY_MS);
+/* 1.6.25 : génération de rendu (résultat périmé jamais affiché),
+   index de recherche précalculé en arrière-plan par tranches,
+   catégories en cache par catalogue. Aucun EPG dans le web :
+   aucune requête guide ne peut retarder chaînes/recherche. */
+var renderGen=0,indexGen=0,catsCache={};
 var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
@@ -2143,7 +2284,8 @@ function activeSource(){return sources.filter(function(s){return s&&s.id===activ
 function saveSources(){LS.set("sources",sources);LS.set("activeId",activeId);}
 function esc(s){return (s||"").toString().replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
-function setStatus(msg,isErr){var el=$("status");el.textContent=msg||"";el.className=isErr?"err":"";}
+var statusSeq=0;
+function setStatus(msg,isErr){statusSeq++;var el=$("status");el.textContent=msg||"";el.className=isErr?"err":"";}
 /* Journal de chargement sanitisé (1.6.9) : section, étape, octets,
    durées, code d'erreur — jamais d'URL, de requête ni d'identifiant.
    Affiché dans l'écran de chargement et repris dans le message final. */
@@ -2320,7 +2462,7 @@ function blockedMsg(url,what){
 function clearCatalog(){
   catalog={live:[],movies:[],series:[]};seriesGroups=[];currentList=[];
   ia={movies:{page:0,total:0,items:[]},series:{page:0,total:0,items:[]}};
-  shown=SHOWN_FIRST;
+  shown=SHOWN_FIRST;renderGen++;indexGen++;catsCache={};
 }
 /* ---------- Chargement du catalogue : écran bloquant ----------
    Tant que Direct, Films et Séries ne sont pas chargés et analysés,
@@ -2693,6 +2835,7 @@ function finishLoad(gen,msg,complete){
     displayedSourceId=activeId;
     bgFailedSourceId=null;
     buildCats();
+    scheduleIndexPrecompute();
     var playerOpen=$("player").classList.contains("open");
     var tabCommitted=!!committedKinds[tab];
     endCatalogLoad(wasProgressive?"Catalogue complet ✓":
@@ -3041,7 +3184,7 @@ function loadIA(kind,page,gen){
     if(page===1)ia[kind].items=items;else ia[kind].items=dedupe(ia[kind].items.concat(items));
     ia[kind].page=page;ia[kind].total=resp.numFound||ia[kind].items.length;
     catalog[kind]=dedupe(catalog[kind].filter(function(it){return !it.archiveId;}).concat(ia[kind].items));
-    rebuildSeries();buildCats();render();
+    rebuildSeries();buildCats();render();scheduleIndexPrecompute();
   }).catch(function(e){
     if(gen!==generation||loading)return;
     setStatus("Internet Archive indisponible ("+shortLoadError(e)+") — le reste de la source gratuite reste affiché.");
@@ -3252,6 +3395,7 @@ function loadXtreamCatalog(src,gen){
         " s, reste en arrière-plan");
     }
     if(tab===d.kind)buildCats();
+    scheduleIndexPrecompute();
     if(first||tab===d.kind)render();
     setStatus(d.label+" prêt ("+fmtCount(next[d.kind].length)+
       ") — le reste du catalogue charge en arrière-plan…");
@@ -3431,6 +3575,7 @@ function loadActive(opts){
         if(!ok||gen!==generation)return;
         buildCats();
         render();
+        scheduleIndexPrecompute();
         setStatus("Catalogue en cache ("+
           catalogCacheAgeLabel(entry.savedAt)+") affiché — "+
           "reconnexion et actualisation en arrière-plan…");
@@ -3876,17 +4021,66 @@ function tabItems(){
   if(view==="recent")return recentItemsFor(recents,activeId,tab);
   return tab==="series"?seriesGroups:catalog[tab];
 }
+/* Index de recherche précalculé une fois, en arrière-plan et par
+   tranches (rendement entre tranches) : jamais sur le chemin
+   d'affichage des chaînes, jamais bloquant pour la recherche
+   (le filtrage indexe lui-même ce qui manque, aussi par tranches).
+   Nouvelle planification = ancienne annulée (génération). */
+function scheduleIndexPrecompute(){
+  var gen=++indexGen;
+  var byTab={live:catalog.live||[],movies:catalog.movies||[],
+    series:seriesGroups||[]};
+  var lists=[byTab[tab]||[]].concat(
+    ["live","movies","series"].filter(function(k){return k!==tab;})
+      .map(function(k){return byTab[k];}));
+  var li=0,i=0;
+  function step(){
+    if(gen!==indexGen)return;
+    var sliceStart=Date.now();
+    while(li<lists.length){
+      var list=lists[li];
+      while(i<list.length){
+        var endI=Math.min(list.length,i+512);
+        for(;i<endI;i++)if(list[i])indexItem(list[i]);
+        if(Date.now()-sliceStart>=FILTER_TIME_BUDGET_MS){
+          setTimeout(step,0);return;
+        }
+      }
+      li++;i=0;
+    }
+  }
+  setTimeout(step,0);
+}
 function buildCats(){
-  var sel=$("cat"),cur=sel.value,groups={};
-  (tab==="series"?seriesGroups:catalog[tab])
-    .concat(favItemsFor(favs,activeId,tab),recentItemsFor(recents,activeId,tab))
-    .forEach(function(it){if(it.group)groups[it.group]=1;});
-  var catNames=Object.keys(groups);
-  catNames=tab==="live"?catNames.sort():sortCategories(catNames);
+  var sel=$("cat"),cur=sel.value;
+  var base=tab==="series"?seriesGroups:catalog[tab];
+  /* Catégories calculées une fois par catalogue (identité + taille
+     + favoris/récents) : changer d'onglet ne rescanne plus tout le
+     catalogue ni ne retrie les catégories. */
+  var favCount=Object.keys(favs||{}).length;
+  var recentMark=recents&&recents.length?(recents[0].at||0):0;
+  var hit=catsCache[tab];
+  var catNames;
+  if(hit&&hit.base===base&&hit.len===base.length&&
+     hit.activeId===activeId&&hit.favCount===favCount&&
+     hit.recentLen===(recents?recents.length:0)&&
+     hit.recentMark===recentMark){
+    catNames=hit.names;
+  }else{
+    var groups={};
+    base.concat(favItemsFor(favs,activeId,tab),
+                recentItemsFor(recents,activeId,tab))
+      .forEach(function(it){if(it.group)groups[it.group]=1;});
+    catNames=Object.keys(groups);
+    catNames=tab==="live"?catNames.sort():sortCategories(catNames);
+    catsCache[tab]={base:base,len:base.length,activeId:activeId,
+      favCount:favCount,recentLen:recents?recents.length:0,
+      recentMark:recentMark,names:catNames};
+  }
   sel.innerHTML='<option value="">Toutes catégories</option>'+
     catNames.map(function(g){
       return '<option value="'+esc(g)+'">'+esc(g)+"</option>";}).join("");
-  if(groups[cur])sel.value=cur;
+  if(catNames.indexOf(cur)>=0)sel.value=cur;
   syncChoiceButtons();
 }
 function subLine(it){
@@ -3904,9 +4098,17 @@ function subLine(it){
 }
 /* ---------- Refonte affichage : Direct liste+aperçu, VOD rangées ---------- */
 function itemKey(it){return favKey(it);}
+var headerHSyncQueued=false;
 function syncHeaderH(){
-  var h=document.querySelector("header");
-  if(h)document.documentElement.style.setProperty("--headerH",h.offsetHeight+"px");
+  if(headerHSyncQueued)return;
+  headerHSyncQueued=true;
+  var run=function(){
+    headerHSyncQueued=false;
+    var h=document.querySelector("header");
+    if(h)document.documentElement.style.setProperty("--headerH",h.offsetHeight+"px");
+  };
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(run);
+  else run();
 }
 function wireImgFallback(el,fallbackClass){
   var img=el.querySelector("img");
@@ -4148,8 +4350,9 @@ function validateVod(it){
   else openMovieDetail(it);
 }
 function render(){
-  if(loading)return;
+  if(loading)return Promise.resolve(false);
   var src=activeSource();
+  var gen=++renderGen;
   var prevVodKey=selectedVod?itemKey(selectedVod):null;
   var ae=document.activeElement;
   var focusKey=IS_TV&&ae&&ae.getAttribute?ae.getAttribute("data-key"):null;
@@ -4157,75 +4360,94 @@ function render(){
     (ae.classList.contains("cardItem")?"cardItem":
      ae.classList.contains("chan")?"chan":null):null;
   stopPreview(true);
-  if(!src)return;
+  if(!src)return Promise.resolve(false);
   updateViewChips();
+  /* Instantané des filtres : si l'utilisateur tape/change d'onglet
+     pendant le filtrage par tranches, cette génération est
+     périmée et son résultat ne touche jamais au DOM. */
+  var tabAt=tab,viewAt=view,shownAt=shown,srcIdAt=activeId;
   var sortSel=$("sort").value;
-  var sortMode=(view==="recent"&&sortSel==="added")?"recent":
-    (view==="fav"&&sortSel==="added")?"fav":sortSel;
-  var items=filterSort(tabItems(),{q:$("q").value,cat:$("cat").value,
-    sort:sortMode,year:$("year").value.trim()});
-  currentList=items;
-  var live=tab==="live";
-  $("liveLayout").hidden=!live;
-  $("vodLayout").hidden=live;
-  if(live){
-    selectedVod=null;
-    var ul=$("chanList");ul.innerHTML="";
-    var frag=document.createDocumentFragment();
-    items.slice(0,shown).forEach(function(it,i){frag.appendChild(chanLi(it,i));});
-    ul.appendChild(frag);
-  }else{
-    var rowsBox=$("rows");rowsBox.innerHTML="";
-    var visible=items.slice(0,shown);
-    buildRows(visible).forEach(function(row){
-      var sec=document.createElement("section");sec.className="rowSection";
-      var h=document.createElement("h3");h.className="rowTitle";
-      h.textContent=row.title;
-      var track=document.createElement("ul");track.className="rowTrack";
-      row.items.forEach(function(it,i){
-        track.appendChild(cardLi(it,i));
-      });
-      sec.appendChild(h);sec.appendChild(track);
-      rowsBox.appendChild(sec);
-    });
-    selectedVod=null;
-    if(prevVodKey)visible.forEach(function(it){
-      if(itemKey(it)===prevVodKey)selectedVod=it;});
-    if(!selectedVod&&visible.length)selectedVod=visible[0];
-    markSelectedVod();
-    fillHero(selectedVod);
-  }
-  var label=tab==="live"?"chaîne(s)":tab==="movies"?"film(s)":"série(s)";
-  var extra="";
-  if(src.type==="free"&&(tab==="movies"||tab==="series")&&ia[tab].total)
-    extra=" • Internet Archive : "+ia[tab].items.length+" / "+ia[tab].total+" chargé(s)";
-  if(!$("status").classList.contains("err")){
-    if(!items.length&&view==="fav")
-      setStatus("Aucun favori dans cet onglet pour cette source. Touche ☆ sur une chaîne, un film ou une série pour l’ajouter.");
-    else if(!items.length&&view==="recent")
-      setStatus("Aucun récent dans cet onglet pour cette source. Les films et épisodes regardés apparaîtront ici, avec leur position de reprise.");
-    else
-      setStatus(items.length+" "+label+(items.length>shown?" (affichés : "+shown+")":"")+extra);
-  }
-  $("btnMoreLocal").hidden=items.length<=shown;
-  $("btnMoreIA").hidden=!(src.type==="free"&&view==="all"&&(tab==="movies"||tab==="series")&&
-    ia[tab].items.length<ia[tab].total);
-  if(src.type==="free"&&(tab==="movies"||tab==="series"))
-    $("btnMoreIA").textContent="Charger plus Internet Archive ("+ia[tab].items.length+" / "+ia[tab].total+")";
-  syncHeaderH();
-  if(focusKey&&focusCls){
-    var target=document.querySelector(
-      (focusCls==="cardItem"?"#rows .cardItem":"#chanList .chan")+
-      '[data-key="'+focusKey.replace(/"/g,"")+'"]');
-    if(target)try{target.focus();}catch(e){}
-    else{
-      /* Élément focalisé retiré (favori enlevé en vue Favoris) :
-         focus sur le premier élément restant, sinon le filtre Favoris. */
-      var first=document.querySelector("#rows .cardItem,#chanList .chan")||
-        document.querySelector('#viewChips button[data-view="fav"]');
-      if(first)try{first.focus();}catch(e){}
+  var sortMode=(viewAt==="recent"&&sortSel==="added")?"recent":
+    (viewAt==="fav"&&sortSel==="added")?"fav":sortSel;
+  var opts={q:$("q").value,cat:$("cat").value,
+    sort:sortMode,year:$("year").value.trim()};
+  var sourceItems=tabItems(),statusSeqAt=statusSeq;
+  return filterSortAsync(sourceItems,opts,{
+    isCancelled:function(){
+      return gen!==renderGen||loading||tab!==tabAt||view!==viewAt||
+        activeId!==srcIdAt;
     }
-  }
+  }).then(function(items){
+    if(!items||gen!==renderGen)return false;
+    currentList=items;
+    var live=tabAt==="live";
+    $("liveLayout").hidden=!live;
+    $("vodLayout").hidden=live;
+    /* Rendu limité : seuls les premiers éléments (shown) deviennent
+       des nœuds DOM, même si la recherche 1 lettre matche tout le
+       catalogue ; le total reste affiché dans le statut. */
+    var visible=items.slice(0,shownAt);
+    if(live){
+      selectedVod=null;
+      var ul=$("chanList");ul.innerHTML="";
+      var frag=document.createDocumentFragment();
+      visible.forEach(function(it,i){frag.appendChild(chanLi(it,i));});
+      ul.appendChild(frag);
+    }else{
+      var rowsBox=$("rows");rowsBox.innerHTML="";
+      var rowsFrag=document.createDocumentFragment();
+      buildRows(visible).forEach(function(row){
+        var sec=document.createElement("section");sec.className="rowSection";
+        var h=document.createElement("h3");h.className="rowTitle";
+        h.textContent=row.title;
+        var track=document.createElement("ul");track.className="rowTrack";
+        row.items.forEach(function(it,i){
+          track.appendChild(cardLi(it,i));
+        });
+        sec.appendChild(h);sec.appendChild(track);
+        rowsFrag.appendChild(sec);
+      });
+      rowsBox.appendChild(rowsFrag);
+      selectedVod=null;
+      if(prevVodKey)visible.forEach(function(it){
+        if(itemKey(it)===prevVodKey)selectedVod=it;});
+      if(!selectedVod&&visible.length)selectedVod=visible[0];
+      markSelectedVod();
+      fillHero(selectedVod);
+    }
+    var label=tabAt==="live"?"chaîne(s)":tabAt==="movies"?"film(s)":"série(s)";
+    var extra="";
+    if(src.type==="free"&&(tabAt==="movies"||tabAt==="series")&&ia[tabAt].total)
+      extra=" • Internet Archive : "+ia[tabAt].items.length+" / "+ia[tabAt].total+" chargé(s)";
+    /* Un statut posé après le début du rendu (fin de chargement,
+       section prête, cache) prime sur le compteur du rendu. */
+    if(statusSeq===statusSeqAt&&!$("status").classList.contains("err")){
+      if(!items.length&&viewAt==="fav")
+        setStatus("Aucun favori dans cet onglet pour cette source. Touche ☆ sur une chaîne, un film ou une série pour l’ajouter.");
+      else if(!items.length&&viewAt==="recent")
+        setStatus("Aucun récent dans cet onglet pour cette source. Les films et épisodes regardés apparaîtront ici, avec leur position de reprise.");
+      else
+        setStatus(items.length+" "+label+(items.length>shownAt?" (affichés : "+shownAt+")":"")+extra);
+    }
+    $("btnMoreLocal").hidden=items.length<=shownAt;
+    $("btnMoreIA").hidden=!(src.type==="free"&&viewAt==="all"&&(tabAt==="movies"||tabAt==="series")&&
+      ia[tabAt].items.length<ia[tabAt].total);
+    if(src.type==="free"&&(tabAt==="movies"||tabAt==="series"))
+      $("btnMoreIA").textContent="Charger plus Internet Archive ("+ia[tabAt].items.length+" / "+ia[tabAt].total+")";
+    syncHeaderH();
+    if(focusKey&&focusCls){
+      var target=document.querySelector(
+        (focusCls==="cardItem"?"#rows .cardItem":"#chanList .chan")+
+        '[data-key="'+focusKey.replace(/"/g,"")+'"]');
+      if(target)try{target.focus();}catch(e){}
+      else{
+        var first=document.querySelector("#rows .cardItem,#chanList .chan")||
+          document.querySelector('#viewChips button[data-view="fav"]');
+        if(first)try{first.focus();}catch(e){}
+      }
+    }
+    return true;
+  });
 }
 function renderWelcome(){
   var w=$("welcome"),src=activeSource();
@@ -5213,27 +5435,42 @@ function loadSeriesDetail(group){
   });
 }
 var actorState=null;
-function actorEntries(){
-  var entries=[];
-  (catalog.movies||[]).forEach(function(it){
-    entries.push({item:it,cast:knownDetail(it).cast});});
-  (seriesGroups||catalog.series||[]).forEach(function(it){
-    entries.push({item:it,cast:knownDetail(it).cast});});
-  return entries;
+/* Clés d'acteurs connues (liste Xtream/M3U ou fiche en cache),
+   précalculées une fois par élément et par cast source. Aucun
+   scan acteur au chargement ni à la recherche : uniquement à
+   l'ouverture d'une fiche (1 titre) ou au clic sur un acteur. */
+function knownCastKeys(it){
+  var cached=cachedDetail(it);
+  var cast=cached&&cached.cast&&cached.cast.length?cached.cast:it.cast;
+  if(it._castKeysSrc===cast&&it._castKeys)return it._castKeys;
+  var keys=actorKeysOf(cast);
+  if(keys.length){it._castKeysSrc=cast;it._castKeys=keys;}
+  return keys;
+}
+function actorResultSeen(state,it){
+  var k=itemKey(it);
+  if(state.seen[k])return true;
+  state.seen[k]=1;return false;
 }
 function renderActorResults(){
-  if(!actorState)return;
-  var results=itemsWithActor(actorEntries(),actorState.name);
+  if(!actorState)return [];
+  var results=actorState.results.slice().sort(function(a,b){
+    var ra=a.kind==="seriesGroup"?1:0,rb=b.kind==="seriesGroup"?1:0;
+    if(ra!==rb)return ra-rb;
+    var ka=normName(a),kb=normName(b);
+    return ka<kb?-1:ka>kb?1:0;
+  });
   var films=results.filter(function(it){return it.kind!=="seriesGroup";});
   var series=results.filter(function(it){return it.kind==="seriesGroup";});
   var ae=document.activeElement;
   var focusKey=ae&&ae.getAttribute?ae.getAttribute("data-key"):null;
   var ul=$("actorList");ul.innerHTML="";
-  results.forEach(function(it){
+  /* Rendu limité même si l'acteur est partout dans le catalogue. */
+  results.slice(0,ACTOR_RENDER_LIMIT).forEach(function(it){
     var li=document.createElement("li");
     li.className="actorItem";li.tabIndex=0;li.setAttribute("role","button");
     li.setAttribute("data-key",itemKey(it));
-    li.innerHTML=(it.logo?'<img loading="lazy" decoding="async" alt="" src="'+esc(it.logo)+'">':
+    li.innerHTML=(it.logo?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+esc(it.logo)+'">':
       '<div class="ph">'+(it.kind==="seriesGroup"?"📚":"🎬")+"</div>")+
       '<div class="grow"><div class="t">'+esc(it.name)+'</div>'+
       '<div class="s">'+esc((it.kind==="seriesGroup"?"Série":"Film")+
@@ -5246,11 +5483,17 @@ function renderActorResults(){
   var status=films.length+" film"+(films.length>1?"s":"")+" • "+
     series.length+" série"+(series.length>1?"s":"")+
     " avec "+actorState.name+" dans le catalogue de cette source.";
-  if(scan&&!scan.done)
+  if(results.length>ACTOR_RENDER_LIMIT)
+    status+=" Affichés : "+ACTOR_RENDER_LIMIT+".";
+  if(actorState.knownScanning)
+    status+=" Recherche dans les métadonnées connues : "+
+      actorState.knownChecked+" / "+actorState.knownTotal+"… (Fermer pour arrêter)";
+  else if(scan&&!scan.done)
     status+=" Recherche en cours dans les fiches inconnues : "+
       scan.checked+" / "+scan.total+" vérifiées… (Fermer pour arrêter)";
   else if(scan&&scan.total)
-    status+=" Recherche terminée ("+scan.total+" fiches vérifiées).";
+    status+=" Recherche terminée ("+scan.total+" fiches vérifiées"+
+      (scan.truncated?", limite atteinte : résultats partiels":"")+").";
   else if(!results.length)
     status+=" Aucun autre titre connu : les métadonnées d'acteurs "+
       "ne sont pas fournies pour le reste du catalogue.";
@@ -5265,20 +5508,87 @@ function renderActorResults(){
   }
   return results;
 }
+/* Rendu acteur throttlé pendant le scan progressif : jamais un
+   rescan ni un re-rendu complet à chaque fiche vérifiée. */
+function scheduleActorRender(force){
+  if(!actorState)return;
+  var nowMs=Date.now();
+  if(force||nowMs-(actorState.lastRenderAt||0)>=250){
+    actorState.lastRenderAt=nowMs;
+    renderActorResults();
+    return;
+  }
+  if(actorState.renderTimer)return;
+  actorState.renderTimer=setTimeout(function(){
+    if(actorState)actorState.renderTimer=null;
+    if(actorState&&$("modalActor").classList.contains("open")){
+      actorState.lastRenderAt=Date.now();
+      renderActorResults();
+    }
+  },260);
+}
 function openActor(name){
   if(loading||!name)return;
   cancelActorScan();
-  actorState={name:name,returnFocus:document.activeElement,scan:null};
+  var state={name:name,key:actorKey(name),
+    returnFocus:document.activeElement,scan:null,results:[],seen:{},
+    knownScanning:true,knownChecked:0,knownTotal:0,unknownQueue:[],
+    lastRenderAt:0,renderTimer:null,cancelled:false};
+  actorState=state;
   $("actorTitle").textContent=name;
   $("modalActor").classList.add("open");
-  var results=renderActorResults();
-  var first=$("actorList").children&&$("actorList").children[0];
-  try{(first||$("btnActorClose")).focus({preventScroll:true});}
-  catch(e){try{(first||$("btnActorClose")).focus();}catch(e2){}}
-  startActorScan();
+  /* Scan des métadonnées connues par tranches avec rendement :
+     petit catalogue = résultats immédiats, gros catalogue =
+     interface réactive, Fermer/Retour annule à tout moment. */
+  var lists=[catalog.movies||[],seriesGroups||catalog.series||[]];
+  state.knownTotal=lists[0].length+lists[1].length;
+  var li=0,i=0;
+  function knownStep(){
+    if(state.cancelled||actorState!==state)return;
+    var sliceStart=Date.now();
+    while(li<lists.length){
+      var list=lists[li];
+      while(i<list.length){
+        var endI=Math.min(list.length,i+512);
+        for(;i<endI;i++){
+          var it=list[i];
+          state.knownChecked++;
+          var keys=knownCastKeys(it);
+          if(keys.indexOf(state.key)>=0){
+            if(!actorResultSeen(state,it))state.results.push(it);
+          }else if(it.xtreamId!=null&&!keys.length&&!cachedDetail(it)){
+            state.unknownQueue.push(it);
+          }
+        }
+        if(Date.now()-sliceStart>=FILTER_TIME_BUDGET_MS){
+          scheduleActorRender(false);
+          setTimeout(knownStep,0);return;
+        }
+      }
+      li++;i=0;
+    }
+    state.knownScanning=false;
+    scheduleActorRender(true);
+    var first=$("actorList").children&&$("actorList").children[0];
+    if(document.activeElement===$("btnActorClose")||!first){
+      /* Focus initial seulement s'il n'a pas déjà été déplacé. */
+      if(!first)try{$("btnActorClose").focus({preventScroll:true});}catch(e){}
+    }
+    startActorScan(state);
+  }
+  knownStep();
+  var firstNow=$("actorList").children&&$("actorList").children[0];
+  try{(firstNow||$("btnActorClose")).focus({preventScroll:true});}
+  catch(e){try{(firstNow||$("btnActorClose")).focus();}catch(e2){}}
 }
 function cancelActorScan(){
-  if(actorState&&actorState.scan)actorState.scan.cancelled=true;
+  if(!actorState)return;
+  actorState.cancelled=true;
+  if(actorState.scan)actorState.scan.cancelled=true;
+  if(actorState.renderTimer){
+    clearTimeout(actorState.renderTimer);
+    actorState.renderTimer=null;
+  }
 }
 function closeActor(){
   cancelActorScan();
@@ -5300,38 +5610,43 @@ function openActorResult(it){
     openMovieDetail(it,{returnFocus:back});
   }
 }
-function startActorScan(){
+/* Scan progressif des fiches inconnues, seulement après clic
+   acteur : borné (ACTOR_SCAN_MAX fiches), 2 en parallèle, timeout
+   par fiche (fetchDetail : total 15 s), annulable par Fermer/
+   Retour, résultats ajoutés au fil de l'eau sans rescan. */
+function startActorScan(state){
   var src=activeSource();
-  if(!actorState||!src||src.type!=="xtream")return;
-  var queue=[];
-  (catalog.movies||[]).concat(seriesGroups||catalog.series||[])
-    .forEach(function(it){
-      if(it.xtreamId!=null&&!cachedDetail(it)&&
-         !parseCast(it.cast).length)queue.push(it);
-    });
-  if(!queue.length)return;
-  var scan={cancelled:false,done:false,checked:0,total:queue.length};
-  actorState.scan=scan;
-  renderActorResults();
+  if(!state||state.cancelled||actorState!==state)return;
+  if(!src||src.type!=="xtream"||!state.unknownQueue.length){
+    scheduleActorRender(true);return;
+  }
+  var queue=state.unknownQueue.slice(0,ACTOR_SCAN_MAX);
+  var scan={cancelled:false,done:false,checked:0,total:queue.length,
+    truncated:state.unknownQueue.length>queue.length};
+  state.scan=scan;
+  state.unknownQueue=[];
+  scheduleActorRender(true);
   var idx=0;
   function worker(){
-    if(scan.cancelled||!actorState||actorState.scan!==scan)
+    if(scan.cancelled||state.cancelled||actorState!==state)
       return Promise.resolve();
     if(idx>=queue.length)return Promise.resolve();
     var it=queue[idx++];
     return fetchDetail(it).then(function(info){
+      if(scan.cancelled||state.cancelled||actorState!==state)return;
       scan.checked++;
-      var found=info&&castHasActor(info.cast,actorState.name);
-      if(found||scan.checked%25===0)renderActorResults();
+      var found=info&&castHasActor(info.cast,state.name);
+      if(found&&!actorResultSeen(state,it))state.results.push(it);
+      if(found||scan.checked%25===0)scheduleActorRender(false);
       return new Promise(function(res){setTimeout(res,30);});
     }).then(worker);
   }
   Promise.all([worker(),worker()]).then(function(){
+    if(scan.cancelled||state.cancelled||actorState!==state)return;
     scan.done=true;
     saveDetailCache(true);
-    if(actorState&&actorState.scan===scan&&
-       $("modalActor").classList.contains("open"))
-      renderActorResults();
+    if($("modalActor").classList.contains("open"))
+      scheduleActorRender(true);
   });
 }
 document.addEventListener("keydown",function(ev){
@@ -5707,10 +6022,23 @@ function filtersChanged(reloadIA){
     },650);
   }
 }
-$("q").addEventListener("input",function(){filtersChanged(true);});
-$("cat").addEventListener("change",function(){filtersChanged(false);});
-$("sort").addEventListener("change",function(){filtersChanged(true);});
-$("year").addEventListener("input",function(){filtersChanged(true);});
+/* Recherche et année : debounce 300 ms. Taper « a » puis continuer
+   ne lance aucun filtrage intermédiaire ; seule la dernière frappe
+   compte, et le filtrage lui-même est chunké/annulable (render).
+   Catégorie/tri : immédiats (choix discret), ils annulent un
+   debounce en attente puisqu'ils lisent déjà la dernière saisie. */
+var searchDebouncer=makeDebouncer(SEARCH_DEBOUNCE_MS);
+function queueFiltersChanged(){
+  if(loading)return;
+  renderGen++; /* invalide tout filtrage en cours, saisie plus récente */
+  searchDebouncer.schedule(function(){filtersChanged(true);});
+}
+$("q").addEventListener("input",queueFiltersChanged);
+$("cat").addEventListener("change",function(){
+  searchDebouncer.cancel();filtersChanged(false);});
+$("sort").addEventListener("change",function(){
+  searchDebouncer.cancel();filtersChanged(true);});
+$("year").addEventListener("input",queueFiltersChanged);
 $("btnMoreLocal").onclick=function(){shown+=300;render();};
 $("btnMoreIA").onclick=function(){
   if(tab==="movies"||tab==="series")loadIA(tab,ia[tab].page+1,generation);
@@ -5840,7 +6168,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=24",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=25",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
