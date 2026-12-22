@@ -57,6 +57,13 @@ button.favBtn[aria-pressed="true"]{background:#4a3517;color:#ffc53d;border:1px s
 .progress{height:5px;background:#3a2e23;border-radius:99px;margin-top:6px;overflow:hidden}
 .progress i{display:block;height:100%;background:var(--acc)}
 .resumeLine{color:var(--acc2);font-size:12.5px;margin-top:3px;font-weight:600}
+/* 1.6.22 : dialogue Reprendre / Depuis le début / Annuler, par-dessus la fiche série */
+#modalResume{z-index:85;align-items:center}
+#modalResume .sheet{max-width:520px;border-radius:18px;margin:0 12px}
+#resumeMeta{color:var(--mut);font-size:14px;line-height:1.45}
+.resumeActions{display:flex;flex-direction:column;gap:10px;margin-top:16px}
+.resumeActions button{width:100%;padding:15px 16px;font-size:16px;text-align:left;min-height:52px}
+.resumeActions button:focus{outline:3px solid var(--acc2);outline-offset:2px}
 #favToast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));z-index:80;background:#2c231c;border:1px solid var(--acc);color:var(--txt);padding:10px 16px;border-radius:999px;font-size:14px;box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:92vw;text-align:center}
 #favToast[hidden]{display:none}
 .card{background:var(--card);border-radius:var(--rad);padding:16px;margin-bottom:12px}
@@ -224,6 +231,11 @@ li.item .s{font-size:22px;margin-top:6px}
 .star{font-size:34px;padding:10px;outline:none}
 #favToast{bottom:48px;font-size:26px;padding:16px 30px}
 .resumeLine{font-size:21px}
+#modalResume .sheet{max-width:980px;padding:44px 48px}
+#resumeTitle{font-size:38px}
+#resumeMeta{font-size:26px}
+.resumeActions{gap:16px;margin-top:26px}
+.resumeActions button{padding:24px 28px;font-size:29px;min-height:84px;border-radius:16px}
 .card{padding:32px;margin-bottom:20px;max-width:1200px}
 .card h2{font-size:34px}
 .card p{font-size:26px}
@@ -451,7 +463,7 @@ main{padding:10px 28px 48px}
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.21</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.22</span></h1>
   <div class="headIcons">
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
     <button id="btnReloadM" aria-label="Actualiser">↻</button>
@@ -616,6 +628,16 @@ main{padding:10px 28px 48px}
   <button class="ghost" data-close style="width:100%;padding:12px;margin-top:16px">Fermer</button>
 </div></div>
 
+<div class="modal" id="modalResume" role="alertdialog" aria-modal="true" aria-labelledby="resumeTitle" aria-describedby="resumeMeta"><div class="sheet">
+  <h2 id="resumeTitle"></h2>
+  <div id="resumeMeta"></div>
+  <div class="resumeActions">
+    <button id="btnResumeGo" class="primary"></button>
+    <button id="btnResumeStart"></button>
+    <button id="btnResumeCancel" class="ghost">Annuler</button>
+  </div>
+</div></div>
+
 <div class="modal" id="modalHelp"><div class="sheet help">
   <h2>Donbonbon TV sur Smart TV Samsung</h2>
   <ol>
@@ -631,7 +653,7 @@ main{padding:10px 28px 48px}
   <h2>Direct et rangées</h2>
   <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées horizontales d’affiches par catégorie, grande affiche et détail de la sélection au-dessus.</p>
   <h2>Favoris, récents et reprise</h2>
-  <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer reprend où tu t’étais arrêté (position effacée quand c’est terminé). Tout reste en local sur cet appareil.</p>
+  <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> (de la série : S1E1) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil.</p>
   <h2>Reprise rapide</h2>
   <p>Après un chargement complet, le catalogue est gardé en <b>cache local sur cet appareil</b> (moins de 24 h) : à la réouverture il s’affiche tout de suite, puis la connexion est revérifiée et le catalogue actualisé en arrière-plan avec une barre discrète, sans bloquer la navigation. Aucune session permanente n’est conservée et le mot de passe n’est pas mis dans le cache. Premier lancement, cache absent/incomplet/trop vieux ou source modifiée : chargement bloquant comme avant, avec les barres de progression.</p>
   <h2>Limites du navigateur TV</h2>
@@ -1607,6 +1629,138 @@ function purgeSourceFavRecents(favs,recents,sourceId){
     recents:(recents||[]).filter(function(r){return r&&r.sourceId!==sourceId;})};
 }
 
+/* --- Dialogue reprise (1.6.22) : recliquer un film, un épisode ou
+   une série commencée propose Reprendre / Depuis le début / Annuler.
+   Jamais au tout début (<10 s) ni quasi fini (>=95 % ou 30 dernières
+   secondes) : cleanPosition renvoie 0, lecture directe du début.
+   Persistance par source : seuls les récents de la source active
+   comptent, et « Depuis le début » efface la progression concernée. */
+function formatSE(season,episode){
+  var s=(season==null||season===""||!isFinite(+season))?null:+season;
+  var e=(episode==null||episode===""||!isFinite(+episode))?null:+episode;
+  if(s!=null&&e!=null)return "S"+s+"E"+e;
+  if(e!=null)return "E"+e;
+  if(s!=null)return "S"+s;
+  return "";
+}
+function episodeSEOf(it){
+  if(!it)return{season:null,episode:null};
+  if(it.season!=null||it.episode!=null)
+    return{season:it.season==null?null:+it.season,
+           episode:it.episode==null?null:+it.episode};
+  var p=parseSE(it.name);
+  return p?{season:p.season,episode:p.episode}:{season:null,episode:null};
+}
+/* Identité stable d'une série : id Xtream si présent, sinon clé de
+   regroupement M3U/gratuit. Stockée sur l'épisode à la lecture
+   (seriesId) pour ne pas confondre deux séries homonymes. */
+function seriesIdOfGroup(group){
+  if(!group)return "";
+  if(group.xtreamId!=null&&group.xtreamId!=="")return "xt:"+group.xtreamId;
+  return group.key||group.id||seriesKey(group.name||"");
+}
+function recentBelongsToSeries(entry,group){
+  if(!entry||!entry.item||entry.item.kind!=="series"||!group)return false;
+  var it=entry.item;
+  if(it.seriesId)return String(it.seriesId)===String(seriesIdOfGroup(group));
+  if(group.episodes&&group.episodes.length){
+    for(var i=0;i<group.episodes.length;i++)
+      if(favKeyFor(entry.sourceId,group.episodes[i].item)===
+         favKeyFor(entry.sourceId,it))return true;
+  }
+  /* Anciens récents sans seriesId : titre de série parsé du nom
+     d'épisode (couvre les séries Xtream, sans clé de regroupement). */
+  var p=parseSE(it.name);
+  if(!p||!p.series)return false;
+  return seriesKey(p.series)===(group.key||seriesKey(group.name||""));
+}
+/* Épisode le plus récemment regardé de cette série sur cette source.
+   onlyProgress=true : seulement s'il reste une position reprenable. */
+function seriesRecentEntry(recents,sourceId,group,onlyProgress){
+  var best=null;
+  (recents||[]).forEach(function(r){
+    if(!r||r.sourceId!==sourceId||!recentBelongsToSeries(r,group))return;
+    var pos=cleanPosition(r.position,r.duration);
+    if(onlyProgress&&!pos)return;
+    if(!best||(+r.at||0)>(+best.entry.at||0)){
+      var se=episodeSEOf(r.item);
+      best={entry:r,item:r.item,position:pos,
+        duration:(+r.duration>0)?Math.floor(+r.duration):0,
+        season:se.season,episode:se.episode};
+    }
+  });
+  return best;
+}
+function seriesResumeCandidate(recents,sourceId,group){
+  return seriesRecentEntry(recents,sourceId,group,true);
+}
+/* Premier épisode de la série : S1E1 en priorité, les spéciaux
+   (saison 0) et sans-saison seulement s'il n'y a rien d'autre. */
+function firstEpisodeEntry(group){
+  var eps=(group&&group.episodes)||[];
+  if(!eps.length)return null;
+  return eps.slice().sort(function(a,b){
+    var sa=a.season==null?999:(a.season===0?900:a.season);
+    var sb=b.season==null?999:(b.season===0?900:b.season);
+    if(sa!==sb)return sa-sb;
+    var ea=a.episode==null?9999:a.episode;
+    var eb=b.episode==null?9999:b.episode;
+    if(ea!==eb)return ea-eb;
+    return norm(a.item.name)<norm(b.item.name)?-1:1;
+  })[0];
+}
+/* Choix de reprise pour un film ou un épisode individuel, ou null
+   si rien à proposer (pas commencé, début, quasi fini, autre source). */
+function resumeChoiceFor(recents,sourceId,it){
+  if(!it||(it.kind!=="movies"&&it.kind!=="series"))return null;
+  var k=favKeyFor(sourceId,it),best=null;
+  (recents||[]).forEach(function(r){
+    if(!r||r.sourceId!==sourceId||!r.item)return;
+    if(favKeyFor(r.sourceId,r.item)!==k)return;
+    if(!best||(+r.at||0)>(+best.at||0))best=r;
+  });
+  if(!best)return null;
+  var pos=cleanPosition(best.position,best.duration);
+  if(!pos)return null;
+  var se=episodeSEOf(it);
+  return{entry:best,position:pos,
+    duration:(+best.duration>0)?Math.floor(+best.duration):0,
+    season:se.season,episode:se.episode};
+}
+function clearItemResume(recents,sourceId,it){
+  var k=favKeyFor(sourceId,it);
+  return (recents||[]).map(function(r){
+    if(r&&r.sourceId===sourceId&&r.item&&r.position&&
+       favKeyFor(r.sourceId,r.item)===k){
+      var c=shallowCopy(r);c.position=0;return c;
+    }
+    return r;
+  });
+}
+/* Repartir du début de la série efface la progression de tous ses
+   épisodes sur cette source (sinon l'ancien épisode en cours
+   reproposerait sa reprise au prochain clic). */
+function clearSeriesResume(recents,sourceId,group){
+  return (recents||[]).map(function(r){
+    if(r&&r.sourceId===sourceId&&r.position&&
+       recentBelongsToSeries(r,group)){
+      var c=shallowCopy(r);c.position=0;return c;
+    }
+    return r;
+  });
+}
+function resumeDialogLabels(kind,choice,firstSE){
+  var se=formatSE(choice&&choice.season,choice&&choice.episode);
+  return{
+    resume:"▶ Reprendre "+(kind!=="movie"&&se?se+" ":"")+
+      "à "+formatClock(choice?choice.position:0),
+    start:kind==="series"?
+      "↺ Depuis le début de la série"+(firstSE?" ("+firstSE+")":""):
+      kind==="episode"?"↺ Depuis le début de l’épisode":
+      "↺ Depuis le début",
+    cancel:"Annuler"};
+}
+
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -1631,7 +1785,14 @@ if(typeof module!=="undefined"&&module.exports){
     cleanPosition:cleanPosition,formatClock:formatClock,
     progressPercent:progressPercent,normalizeFavRecents:normalizeFavRecents,
     upsertRecent:upsertRecent,favItemsFor:favItemsFor,
-    recentItemsFor:recentItemsFor,purgeSourceFavRecents:purgeSourceFavRecents};
+    recentItemsFor:recentItemsFor,purgeSourceFavRecents:purgeSourceFavRecents,
+    formatSE:formatSE,episodeSEOf:episodeSEOf,seriesIdOfGroup:seriesIdOfGroup,
+    recentBelongsToSeries:recentBelongsToSeries,
+    seriesRecentEntry:seriesRecentEntry,
+    seriesResumeCandidate:seriesResumeCandidate,
+    firstEpisodeEntry:firstEpisodeEntry,resumeChoiceFor:resumeChoiceFor,
+    clearItemResume:clearItemResume,clearSeriesResume:clearSeriesResume,
+    resumeDialogLabels:resumeDialogLabels};
 }
 </script>
 
@@ -3163,7 +3324,20 @@ function snapshot(it){
     group:it.group||"",kind:it.kind,year:it.year||null,years:it.years||null,
     added:it.added||0,rating:it.rating||null,archiveId:it.archiveId||null,
     xtreamId:it.xtreamId!=null?it.xtreamId:null,episodes:eps,
-    key:it.key||null,seasonCount:it.seasonCount||null};
+    key:it.key||null,seasonCount:it.seasonCount||null,
+    seriesId:it.seriesId||null,seriesName:it.seriesName||null,
+    season:it.season==null?null:it.season,
+    episode:it.episode==null?null:it.episode};
+}
+/* Marque un épisode de son identité série (persistée dans les
+   récents) pour retrouver la reprise depuis la fiche série. */
+function annotateEpisode(group,e){
+  if(!group||!e||!e.item)return e?e.item:null;
+  e.item.seriesId=seriesIdOfGroup(group);
+  e.item.seriesName=group.name||"";
+  if(e.season!=null)e.item.season=e.season;
+  if(e.episode!=null)e.item.episode=e.episode;
+  return e.item;
 }
 function pushRecent(it){
   if(!it||!activeId)return;
@@ -3184,6 +3358,107 @@ function resumePositionFor(it){
   if(!it||(it.kind!=="movies"&&it.kind!=="series"))return 0;
   var r=recentEntryFor(it);
   return r?cleanPosition(r.position,r.duration):0;
+}
+/* --- Dialogue reprise (1.6.22) : focus initial sur Reprendre,
+   tactile / clavier / télécommande (flèches + OK), Échap/Retour
+   annule sans fermer la fiche série dessous. Annuler rend le focus
+   à l'élément d'origine (ou à la liste d'épisodes si elle est
+   ouverte) ; un choix restaure d'abord le focus d'origine pour que
+   le lecteur sache où revenir à la fermeture. */
+var resumeDialog=null;
+function resumeMetaText(choice){
+  var txt="Position enregistrée : "+formatClock(choice.position);
+  if(choice.duration>choice.position)
+    txt+=" / "+formatClock(choice.duration)+
+      " ("+progressPercent(choice.position,choice.duration)+" %)";
+  return txt;
+}
+function showResumeDialog(opts){
+  var ae=document.activeElement;
+  resumeDialog={onResume:opts.onResume,onStart:opts.onStart,
+    returnFocus:(ae&&ae!==document.body&&document.contains(ae))?ae:null};
+  $("resumeTitle").textContent=opts.title||"Reprendre ?";
+  $("resumeMeta").textContent=opts.meta||"";
+  $("btnResumeGo").textContent=opts.labels.resume;
+  $("btnResumeStart").textContent=opts.labels.start;
+  $("btnResumeCancel").textContent=opts.labels.cancel||"Annuler";
+  $("modalResume").classList.add("open");
+  try{$("btnResumeGo").focus({preventScroll:true});}
+  catch(e){try{$("btnResumeGo").focus();}catch(e2){}}
+}
+function hideResumeDialog(restoreFocus){
+  var d=resumeDialog;resumeDialog=null;
+  $("modalResume").classList.remove("open");
+  if(!d)return null;
+  if(restoreFocus){
+    var ms=$("modalSeries"),target=null;
+    if(d.returnFocus&&document.contains(d.returnFocus)&&
+       (!ms.classList.contains("open")||
+        (ms.contains&&ms.contains(d.returnFocus))))
+      target=d.returnFocus;
+    if(!target&&ms.classList.contains("open"))
+      target=document.querySelector("#epList .epItem")||
+        document.querySelector("#seasonChips button.on")||
+        $("btnSeriesFav");
+    if(target)try{target.focus();}catch(e){}
+  }
+  return d;
+}
+function cancelResumeDialog(){hideResumeDialog(true);}
+function chooseResume(which){
+  var d=hideResumeDialog(true);
+  if(!d)return;
+  if(which==="start"){if(d.onStart)d.onStart();}
+  else if(d.onResume)d.onResume();
+}
+$("btnResumeGo").onclick=function(){chooseResume("resume");};
+$("btnResumeStart").onclick=function(){chooseResume("start");};
+$("btnResumeCancel").onclick=cancelResumeDialog;
+$("modalResume").addEventListener("click",function(ev){
+  if(ev.target===$("modalResume"))cancelResumeDialog();
+});
+document.addEventListener("keydown",function(ev){
+  if(!resumeDialog||!$("modalResume").classList.contains("open"))return;
+  var key=ev.key||"",code=ev.keyCode||ev.which||0;
+  if(key==="Escape"||key==="BrowserBack"||key==="Backspace"||
+     code===10009||code===461||code===8){
+    ev.preventDefault();ev.stopPropagation();cancelResumeDialog();return;
+  }
+  var btns=[$("btnResumeGo"),$("btnResumeStart"),$("btnResumeCancel")];
+  var idx=btns.indexOf(document.activeElement);
+  if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39){
+    ev.preventDefault();ev.stopPropagation();
+    btns[idx<0?0:(idx+1)%btns.length].focus();return;
+  }
+  if(key==="ArrowUp"||key==="ArrowLeft"||code===38||code===37){
+    ev.preventDefault();ev.stopPropagation();
+    btns[idx<0?0:(idx+btns.length-1)%btns.length].focus();return;
+  }
+  if(key==="Tab"||code===9){
+    ev.preventDefault();ev.stopPropagation();
+    btns[ev.shiftKey?(idx<=0?btns.length-1:idx-1):
+      (idx<0||idx===btns.length-1?0:idx+1)].focus();
+  }
+},true);
+/* Lecture demandée par l'utilisateur (film ou épisode individuel) :
+   dialogue si une position reprenable existe sur la source active,
+   sinon lecture directe du début. Le zapping ⏮/⏭ dans le lecteur
+   garde la reprise automatique sans dialogue. */
+function requestPlayItem(it,list,idx){
+  if(loading||!it)return;
+  var choice=resumeChoiceFor(recents,activeId,it);
+  if(!choice){playItem(it,list,idx,null,0);return;}
+  var kind=it.kind==="series"?"episode":"movie";
+  showResumeDialog({
+    title:it.name||(kind==="episode"?"Épisode":"Film"),
+    meta:resumeMetaText(choice),
+    labels:resumeDialogLabels(kind,choice),
+    onResume:function(){playItem(it,list,idx,null,choice.position);},
+    onStart:function(){
+      recents=clearItemResume(recents,activeId,it);
+      LS.set("recents",recents);
+      playItem(it,list,idx,null,0);
+    }});
 }
 /* Sauvegarde de position (films/épisodes uniquement) : périodique
    pendant la lecture, à la pause, à la fermeture, au zapping, quand
@@ -3447,13 +3722,22 @@ function fillHero(it){
   $("heroTitle").textContent=it.name;
   $("heroSub").textContent=subLine(it);
   var resume=resumePositionFor(it);
-  $("heroMeta").textContent=it.kind==="seriesGroup"?
+  var cand=it.kind==="seriesGroup"?
+    seriesResumeCandidate(recents,activeId,it):null;
+  $("heroMeta").textContent=cand?
+    "▶ Reprise "+formatSE(cand.season,cand.episode)+" à "+
+      formatClock(cand.position)+
+      " — valide pour reprendre ou repartir du début de la série.":
+    it.kind==="seriesGroup"?
     "Série — valide pour choisir la saison et l’épisode.":
-    (resume?"▶ Reprise à "+formatClock(resume)+" — valide pour continuer.":
+    (resume?"▶ Reprise à "+formatClock(resume)+
+      " — valide pour reprendre ou repartir du début.":
      "Film — valide pour lancer la lecture.");
   $("btnHeroPlay").hidden=false;$("btnHeroFav").hidden=false;
-  $("btnHeroPlay").textContent=it.kind==="seriesGroup"?"▶ Ouvrir la série":
-    (resume?"▶ Reprendre":"▶ Lire");
+  $("btnHeroPlay").textContent=cand?
+    "▶ Reprendre "+formatSE(cand.season,cand.episode):
+    it.kind==="seriesGroup"?"▶ Ouvrir la série":
+    (resume?"▶ Reprendre à "+formatClock(resume):"▶ Lire");
   updateFavButtons();
 }
 function selectVod(it){
@@ -3465,8 +3749,8 @@ function selectVod(it){
 function validateVod(it){
   if(loading||!it)return;
   document.body.classList.remove("heroOpen");
-  if(it.kind==="seriesGroup")openSeries(it);
-  else playItem(it,currentList,currentList.indexOf(it));
+  if(it.kind==="seriesGroup")validateSeries(it);
+  else requestPlayItem(it,currentList,currentList.indexOf(it));
 }
 function render(){
   if(loading)return;
@@ -3725,7 +4009,10 @@ function playItem(it,list,idx,presetUrl,presetTime){
   savePlaybackPosition();
   currentPlaying={item:it,sourceId:activeId};
   lastPlayPos=0;lastPlayDur=0;lastPosSaveAt=Date.now();
-  if(!(presetTime>1))presetTime=resumePositionFor(it);
+  /* presetTime explicite : 0 = depuis le début (choix dialogue),
+     position = reprise choisie ; absent = reprise automatique
+     (zapping dans le lecteur, sans dialogue). */
+  if(presetTime==null)presetTime=resumePositionFor(it);
   resumePendingTarget=(presetTime>1&&(it.kind==="movies"||it.kind==="series"))?
     presetTime:0;
   setFavBtn($("btnPlayerFav"),it);
@@ -3789,7 +4076,61 @@ function closePlayer(){
 }
 
 /* ---------- Séries : saisons / épisodes ---------- */
-function openSeries(group){
+/* Série commencée recliquée : fiche série ouverte (épisodes chargés
+   si besoin), puis dialogue Reprendre S..E.. à mm:ss / Depuis le
+   début de la série (S1E1) / Annuler. Annuler laisse la fiche
+   épisodes ouverte pour choisir autre chose. */
+function playEpisodeChoice(group,entry,item,presetTime){
+  var list,idx;
+  if(entry){
+    var seasonEps=(group.episodes||[]).filter(function(e){
+      return e.season===entry.season;});
+    list=(seasonEps.length?seasonEps:group.episodes).map(function(e){
+      return annotateEpisode(group,e);});
+    idx=list.indexOf(item);
+    if(idx<0){list=[item];idx=0;}
+    currentSeason=entry.season;showSeasonsKeep(group);
+    var li=document.querySelectorAll("#epList .epItem")[idx];
+    if(li)try{li.focus();}catch(e){}
+  }else{list=[item];idx=0;}
+  playItem(item,list,idx,null,presetTime);
+}
+function validateSeries(group){
+  if(loading||!group)return;
+  var candidate=seriesResumeCandidate(recents,activeId,group);
+  if(!candidate){openSeries(group);return;}
+  openSeries(group,function(){
+    var cand=seriesResumeCandidate(recents,activeId,group)||candidate;
+    var first=firstEpisodeEntry(group);
+    if(!first||!group.episodes||!group.episodes.length)return;
+    var resumeEntry=null;
+    group.episodes.forEach(function(e){
+      if(!resumeEntry&&
+         favKeyFor(activeId,e.item)===favKeyFor(activeId,cand.item))
+        resumeEntry=e;
+    });
+    if(!resumeEntry&&cand.season!=null)group.episodes.forEach(function(e){
+      if(!resumeEntry&&e.season===cand.season&&e.episode===cand.episode)
+        resumeEntry=e;
+    });
+    var resumeItem=resumeEntry?annotateEpisode(group,resumeEntry):cand.item;
+    var firstItem=annotateEpisode(group,first);
+    showResumeDialog({
+      title:group.name||"Série",
+      meta:resumeMetaText(cand),
+      labels:resumeDialogLabels("series",cand,
+        formatSE(first.season,first.episode)),
+      onResume:function(){
+        playEpisodeChoice(group,resumeEntry,resumeItem,cand.position);
+      },
+      onStart:function(){
+        recents=clearSeriesResume(recents,activeId,group);
+        LS.set("recents",recents);
+        playEpisodeChoice(group,first,firstItem,0);
+      }});
+  });
+}
+function openSeries(group,afterLoad){
   if(loading)return;
   currentSeries=group;
   setFavBtn($("btnSeriesFav"),group);
@@ -3812,14 +4153,18 @@ function openSeries(group){
           eps.push({item:{id:"xt-ep-"+ep.id,name:group.name+" S"+sk+"E"+ep.episode_num+
               (ep.title?" "+ep.title:""),url:xtStream(src,"series",ep.id,ext),
               logo:ep.info&&ep.info.movie_image||group.logo,group:group.group,kind:"series",
-              year:null,added:0,rating:null,archiveId:null,xtreamId:ep.id},
+              year:null,added:0,rating:null,archiveId:null,xtreamId:ep.id,
+              seriesId:seriesIdOfGroup(group),seriesName:group.name,
+              season:+sk,episode:+ep.episode_num},
             season:+sk,episode:+ep.episode_num,epTitle:ep.title||""});
         });
       });
       group.episodes=eps;
       var g2=groupSeries(eps.map(function(e){return e.item;}))[0];
       if(g2){group.episodes=g2.episodes;group.seasonCount=g2.seasonCount;}
+      group.episodes.forEach(function(e){annotateEpisode(group,e);});
       showSeasons(group);
+      if(afterLoad)afterLoad();
     }).catch(function(){
       $("seriesStatus").textContent=blockedMsg(src.server,"les épisodes de cette série");
     });
@@ -3846,10 +4191,12 @@ function openSeries(group){
         if(g2){group.episodes=g2.episodes;group.seasonCount=g2.seasonCount;}
       }
       showSeasons(group);
-    }).catch(function(){showSeasons(group);});
+      if(afterLoad)afterLoad();
+    }).catch(function(){showSeasons(group);if(afterLoad)afterLoad();});
     return;
   }
   showSeasons(group);
+  if(afterLoad)afterLoad();
 }
 function showSeasons(group){
   $("seriesStatus").textContent="";
@@ -3861,13 +4208,8 @@ function showSeasons(group){
     return;
   }
   var seasons=seasonsOf(group);
-  var lastSeason=null;
-  recents.forEach(function(r){
-    if(lastSeason===null&&r.sourceId===activeId){
-      var p=parseSE(r.item.name);
-      if(p&&seriesKey(p.series)===group.key)lastSeason=p.season;
-    }
-  });
+  var lastEntry=seriesRecentEntry(recents,activeId,group,false);
+  var lastSeason=lastEntry?lastEntry.season:null;
   currentSeason=seasons.indexOf(lastSeason)>=0?lastSeason:
     (seasons.indexOf(1)>=0?1:seasons[0]);
   var chips=$("seasonChips");chips.innerHTML="";
@@ -3905,7 +4247,9 @@ function renderEpisodes(group){
       progressHtml({_position:epPos,_duration:epRecent?epRecent.duration:0})+
       "</div>"+starBtn(e.item);
     wireStar(li,e.item);
-    li.addEventListener("click",function(){playItem(e.item,playables,i);});
+    annotateEpisode(group,e);
+    li.addEventListener("click",function(){
+      requestPlayItem(e.item,playables,i);});
     ul.appendChild(li);
   });
   if(!eps.length)$("seriesStatus").textContent="Aucun épisode dans cette saison.";
@@ -3925,6 +4269,8 @@ function openModal(id){
   $(id).classList.add("open");
 }
 function closeModals(){
+  if(resumeDialog){resumeDialog=null;
+    $("modalResume").classList.remove("open");}
   var wasOpen=!!document.querySelector(".modal.open");
   document.querySelectorAll(".modal").forEach(function(m){m.classList.remove("open");});
   if(!wasOpen)return;
@@ -4276,6 +4622,7 @@ document.querySelectorAll("[data-close]").forEach(function(b){
   b.addEventListener("click",closeModals);
 });
 document.querySelectorAll(".modal").forEach(function(m){
+  if(m.id==="modalResume")return;
   m.addEventListener("click",function(ev){if(ev.target===m)closeModals();});
 });
 /* Aperçu Direct : boutons, événements vidéo, arrêt si onglet caché. */
@@ -4539,7 +4886,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.addEventListener("controllerchange",function(){
     if(hadController&&!swReloaded){swReloaded=true;location.reload();}
   });
-  navigator.serviceWorker.register("sw.js?v=21",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=22",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
