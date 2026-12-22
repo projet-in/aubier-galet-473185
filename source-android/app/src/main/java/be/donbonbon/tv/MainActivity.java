@@ -354,7 +354,11 @@ public class MainActivity extends Activity {
     // rotation (navigation gestuelle ou 3 boutons).
     private View rootLayout;
     private LinearLayout sideMenu;
-    private View sideMenuFirst;
+    private View sideMenuScrim;
+    private final List<Button> sideMenuButtons = new ArrayList<>();
+    private final List<String> sideMenuKeys = new ArrayList<>();
+    /** Focus à restaurer à la fermeture du menu latéral. */
+    private View sideMenuPreviousFocus;
     private LinearLayout searchRowLayout;
     private LinearLayout tabsLayout;
     private LinearLayout heroLayout;
@@ -1533,7 +1537,7 @@ public class MainActivity extends Activity {
     private void showPhoneMenuDialog() {
         String[] items = {"★ Favoris", "◷ Récents", "↻ Actualiser",
                 "Confidentialité", "Paramètres"};
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Donbonbon TV")
                 .setItems(items, (d, which) -> {
                     switch (which) {
@@ -1544,8 +1548,7 @@ public class MainActivity extends Activity {
                         default: showSettingsDialog(); break;
                     }
                 })
-                .setNegativeButton("Fermer", null)
-                .show();
+                .setNegativeButton("Fermer", null));
     }
 
     /**
@@ -1847,20 +1850,60 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    /** Menu latéral télécommande (touche Menu Formuler et
-     *  équivalents) : Chaînes / Films / Séries / Sources /
-     *  Paramètres / Quitter. D-pad, Retour ferme. */
+    /**
+     * Menu latéral télécommande (touche Menu Formuler et
+     * équivalents) : Chaînes / Films / Séries / Favoris /
+     * Récents / Sources / Paramètres / Quitter (1.6.23 :
+     * focus D-pad réparé).
+     *
+     * Avant : boutons au fond uni PANEL sans style de focus
+     * (focus invisible), requestFocus() synchrone unique —
+     * inefficace quand l'appareil est en mode tactile après
+     * un usage souris (boutons non focusables en mode
+     * tactile) — et aucune navigation explicite : le focus
+     * pouvait fuir vers le contenu derrière le menu, d'où
+     * « souris obligée » sur boîtier.
+     *
+     * Maintenant : boutons focusables en mode tactile, style
+     * de focus franc (fond accent, texte sombre, liseré
+     * clair), section courante marquée, ids + nextFocus
+     * haut/bas explicites bornés aux extrémités (gauche/
+     * droite sur soi), voile plein écran qui consomme le
+     * tactile hors menu (clic = fermer), bringToFront +
+     * requestFocus immédiat et différé (post). Les touches
+     * sont en plus piégées dans dispatchKeyEvent tant que le
+     * menu est ouvert : haut/bas déplacent, OK/Entrée
+     * valident, Droite/Retour/Échap/Menu ferment en
+     * restaurant le focus précédent, Gauche reste sur place
+     * (bord gauche de l'écran). Le focus ne peut donc pas
+     * passer derrière le menu, même s'il y était déjà.
+     */
     private void buildSideMenu(FrameLayout root) {
+        // Voile : assombrit le contenu, consomme les clics
+        // hors menu (fermeture), jamais focusable D-pad.
+        sideMenuScrim = new View(this);
+        sideMenuScrim.setBackgroundColor(0x99000000);
+        sideMenuScrim.setVisibility(View.GONE);
+        sideMenuScrim.setClickable(true);
+        sideMenuScrim.setFocusable(false);
+        sideMenuScrim.setOnClickListener(v -> closeSideMenu());
+        root.addView(sideMenuScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
         sideMenu = new LinearLayout(this);
         sideMenu.setOrientation(LinearLayout.VERTICAL);
         sideMenu.setBackgroundColor(0xF2161D26);
         sideMenu.setPadding(dp(18), dp(18), dp(18), dp(18));
         sideMenu.setVisibility(View.GONE);
+        sideMenu.setClickable(true);
+        sideMenu.setFocusable(false);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.START;
         sideMenu.setLayoutParams(lp);
         TextView title = makeLabel("Donbonbon TV", 20, TEXT);
+        title.setFocusable(false);
         sideMenu.addView(title);
         String[][] items = {
                 {"direct", "Chaînes"}, {"films", "Films"},
@@ -1868,27 +1911,83 @@ public class MainActivity extends Activity {
                 {"recents", "◷ Récents"}, {"sources", "Sources"},
                 {"settings", "Paramètres"},
                 {"quit", "Quitter l'application"}};
+        sideMenuButtons.clear();
+        sideMenuKeys.clear();
         for (String[] item : items) {
             Button b = makeButton(item[1]);
+            b.setId(View.generateViewId());
+            b.setTag(item[0]);
+            b.setContentDescription(item[1]);
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             b.setTextSize(17);
+            b.setMinHeight(dp(52));
             b.setPadding(dp(14), dp(12), dp(14), dp(12));
-            b.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            // Focusable même en mode tactile (souris utilisée
+            // avant la télécommande) : sinon requestFocus()
+            // échoue et le D-pad ne voit aucun focus initial.
+            b.setFocusable(true);
+            b.setFocusableInTouchMode(true);
+            LinearLayout.LayoutParams blp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMargins(0, dp(3), 0, dp(3));
+            b.setLayoutParams(blp);
+            styleSideMenuButton(b, false);
+            b.setOnFocusChangeListener((v, hasFocus) ->
+                    styleSideMenuButton(b, hasFocus));
             b.setOnClickListener(v -> {
-                closeSideMenu();
+                // L'action gère la suite du focus (onglet,
+                // dialogue, sortie) : pas de restauration ici.
+                closeSideMenu(false);
                 switch (item[0]) {
                     case "sources": showSourcesDialog(); break;
                     case "settings": showSettingsDialog(); break;
                     case "quit": finishAffinity(); break;
-                    default: selectTab(item[0]); break;
+                    default:
+                        selectTab(item[0]);
+                        focusContentAfterSideMenu();
+                        break;
                 }
             });
-            if (sideMenuFirst == null) sideMenuFirst = b;
+            sideMenuButtons.add(b);
+            sideMenuKeys.add(item[0]);
             sideMenu.addView(b);
         }
+        // Navigation explicite : haut/bas dans la liste,
+        // bornée aux extrémités ; gauche/droite sur soi
+        // (le piège dispatchKeyEvent ferme sur Droite).
+        for (int i = 0; i < sideMenuButtons.size(); i++) {
+            Button b = sideMenuButtons.get(i);
+            Button up = sideMenuButtons.get(Math.max(0, i - 1));
+            Button down = sideMenuButtons.get(
+                    Math.min(sideMenuButtons.size() - 1, i + 1));
+            b.setNextFocusUpId(up.getId());
+            b.setNextFocusDownId(down.getId());
+            b.setNextFocusLeftId(b.getId());
+            b.setNextFocusRightId(b.getId());
+            b.setNextFocusForwardId(down.getId());
+        }
         root.addView(sideMenu);
+    }
+
+    /** Focus menu latéral : fond accent + liseré clair,
+     *  section courante en gras visuel (liseré accent). */
+    private void styleSideMenuButton(Button b, boolean focused) {
+        boolean current = tab != null && tab.equals(b.getTag());
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(focused ? ACCENT : PANEL);
+        bg.setStroke(dp(focused ? 3 : current ? 2 : 1),
+                focused ? TEXT : current ? ACCENT : 0xFF242E3A);
+        b.setBackground(bg);
+        b.setTextColor(focused ? 0xFF101418 : TEXT);
+    }
+
+    private void refreshSideMenuStyles() {
+        for (Button b : sideMenuButtons) {
+            styleSideMenuButton(b, b.hasFocus());
+        }
     }
 
     private boolean sideMenuOpen() {
@@ -1896,14 +1995,225 @@ public class MainActivity extends Activity {
                 && sideMenu.getVisibility() == View.VISIBLE;
     }
 
-    private void openSideMenu() {
-        if (sideMenu == null || loadGate.isBlocking()) return;
-        sideMenu.setVisibility(View.VISIBLE);
-        if (sideMenuFirst != null) sideMenuFirst.requestFocus();
+    private boolean isInSideMenu(View v) {
+        for (View cur = v; cur != null;
+                cur = cur.getParent() instanceof View
+                        ? (View) cur.getParent() : null) {
+            if (cur == sideMenu) return true;
+        }
+        return false;
     }
 
+    private void openSideMenu() {
+        if (sideMenu == null || loadGate.isBlocking()) return;
+        View focused = getCurrentFocus();
+        if (focused != null && !isInSideMenu(focused)) {
+            sideMenuPreviousFocus = focused;
+        }
+        if (sideMenuScrim != null) {
+            sideMenuScrim.setVisibility(View.VISIBLE);
+            sideMenuScrim.bringToFront();
+        }
+        sideMenu.setVisibility(View.VISIBLE);
+        sideMenu.bringToFront();
+        // Focus initial : section courante si elle est dans le
+        // menu, sinon premier élément (Chaînes).
+        Button target = sideMenuButtons.isEmpty()
+                ? null : sideMenuButtons.get(0);
+        for (Button b : sideMenuButtons) {
+            if (tab != null && tab.equals(b.getTag())) {
+                target = b;
+                break;
+            }
+        }
+        refreshSideMenuStyles();
+        if (target != null) {
+            final Button initial = target;
+            initial.requestFocus();
+            // Après mise en page (visibilité à peine changée,
+            // mode tactile souris…) : redemander une fois le
+            // menu affiché, sinon le focus reste derrière.
+            sideMenu.post(() -> {
+                if (sideMenuOpen()) initial.requestFocus();
+            });
+        }
+    }
+
+    /** Ferme et restaure le focus d'avant l'ouverture. */
     private void closeSideMenu() {
+        closeSideMenu(true);
+    }
+
+    private void closeSideMenu(boolean restoreFocus) {
+        boolean wasOpen = sideMenuOpen();
         if (sideMenu != null) sideMenu.setVisibility(View.GONE);
+        if (sideMenuScrim != null) {
+            sideMenuScrim.setVisibility(View.GONE);
+        }
+        View previous = sideMenuPreviousFocus;
+        sideMenuPreviousFocus = null;
+        if (!wasOpen || !restoreFocus || previous == null) return;
+        // Restaurer seulement une vue encore affichée (la
+        // liste a pu être reconstruite entre-temps).
+        previous.post(() -> {
+            if (!sideMenuOpen() && previous.isShown()) {
+                previous.requestFocus();
+            }
+        });
+    }
+
+    /** Index du bouton menu au focus, -1 si le focus est
+     *  ailleurs (derrière le menu). */
+    private int sideMenuFocusedIndex() {
+        View focused = getCurrentFocus();
+        for (int i = 0; i < sideMenuButtons.size(); i++) {
+            if (sideMenuButtons.get(i) == focused) return i;
+        }
+        return -1;
+    }
+
+    private void focusSideMenuButton(int index) {
+        if (sideMenuButtons.isEmpty()) return;
+        int clamped = Math.max(0,
+                Math.min(sideMenuButtons.size() - 1, index));
+        Button b = sideMenuButtons.get(clamped);
+        b.requestFocus();
+        b.post(b::requestFocus);
+    }
+
+    /**
+     * Après validation d'une section au menu : le bouton du
+     * menu vient de disparaître, son focus est perdu.
+     * Films/Séries retrouvent la première affiche
+     * (focusCatalogOnNextBuild de selectTab) ; Direct/
+     * Favoris/Récents doivent rendre le focus à la liste,
+     * sinon le D-pad repart de nulle part. Ne vole rien si
+     * un focus valide existe déjà ; en mode tactile
+     * (souris) requestFocus reste sans effet visuel.
+     */
+    private void focusContentAfterSideMenu() {
+        if (sideMenu == null) return;
+        sideMenu.post(() -> {
+            if (sideMenuOpen()) return;
+            View focused = getCurrentFocus();
+            if (focused != null && focused.isShown()
+                    && !isInSideMenu(focused)) {
+                return;
+            }
+            if (isCatalogTab()) {
+                View card = catalogCardByKey.get(catalogFocusedKey);
+                if (card == null && !catalogCardByKey.isEmpty()) {
+                    card = catalogCardByKey.values().iterator().next();
+                }
+                if (card != null && card.isShown()) {
+                    card.requestFocus();
+                    return;
+                }
+                if (searchField != null && searchField.isShown()) {
+                    searchField.requestFocus();
+                }
+            } else if (listView != null && listView.isShown()) {
+                listView.requestFocus();
+            }
+        });
+    }
+
+    /**
+     * Piège touches du menu latéral ouvert, appelé en tête
+     * de dispatchKeyEvent (avant la vue au focus, qui peut
+     * être derrière le menu). true = touche consommée.
+     * Haut/bas : déplacement borné ; OK/Entrée : valider ;
+     * Droite/Retour/Échap/Menu/Réglages : fermer +
+     * restaurer ; Gauche : rester (bord gauche). Les autres
+     * touches de navigation (Tab, page…) sont consommées
+     * pour ne pas fuir derrière ; volume/muet passent.
+     */
+    private boolean handleSideMenuKey(KeyEvent event) {
+        if (!sideMenuOpen()) return false;
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (down) {
+                    int i = sideMenuFocusedIndex();
+                    focusSideMenuButton(i < 0
+                            ? sideMenuButtons.size() - 1 : i - 1);
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    int i = sideMenuFocusedIndex();
+                    focusSideMenuButton(i < 0 ? 0 : i + 1);
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                // Bord gauche : rien à gauche du menu.
+                if (down && sideMenuFocusedIndex() < 0) {
+                    focusSideMenuButton(0);
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_ESCAPE:
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_SETTINGS:
+            case KeyEvent.KEYCODE_BUTTON_MODE:
+                if (down && event.getRepeatCount() == 0) {
+                    closeSideMenu();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+                if (down && event.getRepeatCount() == 0) {
+                    int i = sideMenuFocusedIndex();
+                    if (i >= 0) {
+                        sideMenuButtons.get(i).performClick();
+                    } else {
+                        focusSideMenuButton(0);
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_TAB:
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_MOVE_HOME:
+            case KeyEvent.KEYCODE_MOVE_END:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Dialogue à liste (AlertDialog items, 1.6.23) : focus
+     * D-pad explicite sur la liste, premier élément
+     * sélectionné, focusable en mode tactile (même cause
+     * que le menu latéral après usage souris) et demande
+     * différée après affichage. Le sélecteur système rend
+     * la sélection visible ; OK valide, Retour ferme
+     * (comportement AlertDialog inchangé).
+     */
+    private AlertDialog showItemsDialog(AlertDialog.Builder builder) {
+        AlertDialog dialog = builder.create();
+        dialog.show();
+        ListView list = dialog.getListView();
+        if (list != null) {
+            list.setFocusable(true);
+            list.setFocusableInTouchMode(true);
+            list.setSelection(0);
+            list.requestFocus();
+            list.post(() -> {
+                if (dialog.isShowing()) {
+                    list.requestFocus();
+                    if (list.getSelectedItemPosition() < 0) {
+                        list.setSelection(0);
+                    }
+                }
+            });
+        }
+        return dialog;
     }
 
     private void showSettingsDialog() {
@@ -1918,7 +2228,7 @@ public class MainActivity extends Activity {
                         : "Reprise rapide : désactivée, toujours "
                                 + "bloquant (toucher pour changer)",
                 "Confidentialité"};
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Paramètres")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
@@ -1946,8 +2256,7 @@ public class MainActivity extends Activity {
                         showPrivacyDialog();
                     }
                 })
-                .setNegativeButton("Fermer", null)
-                .show();
+                .setNegativeButton("Fermer", null));
     }
 
     /**
@@ -1999,6 +2308,21 @@ public class MainActivity extends Activity {
             }
             return true; // consommée : aucun effet, aucun crash
         }
+        // Menu latéral ouvert (1.6.23) : piège D-pad/OK/Retour
+        // avant la vue au focus, même si elle est derrière le
+        // menu. Fermé : touche Menu ouvre ici aussi, sans
+        // dépendre de la vue au focus (liste, carte, champ).
+        if (handleSideMenuKey(event)) return true;
+        int menuCode = event.getKeyCode();
+        if (menuCode == KeyEvent.KEYCODE_MENU
+                || menuCode == KeyEvent.KEYCODE_SETTINGS
+                || menuCode == KeyEvent.KEYCODE_BUTTON_MODE) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getRepeatCount() == 0) {
+                openSideMenu();
+            }
+            return true;
+        }
         // Touche favori télécommande (Favoris/étoile, bouton
         // jaune, F au clavier) : bascule l'élément sélectionné
         // ou au focus, Direct/Films/Séries. Jamais pendant une
@@ -2042,7 +2366,9 @@ public class MainActivity extends Activity {
             else openSideMenu();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_BACK && sideMenuOpen()) {
+        if ((keyCode == KeyEvent.KEYCODE_BACK
+                || keyCode == KeyEvent.KEYCODE_ESCAPE)
+                && sideMenuOpen()) {
             closeSideMenu();
             return true;
         }
@@ -2166,7 +2492,7 @@ public class MainActivity extends Activity {
             return;
         }
         stopPreview();
-        closeSideMenu();
+        closeSideMenu(false);
         loadingOverlay.setVisibility(View.VISIBLE);
         loadingOverlay.bringToFront();
         syncLiveProgress();
@@ -2528,11 +2854,16 @@ public class MainActivity extends Activity {
         return label.isEmpty() ? "" : "◷ Dernier : " + label;
     }
 
-    // ---- Dialogue de reprise (1.6.22 / 1.7.19) : au reclic sur
-    //      un film, un épisode ou une série commencés, choix
-    //      Reprendre / Depuis le début / Annuler au lieu de la
-    //      reprise automatique silencieuse. Jamais proposé au
-    //      tout début ni quasi terminé (seuils Library : la
+    // ---- Dialogue de reprise (1.6.22, étendu en 1.6.23) : au
+    //      reclic sur un film, un épisode ou une série
+    //      commencés, choix au lieu de la reprise automatique
+    //      silencieuse. Film/épisode : Reprendre / Depuis le
+    //      début / Annuler (inchangé). Série : Reprendre
+    //      S..E.. à mm:ss / Reprendre l'épisode en cours
+    //      depuis le début (S..E.., à 00:00) / Depuis le début
+    //      de la série (S1E1) / Choisir saison/épisode (fiche,
+    //      sans lecture) / Annuler. Jamais proposé au tout
+    //      début ni quasi terminé (seuils Library : la
     //      position y vaut 0). Focus télécommande et tactile
     //      sur « Reprendre » d'emblée, boutons pleine largeur.
 
@@ -2562,50 +2893,106 @@ public class MainActivity extends Activity {
                 ? "▶ Reprendre…" : "▶ Lire";
     }
 
+    /** Un choix du dialogue de reprise (action null =
+     *  simple fermeture, ex. Annuler). */
+    private static final class ResumeChoiceOption {
+        final String label;
+        final boolean primary;
+        final Runnable action;
+
+        ResumeChoiceOption(String label, boolean primary,
+                           Runnable action) {
+            this.label = label;
+            this.primary = primary;
+            this.action = action;
+        }
+    }
+
+    private static ResumeChoiceOption resumeOption(
+            String label, boolean primary, Runnable action) {
+        return new ResumeChoiceOption(label, primary, action);
+    }
+
+    /**
+     * Dialogue de reprise généralisé (1.6.23) : liste de
+     * choix pleine largeur, premier choix (« Reprendre »)
+     * au focus initial, navigation D-pad haut/bas explicite
+     * bornée, gauche/droite sur soi, boutons focusables en
+     * mode tactile (souris puis télécommande), liste
+     * défilante si l'écran est bas (5 choix série en
+     * paysage). Tactile : chaque bouton reste touchable.
+     * Retour/Échap ferment sans action (cancelable).
+     */
+    private void showResumeChoiceDialog(
+            String title, List<ResumeChoiceOption> options) {
+        if (options == null || options.isEmpty()) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(20), dp(12), dp(20), dp(12));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFocusable(false);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(scroll)
+                .setCancelable(true)
+                .create();
+        List<Button> buttons = new ArrayList<>();
+        for (ResumeChoiceOption option : options) {
+            Button b = makeResumeChoiceButton(
+                    option.label, option.primary);
+            b.setOnClickListener(v -> {
+                dialog.dismiss();
+                // Le choix peut arriver < 900 ms après le clic
+                // d'ouverture : ne pas le bloquer
+                // (alreadyOpening).
+                lastOpenKey = "";
+                if (option.action != null) option.action.run();
+            });
+            buttons.add(b);
+            box.addView(b);
+        }
+        for (int i = 0; i < buttons.size(); i++) {
+            Button b = buttons.get(i);
+            b.setNextFocusUpId(buttons.get(
+                    Math.max(0, i - 1)).getId());
+            b.setNextFocusDownId(buttons.get(Math.min(
+                    buttons.size() - 1, i + 1)).getId());
+            b.setNextFocusLeftId(b.getId());
+            b.setNextFocusRightId(b.getId());
+        }
+        dialog.show();
+        // Télécommande : OK immédiat = Reprendre (premier
+        // choix) ; demande immédiate + différée après
+        // affichage/mise en page.
+        Button first = buttons.get(0);
+        first.requestFocus();
+        first.post(first::requestFocus);
+    }
+
+    /** Film / épisode individuel : Reprendre / Depuis le
+     *  début / Annuler, inchangé (délègue à la forme
+     *  généralisée). */
     private void showResumeChoiceDialog(String title,
                                         String resumeLabel,
                                         String beginningLabel,
                                         Runnable onResume,
                                         Runnable onBeginning) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(BG);
-        box.setPadding(dp(20), dp(12), dp(20), dp(12));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(box)
-                .setCancelable(true)
-                .create();
-        Button resume = makeResumeChoiceButton(resumeLabel, true);
-        Button beginning = makeResumeChoiceButton(
-                beginningLabel, false);
-        Button cancel = makeResumeChoiceButton("Annuler", false);
-        resume.setOnClickListener(v -> {
-            dialog.dismiss();
-            // Le choix peut arriver < 900 ms après le clic
-            // d'ouverture : ne pas le bloquer (alreadyOpening).
-            lastOpenKey = "";
-            if (onResume != null) onResume.run();
-        });
-        beginning.setOnClickListener(v -> {
-            dialog.dismiss();
-            lastOpenKey = "";
-            if (onBeginning != null) onBeginning.run();
-        });
-        cancel.setOnClickListener(v -> dialog.dismiss());
-        box.addView(resume);
-        box.addView(beginning);
-        box.addView(cancel);
-        dialog.show();
-        // Télécommande : OK immédiat = Reprendre ; tactile :
-        // les trois boutons restent touchables.
-        resume.requestFocus();
-        resume.post(resume::requestFocus);
+        showResumeChoiceDialog(title, java.util.Arrays.asList(
+                resumeOption(resumeLabel, true, onResume),
+                resumeOption(beginningLabel, false, onBeginning),
+                resumeOption(ResumeChoice.cancelLabel(),
+                        false, null)));
     }
 
     private Button makeResumeChoiceButton(String label,
                                           boolean primary) {
         Button b = makeButton(label);
+        b.setId(View.generateViewId());
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(true);
         b.setTextSize(17);
         b.setMinHeight(dp(56));
         b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -4427,7 +4814,7 @@ public class MainActivity extends Activity {
             if (offer > 0) {
                 showResumeChoiceDialog(film.name,
                         ResumeChoice.filmResumeLabel(offer),
-                        "↺ Depuis le début",
+                        ResumeChoice.filmBeginningLabel(),
                         () -> launchArchiveFilm(playable),
                         () -> {
                             store.clearProgress(playable);
@@ -4511,12 +4898,26 @@ public class MainActivity extends Activity {
                 index + 1, onEpisodes));
     }
 
+    /** Choix de lecture du dialogue série commencée. */
+    private enum SeriesResumeAction {
+        /** Reprendre l'épisode en cours à mm:ss. */
+        RESUME,
+        /** Reprendre l'épisode en cours depuis son début. */
+        RESTART_EPISODE,
+        /** Depuis le début de la série (S1E1). */
+        RESTART_SERIES
+    }
+
     /**
-     * Clic sur une série : si le dernier épisode regardé (source
-     * active) est en cours, dialogue « Reprendre S..E.. à mm:ss »
-     * / « Depuis le début de la série » (S1E1, début) /
-     * « Annuler ». Sinon (jamais commencée, tout début ou quasi
-     * terminée) écran des saisons/épisodes comme avant.
+     * Clic sur une série : si le dernier épisode regardé
+     * (source active) est en cours, dialogue (1.6.23) :
+     * « Reprendre S..E.. à mm:ss » / « Reprendre l'épisode
+     * en cours depuis le début (S..E.., à 00:00) » / « Depuis
+     * le début de la série (S1E1) » / « Choisir
+     * saison/épisode » (fiche, sans lecture) / « Annuler ».
+     * Focus initial sur Reprendre, tactile et D-pad. Sinon
+     * (jamais commencée, tout début ou quasi terminée) écran
+     * des saisons/épisodes comme avant.
      */
     private void showSeriesDialog(Channel seriesChannel) {
         stopPreview();
@@ -4528,13 +4929,42 @@ public class MainActivity extends Activity {
         long offer = ResumeChoice.offerPositionMs(
                 offerEntry.positionMs, offerEntry.durationMs);
         showResumeChoiceDialog(seriesChannel.name,
-                ResumeChoice.seriesResumeLabel(
-                        offerEntry.season, offerEntry.episode, offer),
-                "↺ Depuis le début de la série",
-                () -> playSeriesFromChoice(
-                        seriesChannel, offerEntry, false),
-                () -> playSeriesFromChoice(
-                        seriesChannel, offerEntry, true));
+                java.util.Arrays.asList(
+                        resumeOption(
+                                ResumeChoice.seriesResumeLabel(
+                                        offerEntry.season,
+                                        offerEntry.episode, offer),
+                                true,
+                                () -> playSeriesFromChoice(
+                                        seriesChannel, offerEntry,
+                                        SeriesResumeAction.RESUME)),
+                        resumeOption(
+                                ResumeChoice
+                                        .seriesEpisodeBeginningLabel(
+                                                offerEntry.season,
+                                                offerEntry.episode),
+                                false,
+                                () -> playSeriesFromChoice(
+                                        seriesChannel, offerEntry,
+                                        SeriesResumeAction
+                                                .RESTART_EPISODE)),
+                        resumeOption(
+                                ResumeChoice.seriesBeginningLabel(),
+                                false,
+                                () -> playSeriesFromChoice(
+                                        seriesChannel, offerEntry,
+                                        SeriesResumeAction
+                                                .RESTART_SERIES)),
+                        resumeOption(
+                                ResumeChoice
+                                        .chooseSeasonEpisodeLabel(),
+                                false,
+                                // Fiche saisons/épisodes,
+                                // aucune lecture lancée.
+                                () -> openSeriesEpisodes(
+                                        seriesChannel)),
+                        resumeOption(ResumeChoice.cancelLabel(),
+                                false, null)));
     }
 
     private void openSeriesEpisodes(Channel seriesChannel) {
@@ -4543,21 +4973,26 @@ public class MainActivity extends Activity {
     }
 
     /** Choix du dialogue série : charge les épisodes puis lit
-     *  l'épisode en cours (reprise) ou le premier (S1E1, début,
-     *  sa propre reprise effacée). Introuvable : repli sur
-     *  l'écran des épisodes plutôt qu'une lecture fausse. */
+     *  l'épisode en cours (reprise à mm:ss, ou depuis son
+     *  début avec sa reprise effacée) ou le premier (S1E1,
+     *  début, sa propre reprise effacée). Introuvable :
+     *  repli sur l'écran des épisodes plutôt qu'une lecture
+     *  fausse. */
     private void playSeriesFromChoice(Channel seriesChannel,
                                       Store.Entry offerEntry,
-                                      boolean fromBeginning) {
+                                      SeriesResumeAction action) {
+        boolean restartSeries =
+                action == SeriesResumeAction.RESTART_SERIES;
+        boolean restart = action != SeriesResumeAction.RESUME;
         loadSeriesEpisodes(seriesChannel, episodes -> {
-            Channel target = fromBeginning
+            Channel target = restartSeries
                     ? ResumeChoice.firstEpisode(episodes)
                     : ResumeChoice.findEpisode(episodes,
                             offerEntry.key, offerEntry.sourceId,
                             offerEntry.streamId, offerEntry.seriesId,
                             offerEntry.archiveId, offerEntry.season,
                             offerEntry.episode);
-            if (target == null && !fromBeginning) {
+            if (target == null && !restartSeries) {
                 // Épisode absent de la liste chargée mais
                 // reconstructible depuis son id fournisseur.
                 target = resolveEntry(offerEntry);
@@ -4567,14 +5002,14 @@ public class MainActivity extends Activity {
                 return;
             }
             playEpisodeInSeason(seriesChannel, episodes, target,
-                    fromBeginning);
+                    restart);
         });
     }
 
     private void playEpisodeInSeason(Channel seriesChannel,
                                      List<Channel> episodes,
                                      Channel target,
-                                     boolean fromBeginning) {
+                                     boolean restart) {
         for (SeriesSeasons.Season season
                 : SeriesSeasons.group(episodes)) {
             for (int i = 0; i < season.episodes.size(); i++) {
@@ -4582,13 +5017,13 @@ public class MainActivity extends Activity {
                 if (ep == target || ep.key().equals(target.key())) {
                     playEpisodeChoice(seriesChannel, season,
                             season.episodes, i, null, true,
-                            fromBeginning);
+                            restart);
                     return;
                 }
             }
         }
         // Cible hors liste (reconstruction) : lecture seule.
-        if (fromBeginning) store.clearProgress(target);
+        if (restart) store.clearProgress(target);
         Toast.makeText(this, "Ouverture de "
                 + SeriesSeasons.episodeLabel(target, seriesChannel.name)
                 + "…", Toast.LENGTH_SHORT).show();
@@ -5235,7 +5670,8 @@ public class MainActivity extends Activity {
 
     private String episodeBeginningLabel(Channel seriesChannel) {
         return Library.isSeriesContainer(seriesChannel)
-                ? "↺ Début de l'épisode" : "↺ Depuis le début";
+                ? ResumeChoice.episodeBeginningLabel()
+                : ResumeChoice.filmBeginningLabel();
     }
 
     private void launchResolvedEpisode(Channel seriesChannel,
@@ -5301,7 +5737,7 @@ public class MainActivity extends Activity {
             labels[i] = fmt.format(new java.util.Date(item.startMs))
                     + " — " + item.title;
         }
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Replay — " + channel.name)
                 .setItems(labels, (dialog, which) -> {
                     XtreamClient.ReplayItem item = items.get(which);
@@ -5314,8 +5750,7 @@ public class MainActivity extends Activity {
                             durationMin, item.startMs, channel.streamId);
                     playSingle(replay);
                 })
-                .setNegativeButton("Fermer", null)
-                .show();
+                .setNegativeButton("Fermer", null));
     }
 
     private void showReplayFromEpgOrSlots(Channel channel) {
@@ -5330,7 +5765,7 @@ public class MainActivity extends Activity {
                 labels[i] = fmt.format(new java.util.Date(past.get(i).start))
                         + " — " + past.get(i).title;
             }
-            new AlertDialog.Builder(this)
+            showItemsDialog(new AlertDialog.Builder(this)
                     .setTitle("Replay — " + channel.name)
                     .setItems(labels, (dialog, which) -> {
                         Epg.Programme p = past.get(which);
@@ -5339,8 +5774,7 @@ public class MainActivity extends Activity {
                         playCatchup(channel, p.title + " (replay)",
                                 p.start, duration);
                     })
-                    .setNegativeButton("Fermer", null)
-                    .show();
+                    .setNegativeButton("Fermer", null));
             return;
         }
         // Pas d'EPG exploitable : créneaux génériques si gabarit M3U.
@@ -5352,7 +5786,7 @@ public class MainActivity extends Activity {
                     "Il y a 12 heures (2 h de lecture)",
                     "Il y a 24 heures (2 h de lecture)"};
             long[] offsetsH = {1, 3, 6, 12, 24};
-            new AlertDialog.Builder(this)
+            showItemsDialog(new AlertDialog.Builder(this)
                     .setTitle("Replay — " + channel.name)
                     .setItems(labels, (dialog, which) -> {
                         long start = System.currentTimeMillis()
@@ -5360,8 +5794,7 @@ public class MainActivity extends Activity {
                         playCatchup(channel, channel.name + " (replay)",
                                 start, 2L * 3600000);
                     })
-                    .setNegativeButton("Fermer", null)
-                    .show();
+                    .setNegativeButton("Fermer", null));
             return;
         }
         showErrorDialog("Replay",
@@ -5999,7 +6432,7 @@ public class MainActivity extends Activity {
         }
         labels.add("⟳ Vérifier les mises à jour (version "
                 + installedVersionName() + ")");
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Mes sources")
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> {
                     if (which == 0) {
@@ -6037,8 +6470,7 @@ public class MainActivity extends Activity {
                 })
                 .setPositiveButton("Ajouter une source", (d, w) -> showAddSourceDialog())
                 .setNeutralButton("Supprimer…", (d, w) -> showDeleteSourceDialog())
-                .setNegativeButton("Fermer", null)
-                .show();
+                .setNegativeButton("Fermer", null));
     }
 
 
@@ -6084,7 +6516,7 @@ public class MainActivity extends Activity {
         String[] actions = free
                 ? new String[]{"Utiliser", "Supprimer"}
                 : new String[]{"Utiliser", "Modifier", "Supprimer"};
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle(source.displayLabel())
                 .setItems(actions, (dialog, which) -> {
                     if (which == 0) {
@@ -6104,8 +6536,7 @@ public class MainActivity extends Activity {
                         confirmDeleteSource(source);
                     }
                 })
-                .setNegativeButton("Annuler", null)
-                .show();
+                .setNegativeButton("Annuler", null));
     }
 
     private void confirmDeleteSource(Source victim) {
@@ -6132,12 +6563,11 @@ public class MainActivity extends Activity {
     private void showDeleteSourceDialog() {
         List<String> labels = new ArrayList<>();
         for (Source s : sources) labels.add(s.displayLabel());
-        new AlertDialog.Builder(this)
+        showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Supprimer quelle source ?")
                 .setItems(labels.toArray(new String[0]),
                         (dialog, which) -> confirmDeleteSource(sources.get(which)))
-                .setNegativeButton("Annuler", null)
-                .show();
+                .setNegativeButton("Annuler", null));
     }
 
     private void showAddSourceDialog() {
@@ -6516,12 +6946,7 @@ public class MainActivity extends Activity {
             builder.setItems(labels,
                     (dialog, which) -> onPick.accept(files.get(which)));
         }
-        AlertDialog dialog = builder.create();
-        dialog.show();
-        if (dialog.getListView() != null) {
-            dialog.getListView().requestFocus();
-            dialog.getListView().setSelection(0);
-        }
+        showItemsDialog(builder);
     }
 
     /** Repli sélecteur système ; absent sur certains boîtiers :
@@ -7337,8 +7762,8 @@ public class MainActivity extends Activity {
                         epSeason, epNumber, offer);
             }
             showResumeChoiceDialog(chosen.name, resume,
-                    episode ? "↺ Début de l'épisode"
-                            : "↺ Depuis le début",
+                    episode ? ResumeChoice.episodeBeginningLabel()
+                            : ResumeChoice.filmBeginningLabel(),
                     () -> launchAt(pos, chosen, false),
                     () -> {
                         store.clearProgress(chosen);

@@ -35,5 +35,6 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/VideoLayout.java \
   app/src/main/java/be/donbonbon/tv/PlayerBarPolicy.java \
   app/src/main/java/be/donbonbon/tv/SafeStartup.java \
+  app/src/main/java/be/donbonbon/tv/ResumeChoice.java \
   tools-test/TestMain.java
 "$JAVA_HOME/bin/java" -cp "$OUT" TestMain

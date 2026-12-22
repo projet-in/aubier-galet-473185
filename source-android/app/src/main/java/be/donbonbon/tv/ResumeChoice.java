@@ -4,12 +4,15 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Dialogue de reprise (1.6.22 personnel / 1.7.19 store) : logique
- * pure, testable hors Android.
+ * Dialogue de reprise (1.6.22, étendu en 1.6.23, personnel) :
+ * logique pure, testable hors Android.
  *
  * Au reclic sur un film, un épisode ou une série commencés, on
  * propose « Reprendre … à mm:ss » / « Depuis le début … » /
  * « Annuler » au lieu de reprendre automatiquement en silence.
+ * Série commencée (1.6.23) : en plus, reprendre l'épisode en
+ * cours depuis son début et choisir une saison/un épisode
+ * (fiche, sans lecture).
  * Jamais proposé au tout début (&lt; 15 s) ni quasi terminé
  * (reste &lt; 60 s ou plus de 95 % vu) : mêmes seuils que
  * {@link Library#resumePositionMs(long, long)}, la reprise y est
@@ -61,6 +64,41 @@ public final class ResumeChoice {
     /** « ▶ Reprendre à 12:34 » pour un film. */
     public static String filmResumeLabel(long positionMs) {
         return "▶ Reprendre à " + formatClock(positionMs);
+    }
+
+    /** « ↺ Reprendre l'épisode en cours depuis le début
+     *  (S2E3, à 00:00) » — même épisode, position remise à 0
+     *  (code omis si saison/épisode inconnus). */
+    public static String seriesEpisodeBeginningLabel(
+            int season, int episode) {
+        String code = episodeCode(season, episode);
+        return "↺ Reprendre l'épisode en cours depuis le début ("
+                + (code.isEmpty() ? "" : code + ", ")
+                + "à " + formatClock(0) + ")";
+    }
+
+    /** « ↺ Depuis le début de la série (S1E1) ». */
+    public static String seriesBeginningLabel() {
+        return "↺ Depuis le début de la série (S1E1)";
+    }
+
+    /** Fiche saisons/épisodes, sans lancer de lecture. */
+    public static String chooseSeasonEpisodeLabel() {
+        return "☰ Choisir saison/épisode";
+    }
+
+    /** « ↺ Depuis le début » pour un film. */
+    public static String filmBeginningLabel() {
+        return "↺ Depuis le début";
+    }
+
+    /** « ↺ Début de l'épisode » pour un épisode individuel. */
+    public static String episodeBeginningLabel() {
+        return "↺ Début de l'épisode";
+    }
+
+    public static String cancelLabel() {
+        return "Annuler";
     }
 
     /**

@@ -90,6 +90,8 @@ public class TestMain {
         testSafeStartupBoitier1618();
         testLibraryFavorisRecents1620();
         testResumeChoice1622();
+        testResumeChoice1623();
+        testSideMenu1623();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -4053,23 +4055,182 @@ public class TestMain {
         check("Dialogue reprise UI: série Reprendre/Début/Annuler",
                 main.contains("seriesResumeOffer(seriesChannel)")
                         && main.contains(
-                                "\"↺ Depuis le début de la série\"")
+                                "ResumeChoice.seriesBeginningLabel()")
                         && main.contains("playSeriesFromChoice(")
                         && main.contains("ResumeChoice.firstEpisode("));
         check("Dialogue reprise UI: film et épisode individuel",
                 main.contains("ResumeChoice.filmResumeLabel(offer)")
                         && main.contains(
-                                "\"↺ Début de l'épisode\"")
+                                "ResumeChoice.episodeBeginningLabel()")
+                        && main.contains(
+                                "ResumeChoice.filmBeginningLabel()")
                         && main.contains("playEpisodeChoice(")
                         && main.contains("store.clearProgress(chosen)")
                         && main.contains("store.clearProgress(ep)"));
         check("Dialogue reprise UI: focus Reprendre, Annuler neutre",
-                main.contains("resume.requestFocus()")
-                        && main.contains(
-                                "makeResumeChoiceButton(\"Annuler\"")
+                main.contains("Button first = buttons.get(0);")
+                        && main.contains("first.requestFocus()")
+                        && main.contains("first.post(first::requestFocus)")
+                        && main.contains("ResumeChoice.cancelLabel()")
                         && main.contains("setCancelable(true)"));
         check("Dialogue reprise UI: progression par source active",
                 main.contains("recentsForSource(activeSourceId())")
                         && main.contains("store.resumePositionMs(channel)"));
+    }
+
+    // ----------------- Dialogue série + menu latéral 1.6.23
+
+    private static void testResumeChoice1623() throws IOException {
+        // Nouveaux libellés série : épisode en cours à 0,
+        // début de série S1E1, choix saison/épisode.
+        check("Dialogue série 1.6.23: libellés",
+                "↺ Reprendre l'épisode en cours depuis le début "
+                        .concat("(S2E3, à 00:00)")
+                        .equals(ResumeChoice
+                                .seriesEpisodeBeginningLabel(2, 3))
+                        && "↺ Reprendre l'épisode en cours depuis "
+                                .concat("le début (à 00:00)")
+                                .equals(ResumeChoice
+                                        .seriesEpisodeBeginningLabel(
+                                                -1, -1))
+                        && "↺ Depuis le début de la série (S1E1)"
+                                .equals(ResumeChoice
+                                        .seriesBeginningLabel())
+                        && "☰ Choisir saison/épisode".equals(
+                                ResumeChoice
+                                        .chooseSeasonEpisodeLabel())
+                        && "↺ Depuis le début".equals(
+                                ResumeChoice.filmBeginningLabel())
+                        && "↺ Début de l'épisode".equals(
+                                ResumeChoice.episodeBeginningLabel())
+                        && "Annuler".equals(
+                                ResumeChoice.cancelLabel())
+                        && "▶ Reprendre S2E3 à 12:34".equals(
+                                ResumeChoice.seriesResumeLabel(
+                                        2, 3, 754_000)));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        // Ordre des choix série : Reprendre, épisode à 0,
+        // début série, choisir, annuler.
+        int iResume = main.indexOf(
+                "ResumeChoice.seriesResumeLabel(\n"
+                        + "                                        offerEntry.season,");
+        int iEpisode = main.indexOf(
+                ".seriesEpisodeBeginningLabel(");
+        int iSeries = main.indexOf(
+                "ResumeChoice.seriesBeginningLabel()");
+        int iChoose = main.indexOf(
+                ".chooseSeasonEpisodeLabel()");
+        check("Dialogue série 1.6.23: ordre des choix",
+                iResume >= 0 && iResume < iEpisode
+                        && iEpisode < iSeries
+                        && iSeries < iChoose);
+        check("Dialogue série 1.6.23: actions distinctes",
+                main.contains("SeriesResumeAction.RESUME")
+                        && main.contains(
+                                "SeriesResumeAction\n"
+                                        + "                                                .RESTART_EPISODE")
+                        && main.contains(".RESTART_SERIES")
+                        && main.contains(
+                                "action != SeriesResumeAction.RESUME")
+                        && main.contains("openSeriesEpisodes(\n"
+                                + "                                        seriesChannel)"));
+        // Choisir saison/épisode = fiche sans lecture :
+        // openSeriesEpisodes ne fait qu'ouvrir le picker.
+        check("Dialogue série 1.6.23: fiche sans lecture",
+                main.contains("private void openSeriesEpisodes(")
+                        && main.contains(
+                                "episodes -> showEpisodePicker("
+                                        + "seriesChannel, episodes)"));
+        // Dialogue généralisé : liste d'options, focus
+        // premier, D-pad borné, tactile, défilant ; film
+        // inchangé via la surcharge 3 choix.
+        check("Dialogue reprise 1.6.23: généralisé",
+                main.contains("List<ResumeChoiceOption> options")
+                        && main.contains("class ResumeChoiceOption")
+                        && main.contains("new ScrollView(this)")
+                        && main.contains("b.setNextFocusUpId(")
+                        && main.contains("b.setNextFocusDownId(")
+                        && main.contains(
+                                "b.setFocusableInTouchMode(true)")
+                        && main.contains(
+                                "resumeOption(resumeLabel, true, onResume)")
+                        && main.contains(
+                                "resumeOption(beginningLabel, false, onBeginning)"));
+    }
+
+    private static void testSideMenu1623() throws IOException {
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        // Items du menu, dans l'ordre demandé.
+        String[] keys = {"\"direct\", \"Chaînes\"",
+                "\"films\", \"Films\"", "\"series\", \"Séries\"",
+                "\"favoris\", \"★ Favoris\"",
+                "\"recents\", \"◷ Récents\"",
+                "\"sources\", \"Sources\"",
+                "\"settings\", \"Paramètres\"",
+                "\"quit\", \"Quitter l'application\""};
+        boolean ordered = true;
+        int at = main.indexOf("String[][] items = {");
+        for (String key : keys) {
+            int next = main.indexOf(key, at);
+            if (next < 0) { ordered = false; break; }
+            at = next;
+        }
+        check("Menu latéral 1.6.23: items dans l'ordre", ordered);
+        check("Menu latéral 1.6.23: focus visible initial",
+                main.contains("styleSideMenuButton(b, hasFocus)")
+                        && main.contains("bg.setColor(focused ? ACCENT : PANEL)")
+                        && main.contains("b.setFocusableInTouchMode(true)")
+                        && main.contains("sideMenu.bringToFront()")
+                        && main.contains("sideMenu.post(() -> {")
+                        && main.contains("initial.requestFocus()"));
+        check("Menu latéral 1.6.23: navigation explicite bornée",
+                main.contains("b.setNextFocusUpId(up.getId())")
+                        && main.contains("b.setNextFocusDownId(down.getId())")
+                        && main.contains("b.setNextFocusLeftId(b.getId())")
+                        && main.contains("b.setNextFocusRightId(b.getId())")
+                        && main.contains("Math.max(0, i - 1)")
+                        && main.contains("sideMenuButtons.size() - 1, i + 1"));
+        check("Menu latéral 1.6.23: piège touches dispatch",
+                main.contains("if (handleSideMenuKey(event)) return true;")
+                        && main.contains("KEYCODE_DPAD_UP")
+                        && main.contains("KEYCODE_DPAD_DOWN")
+                        && main.contains("KEYCODE_DPAD_LEFT")
+                        && main.contains("KEYCODE_DPAD_RIGHT")
+                        && main.contains("KEYCODE_ESCAPE")
+                        && main.contains("performClick()")
+                        && main.contains("focusSideMenuButton(i < 0 ? 0 : i + 1)"));
+        check("Menu latéral 1.6.23: fermeture restaure le focus",
+                main.contains("sideMenuPreviousFocus = focused")
+                        && main.contains("closeSideMenu(true)")
+                        && main.contains("previous.isShown()")
+                        && main.contains("previous.requestFocus()")
+                        && main.contains("focusContentAfterSideMenu()")
+                        && main.contains("listView.requestFocus()")
+                        && main.contains("sideMenuScrim")
+                        && main.contains(
+                                "sideMenuScrim.setOnClickListener"));
+        // Dialogues à liste : focus D-pad explicite partout.
+        check("Dialogues items 1.6.23: focus liste D-pad",
+                main.contains(
+                        "private AlertDialog showItemsDialog(")
+                        && main.contains(
+                                "list.setFocusableInTouchMode(true)")
+                        && main.contains("list.setSelection(0)")
+                        && main.contains("list.post(() -> {")
+                        && countOccurrences(main, "showItemsDialog(")
+                                >= 10);
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        for (int i = text.indexOf(needle); i >= 0;
+                i = text.indexOf(needle, i + needle.length())) {
+            count++;
+        }
+        return count;
     }
 }
