@@ -1,10 +1,10 @@
-/* Donbonbon TV v1.6.36 : cache de l'app uniquement, jamais des flux ni des identifiants.
+/* Donbonbon TV v1.6.37 : cache de l'app uniquement, jamais des flux ni des identifiants.
    Démarrage rapide : la page en cache s'affiche si le réseau met plus
    de 800 ms à répondre (mise à jour du cache en arrière-plan) ; si le
    réseau répond vite, la version fraîche est servie directement. */
-const CACHE = "donbonbon-tv-v36";
-const POSTER_CACHE = "donbonbon-posters-v1";
-const POSTER_MAX = 300;
+const CACHE = "donbonbon-tv-v37";
+const POSTER_CACHE = "donbonbon-posters-v2";
+const POSTER_MAX = 400;
 const ASSETS = ["./", "index.html", "manifest.webmanifest", "icon.svg", "robots.txt"];
 /* Cache absent/corrompu ou stockage refusé (1.6.13) : le service
    worker ne doit jamais empêcher la page de charger depuis le réseau. */
@@ -39,13 +39,19 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET") return;
-  /* Affiches (1.6.36) : cache persistant navigateur, cache-first
-     borné (300, plus anciennes évincées). Uniquement les images
-     sans query string (jamais d'URL signée/à identifiants), jamais
-     les flux vidéo ni les requêtes catalogue. */
+  /* Affiches (1.6.37) : cache persistant navigateur, cache-first
+     borné (400, plus anciennes évincées), nouveau cache v2
+     (l'ancien pouvait contenir des réponses d'erreur opaques).
+     Jamais d'URL à identifiants/signature, jamais les flux ni
+     le catalogue ; le paramètre _dbp (réessai anti-cache
+     empoisonné côté page) contourne toujours ce cache. */
   if (url.origin !== location.origin) {
-    if (e.request.destination === "image" && !url.search &&
-        typeof caches !== "undefined") {
+    const accept = e.request.headers.get("accept") || "";
+    const isImage = e.request.destination === "image" ||
+      accept.indexOf("image") >= 0;
+    const sensitive = /[?&](username|password|user|pass|token|auth|key|api[_-]?key|mac|signature|sig|expires?|k|_dbp)=/i
+      .test(url.search);
+    if (isImage && !sensitive && typeof caches !== "undefined") {
       e.respondWith((async () => {
         try {
           const c = await caches.open(POSTER_CACHE);
