@@ -1,8 +1,8 @@
-/* Donbonbon TV v1.6.37 : cache de l'app uniquement, jamais des flux ni des identifiants.
+/* Donbonbon TV v1.6.38 : cache de l'app uniquement, jamais des flux ni des identifiants.
    Démarrage rapide : la page en cache s'affiche si le réseau met plus
    de 800 ms à répondre (mise à jour du cache en arrière-plan) ; si le
    réseau répond vite, la version fraîche est servie directement. */
-const CACHE = "donbonbon-tv-v37";
+const CACHE = "donbonbon-tv-v38";
 const POSTER_CACHE = "donbonbon-posters-v2";
 const POSTER_MAX = 400;
 const ASSETS = ["./", "index.html", "manifest.webmanifest", "icon.svg", "robots.txt"];
