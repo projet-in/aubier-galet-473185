@@ -27,6 +27,11 @@ public final class PlaylistHolder {
      *  essai borné (12 s), aucun relance/repli automatique,
      *  erreur claire + retour liste. Consommé par le lecteur. */
     public static boolean freshSingleAttempt;
+    /** Menu principal du lecteur (1.6.45) : onglet à ouvrir
+     *  au retour dans l'écran principal (direct/films/
+     *  series/favoris) ou "settings" ; consommé une fois
+     *  par MainActivity.onResume. Mémoire seulement. */
+    public static String pendingMainTab = "";
 
     private PlaylistHolder() {}
 }

@@ -45,6 +45,11 @@ import be.donbonbon.tv.RemoteKeys;
 import be.donbonbon.tv.EpgGrid;
 import be.donbonbon.tv.FavoriteGroups;
 import be.donbonbon.tv.FavoritePersistence;
+import be.donbonbon.tv.FavoriteFileStore;
+import be.donbonbon.tv.AdultChannels;
+import be.donbonbon.tv.LoadingNav;
+import be.donbonbon.tv.RamInfo;
+import be.donbonbon.tv.PlayerMainMenu;
 import be.donbonbon.tv.PlayerWatchdog;
 import be.donbonbon.tv.DvbTuner;
 import be.donbonbon.tv.IdleCatalogPolicy;
@@ -141,6 +146,7 @@ public class TestMain {
         test1642();
         test1643();
         testFavorisPersistancePost1643();
+        test1645();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -8282,5 +8288,286 @@ public class TestMain {
                 RemoteKeys.isFavoriteKey(999, 999)
                 && RemoteKeys.isLearnable(999));
     }
+
+    /**
+     * 1.6.45 : favoris fichier interne atomique (Z8 Pro,
+     * extinction complète), onglet Adultes PIN 0000,
+     * navigation chargement, menu principal lecteur, RAM.
+     */
+    private static void test1645() throws Exception {
+        // --- Favoris : ajout -> arrêt -> redémarrage simulé
+        java.io.File dir = java.nio.file.Files
+                .createTempDirectory("donbonbon-fav-test")
+                .toFile();
+        try {
+            java.util.function.Function<String, String[]> row =
+                    name -> {
+                        String[] r = new String[
+                                FavoriteFileStore.COLUMNS];
+                        java.util.Arrays.fill(r, "");
+                        r[FavoriteFileStore.COL_KEY] =
+                                "cle-" + name;
+                        r[FavoriteFileStore.COL_NAME] = name;
+                        r[FavoriteFileStore.COL_LOGO] =
+                                "https://exemple.invalid/logo.png";
+                        r[FavoriteFileStore.COL_GROUP] =
+                                "Belgique";
+                        r[FavoriteFileStore.COL_SOURCE_ID] =
+                                "source-test";
+                        r[FavoriteFileStore.COL_KIND] = "direct";
+                        r[FavoriteFileStore.COL_STREAM_ID] =
+                                "123";
+                        r[FavoriteFileStore.COL_STALKER_CMD] =
+                                "commande-avec-jeton-test";
+                        return r;
+                    };
+            FavoriteFileStore.Result absent =
+                    FavoriteFileStore.read(dir);
+            check("1.6.45 favoris fichier: absent = lisible vide",
+                    !absent.present && absent.readable
+                    && absent.rows.isEmpty());
+            java.util.List<String[]> rows =
+                    new java.util.ArrayList<>();
+            rows.add(row.apply("Chaine Manuelle"));
+            String[] tricky = row.apply("Nom\tavec\nsauts\\");
+            rows.add(tricky);
+            rows.add(row.apply("Chaine Manuelle")); // doublon
+            check("1.6.45 favoris fichier: écriture vérifiée",
+                    FavoriteFileStore.writeAtomic(dir, rows, 1L));
+            // Redémarrage simulé : nouvelle lecture du dossier,
+            // aucun état mémoire conservé.
+            FavoriteFileStore.Result afterRestart =
+                    FavoriteFileStore.read(dir);
+            check("1.6.45 favoris: présents après redémarrage "
+                    + "simulé, 0 doublon",
+                    afterRestart.present
+                    && afterRestart.readable
+                    && afterRestart.rows.size() == 2
+                    && afterRestart.keys().contains(
+                            "cle-Chaine Manuelle"));
+            check("1.6.45 favoris fichier: échappement "
+                    + "tabulation/saut de ligne",
+                    afterRestart.rows.stream().anyMatch(r ->
+                            r[FavoriteFileStore.COL_NAME]
+                                    .equals("Nom\tavec\nsauts\\")));
+            String fileText = java.nio.file.Files.readString(
+                    new java.io.File(dir,
+                            FavoriteFileStore.FILE_NAME).toPath());
+            check("1.6.45 favoris fichier: ni logo ni commande "
+                    + "Stalker dans le fichier clair",
+                    !fileText.contains("exemple.invalid")
+                    && !fileText.contains(
+                            "commande-avec-jeton-test")
+                    && afterRestart.rows.stream().allMatch(r ->
+                            r[FavoriteFileStore.COL_LOGO]
+                                    .isEmpty()
+                            && r[FavoriteFileStore
+                                    .COL_STALKER_CMD]
+                                    .isEmpty()));
+            // Retrait explicite puis redémarrage : pas de
+            // résurrection depuis la copie de secours.
+            java.util.List<String[]> afterRemove =
+                    new java.util.ArrayList<>();
+            afterRemove.add(tricky);
+            check("1.6.45 favoris: retrait durable",
+                    FavoriteFileStore.writeAtomic(
+                            dir, afterRemove, 2L)
+                    && FavoriteFileStore.read(dir).rows
+                            .size() == 1);
+            // Principal corrompu : secours identique relu.
+            java.io.File mainFile = new java.io.File(dir,
+                    FavoriteFileStore.FILE_NAME);
+            java.nio.file.Files.writeString(mainFile.toPath(),
+                    "corrompu");
+            FavoriteFileStore.Result fromBackup =
+                    FavoriteFileStore.read(dir);
+            check("1.6.45 favoris: principal corrompu -> secours",
+                    fromBackup.readable && fromBackup.fromBackup
+                    && fromBackup.rows.size() == 1);
+            // Les deux corrompus : illisible, jamais « vide ».
+            java.nio.file.Files.writeString(
+                    new java.io.File(dir,
+                            FavoriteFileStore.BACKUP_NAME)
+                            .toPath(), "corrompu");
+            FavoriteFileStore.Result unreadable =
+                    FavoriteFileStore.read(dir);
+            check("1.6.45 favoris: tout corrompu = illisible",
+                    unreadable.present && !unreadable.readable);
+            // Groupes HD auto idempotents sur le fichier :
+            // réécrire le même état ne duplique rien.
+            check("1.6.45 favoris: réécriture idempotente",
+                    FavoriteFileStore.writeAtomic(
+                            dir, afterRemove, 3L)
+                    && FavoriteFileStore.writeAtomic(
+                            dir, afterRemove, 4L)
+                    && FavoriteFileStore.read(dir).rows
+                            .size() == 1);
+        } finally {
+            java.io.File[] files = dir.listFiles();
+            if (files != null) {
+                for (java.io.File f : files) f.delete();
+            }
+            dir.delete();
+        }
+
+        // --- Chaînes adultes + PIN défaut 0000 modifiable
+        Channel adultGroup = new Channel();
+        adultGroup.name = "Chaine X";
+        adultGroup.group = "FR XXX";
+        adultGroup.url = "https://exemple.invalid/x";
+        Channel adultName = new Channel();
+        adultName.name = "Canal 18+ HD";
+        adultName.group = "Divers";
+        adultName.url = "https://exemple.invalid/y";
+        Channel normal = new Channel();
+        normal.name = "TF1 HD";
+        normal.group = "France";
+        normal.url = "https://exemple.invalid/tf1";
+        Channel adultSwim = new Channel();
+        adultSwim.name = "Adult Swim";
+        adultSwim.group = "Jeunesse";
+        adultSwim.url = "https://exemple.invalid/as";
+        Channel adultVod = new Channel();
+        adultVod.name = "Film XXX";
+        adultVod.group = "XXX";
+        adultVod.vod = true;
+        check("1.6.45 adultes: détection nom/catégorie, "
+                + "Direct sans adulte",
+                AdultChannels.isAdult(adultGroup)
+                && AdultChannels.isAdult(adultName)
+                && !AdultChannels.isAdult(normal)
+                && !AdultChannels.isAdult(adultSwim)
+                && !AdultChannels.isAdult(adultVod)
+                && AdultChannels.filterAdult(
+                        java.util.Arrays.asList(
+                                normal, adultGroup)).size() == 1
+                && AdultChannels.filterNonAdult(
+                        java.util.Arrays.asList(
+                                normal, adultGroup)).size() == 1);
+        String salt = TvFeatures.newSalt();
+        String hash = TvFeatures.pinHash(salt, "4321");
+        check("1.6.45 adultes PIN: défaut 0000, perso remplace",
+                AdultChannels.pinMatches("", "", "0000")
+                && !AdultChannels.pinMatches("", "", "1234")
+                && AdultChannels.usesDefaultPin("")
+                && AdultChannels.pinMatches(salt, hash, "4321")
+                && !AdultChannels.pinMatches(salt, hash, "0000")
+                && !AdultChannels.usesDefaultPin(hash));
+        Channel adultHd = new Channel();
+        adultHd.name = "[FR] Canal XXX HD";
+        adultHd.group = "France XXX";
+        adultHd.url = "https://exemple.invalid/xxxhd";
+        adultHd.sourceId = "s1";
+        check("1.6.45 adultes: jamais en groupe HD auto",
+                FavoriteGroups.groupsOf(adultHd).isEmpty());
+
+        // --- Écran chargement : tous les boutons atteignables
+        int[] rowSizes = {2, 3};
+        java.util.Set<Integer> visited =
+                new java.util.HashSet<>();
+        int pos = 1; // Journal, focus initial
+        for (int i = 0; i < 5; i++) {
+            visited.add(pos);
+            pos = LoadingNav.move(rowSizes, pos,
+                    LoadingNav.RIGHT);
+        }
+        check("1.6.45 chargement D-pad: Droite boucle sur "
+                + "les 5 boutons",
+                visited.size() == 5 && pos == 1
+                && LoadingNav.move(rowSizes, 0,
+                        LoadingNav.LEFT) == 4
+                && LoadingNav.move(rowSizes, -1,
+                        LoadingNav.RIGHT) == 0);
+        check("1.6.45 chargement D-pad: haut/bas par colonne",
+                LoadingNav.move(rowSizes, 0,
+                        LoadingNav.DOWN) == 2
+                && LoadingNav.move(rowSizes, 1,
+                        LoadingNav.DOWN) == 3
+                && LoadingNav.move(rowSizes, 4,
+                        LoadingNav.UP) == 1
+                && LoadingNav.move(rowSizes, 2,
+                        LoadingNav.UP) == 0
+                && LoadingNav.move(new int[]{0, 0}, 0,
+                        LoadingNav.RIGHT) == -1);
+
+        // --- Menu principal lecteur
+        check("1.6.45 menu lecteur: sections + pending",
+                PlayerMainMenu.KEYS.length == 6
+                && "direct".equals(
+                        PlayerMainMenu.tabFor("direct"))
+                && "favoris".equals(
+                        PlayerMainMenu.tabFor("favoris"))
+                && PlayerMainMenu.isSettings("settings")
+                && PlayerMainMenu.isPlayerMenu("player")
+                && "settings".equals(
+                        PlayerMainMenu.pendingFor("settings"))
+                && PlayerMainMenu.pendingFor("player")
+                        .isEmpty()
+                && PlayerMainMenu.isValidPending("films")
+                && !PlayerMainMenu.isValidPending("adultes")
+                && !PlayerMainMenu.isValidPending(""));
+
+        // --- RAM
+        check("1.6.45 RAM: format + libellé utilisée/libre/app",
+                RamInfo.usedBytes(2000L, 500L) == 1500L
+                && RamInfo.formatBytes(512L * 1048576L)
+                        .equals("512 Mio")
+                && RamInfo.label(2L * 1073741824L,
+                                1073741824L,
+                                96L * 1048576L)
+                        .contains("RAM libre 1,0 Gio")
+                && RamInfo.label(2L * 1073741824L,
+                                1073741824L,
+                                96L * 1048576L)
+                        .contains("utilisée 1,0 Gio")
+                && RamInfo.label(2L * 1073741824L,
+                                1073741824L,
+                                96L * 1048576L)
+                        .contains("app 96 Mio")
+                && RamInfo.label(0L, 0L, 0L)
+                        .contains("inconnue"));
+
+        // --- Branchements réels
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        String store = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Store.java"));
+        check("1.6.45 structure favoris: fichier autorité + "
+                + "migration/union + chiffré secondaire",
+                store.contains("FavoriteFileStore.writeAtomic(")
+                && store.contains("loadPersistedFavorites()")
+                && store.contains(
+                        "favorites_file_migration_done")
+                && store.contains("writeEntriesSync(KEY_FAVS")
+                && store.contains("fillMissingFields("));
+        check("1.6.45 structure adultes: onglet verrouillé, "
+                + "PIN 0000, Direct filtré",
+                main.contains("AdultChannels.TAB")
+                && main.contains("🔒 Chaînes adultes")
+                && main.contains("PIN par défaut : 0000")
+                && main.contains("filterNonAdult(live)")
+                && main.contains("filterAdult(live)")
+                && main.contains("adultUnlockedSession"));
+        check("1.6.45 structure chargement: navigation "
+                + "explicite 5 boutons",
+                main.contains("LoadingNav.move(")
+                && main.contains("handleLoadingNavKey(")
+                && main.contains("loadingButtonsInOrder()"));
+        check("1.6.45 structure menu lecteur + RAM",
+                player.contains("showMainMenuOverlay()")
+                && player.contains("closeMainMenuOverlay()")
+                && player.contains("pendingMainTab")
+                && main.contains("consumePendingMainMenu()")
+                && main.contains("ram_overlay")
+                && player.contains("ram_overlay")
+                && main.contains("Suivi RAM")
+                && player.contains("RamInfo.label("));
+    }
+
 
 }

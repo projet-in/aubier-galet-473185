@@ -103,6 +103,25 @@ public class PlayerActivity extends Activity {
     private boolean freshSingleAttempt;
     private LinearLayout errorButtonsLayout;
     private Button menuButton;
+    // Menu principal en surimpression (1.6.45, touche Menu)
+    // + pastille RAM activable (même réglage que l'écran
+    // principal, Paramètres > Suivi RAM).
+    private LinearLayout mainMenuLayout;
+    private View mainMenuScrim;
+    private final java.util.List<Button> mainMenuButtons =
+            new ArrayList<>();
+    private TextView ramOverlay;
+    private final Handler ramHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable ramTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateRamOverlay();
+            if (ramOverlayEnabled()) {
+                ramHandler.postDelayed(this, 1000L);
+            }
+        }
+    };
     // Anti-blocage zap/lecture (1.6.42) : watchdog borné,
     // récupération sans redémarrer le boîtier.
     private final PlayerWatchdog.Tracker watchdog =
@@ -326,9 +345,11 @@ public class PlayerActivity extends Activity {
                 .getConfiguration().screenWidthDp < 600
                 ? "⋮" : "⋮ Menu");
         menuButton.setContentDescription(
-                "Menu du lecteur : liste, favori, arrêter"
-                + " la lecture, redémarrer l'application");
-        menuButton.setOnClickListener(v -> showPlayerMenuDialog());
+                "Menu principal : Direct, Films, Séries,"
+                + " Favoris, Paramètres (Retour ferme et"
+                + " reprend la lecture)");
+        menuButton.setOnClickListener(
+                v -> showMainMenuOverlay());
         top.addView(menuButton);
 
         // Indicateur de chargement : un clic donne toujours un
@@ -433,6 +454,8 @@ public class PlayerActivity extends Activity {
         // Barre au-dessus des écrans chargement/erreur : Retour
         // reste utilisable pendant un chargement ou une erreur.
         root.addView(top);
+        buildMainMenuOverlay(root);
+        buildRamOverlay(root);
 
         setContentView(root);
         showTopBar(true);
@@ -441,6 +464,7 @@ public class PlayerActivity extends Activity {
         updateSubtitleButton();
         updateSeekButtons();
         progressHandler.postDelayed(progressSaver, 5000);
+        startRamOverlayIfEnabled();
         watchdog.reset();
         watchdogHandler.postDelayed(watchdogTick,
                 PlayerWatchdog.TICK_MS);
@@ -1684,6 +1708,15 @@ public class PlayerActivity extends Activity {
         if (event.getAction() == KeyEvent.ACTION_DOWN
                 && (eventCode == KeyEvent.KEYCODE_BACK
                         || eventCode == KeyEvent.KEYCODE_ESCAPE)
+                && mainMenuOpen()) {
+            // Retour ferme le menu principal et reprend la
+            // lecture (jamais mise en pause pour le menu).
+            closeMainMenuOverlay();
+            return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (eventCode == KeyEvent.KEYCODE_BACK
+                        || eventCode == KeyEvent.KEYCODE_ESCAPE)
                 && !dialogOpen) {
             boolean loadingVisible = loadingLayout != null
                     && loadingLayout.getVisibility()
@@ -1719,7 +1752,30 @@ public class PlayerActivity extends Activity {
                                     == KeyEvent.KEYCODE_SETTINGS
                             || eventCode
                                     == KeyEvent.KEYCODE_BUTTON_MODE)) {
-                showPlayerMenuDialog();
+                if (mainMenuOpen()) closeMainMenuOverlay();
+                else showMainMenuOverlay();
+                return true;
+            }
+        }
+        // Menu principal ouvert : D-pad piégé dans le menu,
+        // la lecture continue derrière (aucun zap/seek).
+        if (mainMenuOpen()
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            boolean okRepeat = event.getRepeatCount() > 0
+                    && (eventCode
+                            == KeyEvent.KEYCODE_DPAD_CENTER
+                            || eventCode == KeyEvent.KEYCODE_ENTER
+                            || eventCode
+                                    == KeyEvent.KEYCODE_NUMPAD_ENTER
+                            || eventCode
+                                    == KeyEvent.KEYCODE_BUTTON_A);
+            if (!okRepeat && handleMainMenuKey(eventCode)) {
+                return true;
+            }
+            if (eventCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    || eventCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || eventCode == KeyEvent.KEYCODE_DPAD_UP
+                    || eventCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 return true;
             }
         }
@@ -1865,7 +1921,8 @@ public class PlayerActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_MENU
                 || keyCode == KeyEvent.KEYCODE_SETTINGS
                 || keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
-            showPlayerMenuDialog();
+            if (mainMenuOpen()) closeMainMenuOverlay();
+            else showMainMenuOverlay();
             return true;
         }
         // Navigation télécommande / D-pad
@@ -2076,6 +2133,264 @@ public class PlayerActivity extends Activity {
         playUrl(url);
     }
 
+    // ---- Menu principal en surimpression (1.6.45) ----
+
+    private void buildMainMenuOverlay(FrameLayout root) {
+        mainMenuScrim = new View(this);
+        mainMenuScrim.setBackgroundColor(0x99000000);
+        mainMenuScrim.setVisibility(View.GONE);
+        mainMenuScrim.setClickable(true);
+        mainMenuScrim.setFocusable(false);
+        mainMenuScrim.setOnClickListener(
+                v -> closeMainMenuOverlay());
+        root.addView(mainMenuScrim,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+        mainMenuLayout = new LinearLayout(this);
+        mainMenuLayout.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF52E2114, 0xF50B0805});
+        float r = dp(20);
+        bg.setCornerRadii(new float[]{
+                0, 0, r, r, r, r, 0, 0});
+        bg.setStroke(dp(1), 0xFF4A3A26);
+        mainMenuLayout.setBackground(bg);
+        mainMenuLayout.setElevation(dp(16));
+        mainMenuLayout.setPadding(dp(18), dp(20), dp(18),
+                dp(18));
+        mainMenuLayout.setVisibility(View.GONE);
+        mainMenuLayout.setClickable(true);
+        TextView title = new TextView(this);
+        title.setText("DONBONBON TV");
+        title.setTextColor(0xFFFFF8EC);
+        title.setTextSize(20);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setPadding(dp(6), dp(4), dp(6), dp(12));
+        mainMenuLayout.addView(title);
+        for (int i = 0; i < PlayerMainMenu.KEYS.length; i++) {
+            final String key = PlayerMainMenu.KEYS[i];
+            Button b = overlayButton(PlayerMainMenu.LABELS[i]);
+            b.setId(View.generateViewId());
+            b.setTag(key);
+            b.setGravity(Gravity.START
+                    | Gravity.CENTER_VERTICAL);
+            b.setTextSize(17);
+            b.setMinHeight(dp(52));
+            // overlayButton réaffiche la barre au focus :
+            // ici le menu seul doit rester au premier plan.
+            b.setOnFocusChangeListener(null);
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(3), 0, dp(3));
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> chooseMainMenu(key));
+            mainMenuButtons.add(b);
+            mainMenuLayout.addView(b);
+        }
+        TextView hint = new TextView(this);
+        hint.setText("Retour : fermer et reprendre la lecture");
+        hint.setTextColor(0xFFCBBFA8);
+        hint.setTextSize(13);
+        hint.setPadding(dp(6), dp(12), dp(6), dp(4));
+        mainMenuLayout.addView(hint);
+        FrameLayout.LayoutParams lp =
+                new FrameLayout.LayoutParams(dp(300),
+                        ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.gravity = Gravity.START;
+        mainMenuLayout.setLayoutParams(lp);
+        root.addView(mainMenuLayout);
+    }
+
+    private boolean mainMenuOpen() {
+        return mainMenuLayout != null
+                && mainMenuLayout.getVisibility()
+                        == View.VISIBLE;
+    }
+
+    private void showMainMenuOverlay() {
+        if (mainMenuLayout == null || dialogOpen) return;
+        // Lecture inchangée derrière : aucune pause, aucune
+        // reconnexion pour ouvrir/fermer le menu.
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        if (mainMenuScrim != null) {
+            mainMenuScrim.setVisibility(View.VISIBLE);
+            mainMenuScrim.bringToFront();
+        }
+        mainMenuLayout.setVisibility(View.VISIBLE);
+        mainMenuLayout.bringToFront();
+        if (ramOverlay != null
+                && ramOverlay.getVisibility() == View.VISIBLE) {
+            ramOverlay.bringToFront();
+        }
+        // Focus initial : section du contenu en lecture.
+        String currentKey = "direct";
+        if (channels != null && index >= 0
+                && index < channels.size()) {
+            Channel c = channels.get(index);
+            if (c.vod) currentKey = "films";
+            else if (c.series) currentKey = "series";
+        }
+        Button target = mainMenuButtons.isEmpty()
+                ? null : mainMenuButtons.get(0);
+        for (Button b : mainMenuButtons) {
+            if (currentKey.equals(b.getTag())) target = b;
+        }
+        if (target != null) {
+            final Button initial = target;
+            initial.requestFocus();
+            mainMenuLayout.post(() -> {
+                if (mainMenuOpen()) initial.requestFocus();
+            });
+        }
+    }
+
+    private void closeMainMenuOverlay() {
+        if (mainMenuLayout != null) {
+            mainMenuLayout.setVisibility(View.GONE);
+        }
+        if (mainMenuScrim != null) {
+            mainMenuScrim.setVisibility(View.GONE);
+        }
+        // Reprise immédiate : la lecture n'a jamais été
+        // pausée ; barre réaffichée brièvement.
+        showTopBar(false);
+        if (rootLayout != null) rootLayout.requestFocus();
+    }
+
+    private boolean handleMainMenuKey(int code) {
+        int current = -1;
+        View focused = getCurrentFocus();
+        for (int i = 0; i < mainMenuButtons.size(); i++) {
+            if (mainMenuButtons.get(i) == focused) current = i;
+        }
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_UP: {
+                int delta = code == KeyEvent.KEYCODE_DPAD_DOWN
+                        ? 1 : -1;
+                int target = current < 0
+                        ? (delta > 0 ? 0
+                                : mainMenuButtons.size() - 1)
+                        : Math.max(0, Math.min(
+                                mainMenuButtons.size() - 1,
+                                current + delta));
+                Button b = mainMenuButtons.get(target);
+                b.requestFocus();
+                b.post(b::requestFocus);
+                return true;
+            }
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+                if (current >= 0) {
+                    mainMenuButtons.get(current).performClick();
+                } else if (!mainMenuButtons.isEmpty()) {
+                    mainMenuButtons.get(0).requestFocus();
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void chooseMainMenu(String key) {
+        if (PlayerMainMenu.isPlayerMenu(key)) {
+            closeMainMenuOverlay();
+            showPlayerMenuDialog();
+            return;
+        }
+        String pending = PlayerMainMenu.pendingFor(key);
+        if (pending.isEmpty()) {
+            closeMainMenuOverlay();
+            return;
+        }
+        // Section demandée : quitter le lecteur proprement
+        // (flux fermé avant le retour liste, 1 connexion),
+        // l'écran principal ouvre l'onglet/Paramètres.
+        PlaylistHolder.pendingMainTab = pending;
+        saveCurrentProgress();
+        stopCurrentStream();
+        finish();
+    }
+
+    // ---- Pastille RAM lecteur (1.6.45) ----
+
+    private boolean ramOverlayEnabled() {
+        return store != null
+                && store.intPref("ram_overlay", 0) != 0;
+    }
+
+    private void buildRamOverlay(FrameLayout root) {
+        ramOverlay = new TextView(this);
+        ramOverlay.setTextColor(0xFFFFF8EC);
+        ramOverlay.setTextSize(13);
+        ramOverlay.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xE62A2015, 0xE6171310});
+        bg.setCornerRadius(dp(999));
+        bg.setStroke(dp(1), 0xFF4A3A26);
+        ramOverlay.setBackground(bg);
+        ramOverlay.setPadding(dp(14), dp(6), dp(14), dp(6));
+        ramOverlay.setFocusable(false);
+        ramOverlay.setClickable(false);
+        ramOverlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM | Gravity.END;
+        lp.setMargins(dp(12), dp(12), dp(12), dp(12));
+        ramOverlay.setLayoutParams(lp);
+        root.addView(ramOverlay);
+    }
+
+    private void startRamOverlayIfEnabled() {
+        ramHandler.removeCallbacks(ramTicker);
+        updateRamOverlay();
+        if (ramOverlayEnabled()) {
+            ramHandler.postDelayed(ramTicker, 1000L);
+        }
+    }
+
+    private void updateRamOverlay() {
+        if (ramOverlay == null) return;
+        if (!ramOverlayEnabled()) {
+            ramOverlay.setVisibility(View.GONE);
+            return;
+        }
+        long total = 0L;
+        long avail = 0L;
+        long appPss = 0L;
+        try {
+            android.app.ActivityManager am =
+                    getSystemService(
+                            android.app.ActivityManager.class);
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo info =
+                        new android.app.ActivityManager
+                                .MemoryInfo();
+                am.getMemoryInfo(info);
+                total = info.totalMem;
+                avail = info.availMem;
+                android.os.Debug.MemoryInfo[] mine =
+                        am.getProcessMemoryInfo(new int[]{
+                                android.os.Process.myPid()});
+                if (mine != null && mine.length > 0
+                        && mine[0] != null) {
+                    appPss = mine[0].getTotalPss() * 1024L;
+                }
+            }
+        } catch (Throwable ignored) {}
+        ramOverlay.setText(RamInfo.label(total, avail, appPss));
+        ramOverlay.setVisibility(View.VISIBLE);
+    }
+
     /** Menu lecteur : liste/favori/arrêt/redémarrage app. */
     private void showPlayerMenuDialog() {
         if (channels == null || channels.isEmpty()) return;
@@ -2223,6 +2538,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        ramHandler.removeCallbacks(ramTicker);
         powerHandler.removeCallbacks(powerTimer);
         powerLongPress.cancel();
         topBarHandler.removeCallbacks(hideTopBarRunnable);

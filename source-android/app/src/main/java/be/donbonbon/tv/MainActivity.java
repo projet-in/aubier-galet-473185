@@ -275,7 +275,7 @@ public class MainActivity extends Activity {
     private final Map<String, List<Channel>> iaFilesCache = new HashMap<>();
     private Map<String, Channel> channelByKey = new HashMap<>();
     private Epg epg;
-    private String tab = "direct"; // direct | films | series | replay | favoris | recents
+    private String tab = "direct"; // direct | films | series | replay | favoris | recents | adultes
     private Button replayTabButton;
     private Button moreButton;
     private int displayLimit = PAGE_SIZE;
@@ -322,6 +322,22 @@ public class MainActivity extends Activity {
     // sauvegarde en attente de choix de fichier, rappels déjà
     // signalés cette session.
     private boolean parentalUnlockedSession = false;
+    // 1.6.45 : onglet Chaînes adultes déverrouillé seulement
+    // tant qu'on y reste (jamais persisté, reverrouillé en
+    // quittant l'onglet) ; pastille RAM activable.
+    private boolean adultUnlockedSession = false;
+    private TextView ramOverlay;
+    private final Handler ramHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable ramTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateRamOverlay();
+            if (ramOverlayEnabled() && activityResumed) {
+                ramHandler.postDelayed(this, 1000L);
+            }
+        }
+    };
     private String pendingBackupEncrypted = "";
     private String pendingRestoreEncrypted = "";
     private int guideWindowStart = -1;
@@ -929,6 +945,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        startRamOverlayIfEnabled();
+        consumePendingMainMenu();
         // Thème changé depuis Paramètres : recreate() a
         // fermé les dialogues, rouvrir à la même position.
         if (store != null) {
@@ -1067,6 +1085,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        ramHandler.removeCallbacks(ramTicker);
         powerHandler.removeCallbacks(powerTimer);
         powerLongPress.cancel();
         // Position exacte avant lecture plein écran (1.6.37).
@@ -1779,7 +1798,8 @@ public class MainActivity extends Activity {
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         String[][] tabDefs = {{"direct", "Direct"}, {"films", "Films"},
                 {"series", "Séries"}, {"replay", "Replay"},
-                {"favoris", "Favoris"}, {"recents", "Récents"}};
+                {"favoris", "Favoris"}, {"recents", "Récents"},
+                {AdultChannels.TAB, "🔒 Adultes"}};
         for (String[] def : tabDefs) {
             Button b = makeButton(def[1]);
             b.setTag(def[0]);
@@ -2185,6 +2205,7 @@ public class MainActivity extends Activity {
         root.addView(emptyLayout);
         buildSideMenu(root);
         buildLoadingOverlay(root);
+        buildRamOverlay(root);
         applyPhoneChrome();
 
         setContentView(root);
@@ -2414,6 +2435,38 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(String newTab) {
+        if (loadGate.isBlocking()) return;
+        // Onglet Adultes verrouillé (1.6.45) : PIN avant
+        // d'entrer (défaut 0000, modifiable dans Paramètres >
+        // Contrôle parental) ; quitter l'onglet reverrouille.
+        if (AdultChannels.TAB.equals(newTab)
+                && !adultUnlockedSession) {
+            stopPreview();
+            promptPin("🔒 Chaînes adultes",
+                    "Saisis le PIN pour ouvrir les chaînes "
+                            + "adultes de ta source."
+                            + (AdultChannels.usesDefaultPin(
+                                    store == null ? ""
+                                            : store.stringPref(
+                                                    "pin_hash", ""))
+                                    ? " PIN par défaut : 0000 "
+                                            + "(modifiable dans "
+                                            + "Paramètres > "
+                                            + "Contrôle parental)."
+                                    : ""),
+                    () -> {
+                        adultUnlockedSession = true;
+                        selectTabInternal(newTab);
+                    }, true);
+            return;
+        }
+        if (!AdultChannels.TAB.equals(newTab)) {
+            adultUnlockedSession = false;
+        }
+        selectTabInternal(newTab);
+    }
+
+    private void selectTabInternal(String newTab) {
         if (loadGate.isBlocking()) return;
         stopPreview();
         boolean tabChanged = !newTab.equals(tab);
@@ -2663,7 +2716,8 @@ public class MainActivity extends Activity {
     /** Menu smartphone (⋮) : Favoris/Récents (retirés de la barre
      *  basse), Actualiser, Confidentialité, Paramètres. */
     private void showPhoneMenuDialog() {
-        String[] items = {"★ Favoris", "◷ Récents", "↻ Actualiser",
+        String[] items = {"★ Favoris", "◷ Récents",
+                "🔒 Chaînes adultes", "↻ Actualiser",
                 "Confidentialité", "Paramètres"};
         showItemsDialog(new AlertDialog.Builder(this)
                 .setTitle("Donbonbon TV")
@@ -2671,8 +2725,9 @@ public class MainActivity extends Activity {
                     switch (which) {
                         case 0: selectTab("favoris"); break;
                         case 1: selectTab("recents"); break;
-                        case 2: loadActiveSourceExplicit(); break;
-                        case 3: showPrivacyDialog(); break;
+                        case 2: selectTab(AdultChannels.TAB); break;
+                        case 3: loadActiveSourceExplicit(); break;
+                        case 4: showPrivacyDialog(); break;
                         default: showSettingsDialog(); break;
                     }
                 })
@@ -3139,7 +3194,9 @@ public class MainActivity extends Activity {
                 {"search", "Recherche universelle"},
                 {"previous", "Chaîne précédente"},
                 {"favoris", "★ Favoris"},
-                {"recents", "◷ Récents"}, {"sources", "Sources"},
+                {"recents", "◷ Récents"},
+                {AdultChannels.TAB, "🔒 Chaînes adultes"},
+                {"sources", "Sources"},
                 {"settings", "Paramètres"},
                 {"quit", "Quitter l'application"}};
         sideMenuButtons.clear();
@@ -3858,29 +3915,60 @@ public class MainActivity extends Activity {
     }
 
     private boolean isChannelLocked(Channel channel) {
-        return store != null
-                && !store.stringPref("pin_hash", "").isEmpty()
+        if (channel == null || store == null) return false;
+        // Chaîne adulte hors onglet Adultes déverrouillé :
+        // verrouillée partout (Direct exclu, Favoris,
+        // recherche, guide, récents), PIN défaut 0000 ou
+        // PIN parental personnalisé.
+        if (AdultChannels.isAdult(channel)
+                && !adultUnlockedSession) {
+            return true;
+        }
+        return !store.stringPref("pin_hash", "").isEmpty()
                 && TvFeatures.isLocked(channel,
                         lockedChannelKeys(), lockedGroups());
     }
 
     /** true = lecture autorisée ; sinon dialogue PIN puis proceed. */
     private boolean checkParental(Channel channel, Runnable proceed) {
-        if (!isChannelLocked(channel)
-                || parentalUnlockedSession) return true;
+        boolean adult = AdultChannels.isAdult(channel)
+                && !adultUnlockedSession;
+        if (!adult && (!isChannelLocked(channel)
+                || parentalUnlockedSession)) return true;
         stopPreview();
-        promptPin("🔒 Contrôle parental",
+        promptPin(adult ? "🔒 Chaînes adultes"
+                        : "🔒 Contrôle parental",
                 "« " + channel.name + " » est verrouillé. "
                         + "Saisis le PIN pour cette session.",
                 () -> {
-                    parentalUnlockedSession = true;
+                    if (adult) {
+                        // Déverrouillage durable seulement
+                        // dans l'onglet Adultes ; depuis
+                        // Favoris/recherche, lecture ponctuelle
+                        // sans ouvrir l'onglet ensuite.
+                        if (AdultChannels.TAB.equals(tab)) {
+                            adultUnlockedSession = true;
+                        }
+                    } else {
+                        parentalUnlockedSession = true;
+                    }
                     proceed.run();
-                });
+                }, adult);
         return false;
     }
 
     private void promptPin(String title, String message,
                            Runnable onOk) {
+        promptPin(title, message, onOk, false);
+    }
+
+    /**
+     * Dialogue PIN. {@code adultPin} : PIN de l'onglet
+     * Adultes (défaut 0000 si aucun PIN personnalisé) ;
+     * sinon PIN parental strict (hash requis).
+     */
+    private void promptPin(String title, String message,
+                           Runnable onOk, boolean adultPin) {
         EditText field = makeField("PIN (4 à 8 chiffres)", true);
         field.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
@@ -3894,9 +3982,16 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setPositiveButton("Valider", (d, w) -> {
                     String pin = field.getText().toString().trim();
-                    if (TvFeatures.pinMatches(
-                            store.stringPref("pin_salt", ""),
-                            store.stringPref("pin_hash", ""), pin)) {
+                    boolean ok = adultPin
+                            ? AdultChannels.pinMatches(
+                                    store.stringPref("pin_salt", ""),
+                                    store.stringPref("pin_hash", ""),
+                                    pin)
+                            : TvFeatures.pinMatches(
+                                    store.stringPref("pin_salt", ""),
+                                    store.stringPref("pin_hash", ""),
+                                    pin);
+                    if (ok) {
                         onOk.run();
                     } else {
                         Toast.makeText(this, "PIN incorrect",
@@ -3980,6 +4075,10 @@ public class MainActivity extends Activity {
         stopPreview();
         java.util.List<Channel> playlist = new ArrayList<>();
         for (Channel c : live) {
+            if (AdultChannels.isAdult(c)
+                    && !AdultChannels.isAdult(channel)) {
+                continue;
+            }
             if (!TvFeatures.isHidden(c.group, hiddenGroups())) {
                 playlist.add(c);
             }
@@ -4091,6 +4190,11 @@ public class MainActivity extends Activity {
         }
         java.util.List<Channel> channels = new ArrayList<>();
         for (Channel c : live) {
+            if (AdultChannels.isAdult(c)
+                    && !(AdultChannels.TAB.equals(tab)
+                            && adultUnlockedSession)) {
+                continue;
+            }
             if (TvFeatures.isHidden(c.group, hiddenGroups())) {
                 continue;
             }
@@ -4101,7 +4205,9 @@ public class MainActivity extends Activity {
             }
             channels.add(c);
         }
-        if (channels.isEmpty()) channels = new ArrayList<>(live);
+        if (channels.isEmpty()) {
+            channels = AdultChannels.filterNonAdult(live);
+        }
         int focus = guideWindowStart >= 0 ? guideWindowStart
                 : previewChannel == null
                         ? 0 : Math.max(0,
@@ -4405,7 +4511,8 @@ public class MainActivity extends Activity {
         store.setListPref("search_history",
                 TvFeatures.addSearchHistory(
                         store.listPref("search_history"), q));
-        java.util.List<Channel> liveCopy = new ArrayList<>(live);
+        java.util.List<Channel> liveCopy =
+                AdultChannels.filterNonAdult(live);
         java.util.List<Channel> vodCopy = new ArrayList<>(vod);
         java.util.List<Channel> seriesCopy = new ArrayList<>(series);
         Epg epgCopy = epg;
@@ -4608,10 +4715,18 @@ public class MainActivity extends Activity {
         Channel selected = previewChannel;
         java.util.List<String> labels = new ArrayList<>();
         java.util.List<Runnable> actions = new ArrayList<>();
-        labels.add(hasPin ? "Changer le PIN" : "Définir un PIN");
+        labels.add(hasPin
+                ? "Changer le PIN (Adultes + contrôle parental)"
+                : "Définir un PIN (remplace le 0000 des Adultes)");
+        actions.add(this::promptSetPin);
+        labels.add(AdultChannels.usesDefaultPin(
+                        store.stringPref("pin_hash", ""))
+                ? "🔒 Chaînes adultes : PIN par défaut 0000"
+                : "🔒 Chaînes adultes : PIN personnalisé");
         actions.add(this::promptSetPin);
         if (hasPin) {
-            labels.add("Supprimer le PIN et les verrous");
+            labels.add("Supprimer le PIN perso et les verrous"
+                    + " (Adultes : retour au 0000)");
             actions.add(this::promptRemovePin);
             labels.add(parentalUnlockedSession
                     ? "Verrouiller la session maintenant"
@@ -4619,8 +4734,13 @@ public class MainActivity extends Activity {
             actions.add(() -> {
                 if (parentalUnlockedSession) {
                     parentalUnlockedSession = false;
+                    adultUnlockedSession = false;
                     stopPreview();
-                    refreshList();
+                    if (AdultChannels.TAB.equals(tab)) {
+                        selectTabInternal("direct");
+                    } else {
+                        refreshList();
+                    }
                     showParentalDialog();
                 } else {
                     promptPin("🔒 Contrôle parental",
@@ -4655,7 +4775,10 @@ public class MainActivity extends Activity {
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(dp(20), dp(8), dp(20), dp(8));
             box.addView(makeLabel(
-                    "Le PIN est stocké haché et salé, jamais en clair.",
+                    "Le PIN est stocké haché et salé, jamais "
+                            + "en clair. Il remplace le 0000 "
+                            + "par défaut de l'onglet Chaînes "
+                            + "adultes.",
                     14, MUTED));
             box.addView(field);
             AlertDialog dialog = new AlertDialog.Builder(this)
@@ -4670,8 +4793,8 @@ public class MainActivity extends Activity {
                             return;
                         }
                         String salt = TvFeatures.newSalt();
-                        store.setStringPref("pin_salt", salt);
-                        store.setStringPref("pin_hash",
+                        store.setStringPrefSync("pin_salt", salt);
+                        store.setStringPrefSync("pin_hash",
                                 TvFeatures.pinHash(salt, pin));
                         parentalUnlockedSession = true;
                         Toast.makeText(this, "PIN enregistré",
@@ -4683,12 +4806,18 @@ public class MainActivity extends Activity {
             dialog.show();
             prepareDialogButtons(dialog, field);
         };
-        if (hasPin && !parentalUnlockedSession) {
+        if (!parentalUnlockedSession) {
+            // PIN actuel requis : personnalisé, ou 0000 par
+            // défaut des Adultes (sinon n'importe qui pourrait
+            // le changer depuis Paramètres).
             promptPin("🔒 Contrôle parental",
-                    "Saisis le PIN actuel.", () -> {
+                    hasPin ? "Saisis le PIN actuel."
+                            : "Saisis le PIN actuel "
+                                    + "(0000 par défaut).",
+                    () -> {
                         parentalUnlockedSession = true;
                         askNew.run();
-                    });
+                    }, true);
         } else {
             askNew.run();
         }
@@ -4696,14 +4825,21 @@ public class MainActivity extends Activity {
 
     private void promptRemovePin() {
         Runnable remove = () -> {
-            store.setStringPref("pin_salt", "");
-            store.setStringPref("pin_hash", "");
+            store.setStringPrefSync("pin_salt", "");
+            store.setStringPrefSync("pin_hash", "");
             store.setListPref("locked_groups", new ArrayList<>());
             store.setListPref("locked_channels", new ArrayList<>());
             parentalUnlockedSession = false;
-            Toast.makeText(this, "PIN et verrous supprimés",
-                    Toast.LENGTH_SHORT).show();
-            refreshList();
+            adultUnlockedSession = false;
+            Toast.makeText(this,
+                    "PIN personnalisé supprimé — Chaînes "
+                            + "adultes : retour au PIN 0000",
+                    Toast.LENGTH_LONG).show();
+            if (AdultChannels.TAB.equals(tab)) {
+                selectTabInternal("direct");
+            } else {
+                refreshList();
+            }
         };
         if (parentalUnlockedSession) {
             remove.run();
@@ -6179,6 +6315,11 @@ public class MainActivity extends Activity {
     private java.util.List<Channel> guideChannels1642() {
         java.util.List<Channel> channels = new ArrayList<>();
         for (Channel c : live) {
+            if (AdultChannels.isAdult(c)
+                    && !(AdultChannels.TAB.equals(tab)
+                            && adultUnlockedSession)) {
+                continue;
+            }
             if (TvFeatures.isHidden(c.group, hiddenGroups())) {
                 continue;
             }
@@ -6189,7 +6330,9 @@ public class MainActivity extends Activity {
             }
             channels.add(c);
         }
-        if (channels.isEmpty()) channels = new ArrayList<>(live);
+        if (channels.isEmpty()) {
+            channels = AdultChannels.filterNonAdult(live);
+        }
         return channels;
     }
 
@@ -6520,6 +6663,98 @@ public class MainActivity extends Activity {
         initial.post(initial::requestFocus);
     }
 
+    // ---- Suivi RAM (1.6.45) + retour menu lecteur ----
+
+    private boolean ramOverlayEnabled() {
+        return store != null
+                && store.intPref("ram_overlay", 0) != 0;
+    }
+
+    private void buildRamOverlay(FrameLayout root) {
+        ramOverlay = makeLabel("", 13, TEXT);
+        ramOverlay.setTypeface(Typeface.DEFAULT_BOLD);
+        ramOverlay.setBackground(panelBackground(
+                0xE62A2015, 0xE6171310, GOLD_LINE, 1, 999));
+        ramOverlay.setPadding(dp(14), dp(6), dp(14), dp(6));
+        ramOverlay.setFocusable(false);
+        ramOverlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM | Gravity.END;
+        lp.setMargins(dp(12), dp(12), dp(12), dp(12));
+        ramOverlay.setLayoutParams(lp);
+        root.addView(ramOverlay);
+    }
+
+    private void startRamOverlayIfEnabled() {
+        ramHandler.removeCallbacks(ramTicker);
+        updateRamOverlay();
+        if (ramOverlayEnabled() && activityResumed) {
+            ramHandler.postDelayed(ramTicker, 1000L);
+        }
+    }
+
+    private void updateRamOverlay() {
+        if (ramOverlay == null) return;
+        if (!ramOverlayEnabled()) {
+            ramOverlay.setVisibility(View.GONE);
+            return;
+        }
+        long total = 0L;
+        long avail = 0L;
+        long appPss = 0L;
+        try {
+            ActivityManager am =
+                    getSystemService(ActivityManager.class);
+            if (am != null) {
+                ActivityManager.MemoryInfo info =
+                        new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(info);
+                total = info.totalMem;
+                avail = info.availMem;
+                android.os.Debug.MemoryInfo[] mine =
+                        am.getProcessMemoryInfo(
+                                new int[]{android.os.Process
+                                        .myPid()});
+                if (mine != null && mine.length > 0
+                        && mine[0] != null) {
+                    appPss = mine[0].getTotalPss() * 1024L;
+                }
+            }
+        } catch (Throwable ignored) {}
+        ramOverlay.setText(RamInfo.label(total, avail, appPss));
+        ramOverlay.setVisibility(View.VISIBLE);
+        ramOverlay.bringToFront();
+    }
+
+    /**
+     * Retour du menu principal du lecteur (1.6.45, touche
+     * Menu pendant la lecture) : ouvrir l'onglet demandé,
+     * ou Paramètres. Consommé une seule fois, jamais pendant
+     * un chargement bloquant (reporté à la reprise suivante
+     * si besoin par le prochain onResume).
+     */
+    private void consumePendingMainMenu() {
+        String pending = PlaylistHolder.pendingMainTab;
+        if (!PlayerMainMenu.isValidPending(pending)) {
+            PlaylistHolder.pendingMainTab = "";
+            return;
+        }
+        if (loadGate.isBlocking()) return;
+        PlaylistHolder.pendingMainTab = "";
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (loadGate.isBlocking()) return;
+            if (PlayerMainMenu.isSettings(pending)) {
+                showSettingsDialog();
+            } else {
+                selectTab(PlayerMainMenu.tabFor(pending));
+                focusContentAfterSideMenu();
+            }
+        });
+    }
+
     private void showSettingsDialog() {
         // 1.6.43 : Paramètres persistant — reste ouvert
         // après chaque action, même position ; fermeture
@@ -6593,6 +6828,27 @@ public class MainActivity extends Activity {
                             + "Actualiser pour mettre "
                             + "à jour depuis le serveur.",
                     Toast.LENGTH_LONG).show();
+        });
+        labels.add(ramOverlayEnabled()
+                ? "◉ Suivi RAM à l'écran : activé"
+                : "○ Suivi RAM à l'écran : désactivé");
+        actions.add(() -> {
+            boolean enabled = !ramOverlayEnabled();
+            store.setIntPref("ram_overlay", enabled ? 1 : 0);
+            if (enabled) {
+                startRamOverlayIfEnabled();
+                Toast.makeText(this,
+                        "RAM affichée en bas à droite "
+                                + "(libre / totale / utilisée / "
+                                + "app). Android ne donne pas la "
+                                + "consommation exacte d'une "
+                                + "autre app : relève le libre "
+                                + "avant/pendant pour estimer.",
+                        Toast.LENGTH_LONG).show();
+            } else {
+                ramHandler.removeCallbacks(ramTicker);
+                updateRamOverlay();
+            }
         });
         labels.add("Confidentialité");
         actions.add(this::showPrivacyDialog);
@@ -6682,44 +6938,30 @@ public class MainActivity extends Activity {
             }
         }
         if (loadGate.isBlocking()) {
-            View focused = getCurrentFocus();
+            // Navigation explicite 1.6.45 (LoadingNav) : ne
+            // plus dépendre de la recherche de focus Android
+            // ni d'un overlay qui reprend le focus à chaque
+            // rafraîchissement (constat David : seul Journal
+            // atteignable). Flèches = déplacement calculé sur
+            // la grille des 5 boutons (Connexion directe,
+            // Journal, Vérifier MAJ, Mes sources, Annuler),
+            // Droite boucle sur tous ; OK = valider le bouton
+            // au focus (sans focus : atterrir sur Journal,
+            // sans effet de bord). Retour inchangé ci-dessous.
             int code = event.getKeyCode();
-            if ((focused == loadingUpdateButton
-                    || focused == loadingSourcesButton
-                    || focused == loadingCancelButton
-                    || focused == loadingRescueButton
-                    || focused == loadingJournalButton)
-                    && (code == KeyEvent.KEYCODE_DPAD_CENTER
-                            || code == KeyEvent.KEYCODE_ENTER
-                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER
-                            || code == KeyEvent.KEYCODE_DPAD_LEFT
-                            || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                            || code == KeyEvent.KEYCODE_DPAD_UP
-                            || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
-                return super.dispatchKeyEvent(event);
-            }
-            // D-pad vers les boutons de l'écran connexion
-            // (1.6.40) : depuis l'overlay ou si le focus est
-            // perdu/derrière, TOUTE flèche (et OK) atterrit
-            // sur un bouton — Journal, sans effet de bord —
-            // puis la grille explicite prend le relais.
-            if (!isLoadingButton(focused)
-                    && (code == KeyEvent.KEYCODE_DPAD_DOWN
-                            || code == KeyEvent.KEYCODE_DPAD_UP
-                            || code == KeyEvent.KEYCODE_DPAD_LEFT
-                            || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                            || code == KeyEvent.KEYCODE_DPAD_CENTER
-                            || code == KeyEvent.KEYCODE_ENTER
-                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER)
-                    && event.getAction() == KeyEvent.ACTION_DOWN) {
-                Button target = loadingJournalButton != null
-                        ? loadingJournalButton
-                        : loadingSourcesButton != null
-                                ? loadingSourcesButton
-                                : loadingCancelButton;
-                if (target != null) {
-                    target.requestFocus();
-                    target.post(target::requestFocus);
+            boolean arrow = code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN;
+            boolean okKey = code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                    || code == KeyEvent.KEYCODE_BUTTON_A;
+            if (arrow || okKey) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && !(okKey
+                                && event.getRepeatCount() > 0)) {
+                    handleLoadingNavKey(code, okKey);
                 }
                 return true;
             }
@@ -7039,6 +7281,14 @@ public class MainActivity extends Activity {
                     }
                     b.setFocusable(true);
                     b.setFocusableInTouchMode(true);
+                    // Focus franc visible (1.6.45) : fond +
+                    // contour blanc au focus, comme la barre
+                    // du haut ; avant, style bouton plat.
+                    final Button loadingButton = b;
+                    installTopBarFocus(b, () ->
+                            styleTopBarButton(loadingButton,
+                                    false));
+                    styleTopBarButton(b, false);
                     buttons.add(b);
                 }
             }
@@ -7070,6 +7320,60 @@ public class MainActivity extends Activity {
                 || v == loadingUpdateButton
                 || v == loadingSourcesButton
                 || v == loadingCancelButton);
+    }
+
+    /** Boutons de l'écran chargement, ordre d'affichage :
+     *  rangée haute puis rangée basse. */
+    private java.util.List<Button> loadingButtonsInOrder() {
+        java.util.List<Button> out = new ArrayList<>();
+        Button[] ordered = {loadingRescueButton,
+                loadingJournalButton, loadingUpdateButton,
+                loadingSourcesButton, loadingCancelButton};
+        for (Button b : ordered) {
+            if (b != null && b.getVisibility() == View.VISIBLE) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    private void handleLoadingNavKey(int code, boolean okKey) {
+        java.util.List<Button> buttons =
+                loadingButtonsInOrder();
+        if (buttons.isEmpty()) return;
+        View focused = getCurrentFocus();
+        int current = buttons.indexOf(focused);
+        if (okKey) {
+            if (current >= 0) {
+                buttons.get(current).performClick();
+            } else {
+                // Sans focus : Journal (sans effet de bord),
+                // jamais une validation surprise.
+                Button journal = loadingJournalButton != null
+                        ? loadingJournalButton : buttons.get(0);
+                journal.requestFocus();
+                journal.post(journal::requestFocus);
+            }
+            return;
+        }
+        int topCount = 0;
+        if (loadingRescueButton != null) topCount++;
+        if (loadingJournalButton != null) topCount++;
+        int direction = code == KeyEvent.KEYCODE_DPAD_LEFT
+                ? LoadingNav.LEFT
+                : code == KeyEvent.KEYCODE_DPAD_RIGHT
+                        ? LoadingNav.RIGHT
+                        : code == KeyEvent.KEYCODE_DPAD_UP
+                                ? LoadingNav.UP
+                                : LoadingNav.DOWN;
+        int target = LoadingNav.move(
+                new int[]{topCount, buttons.size() - topCount},
+                current, direction);
+        if (target >= 0 && target < buttons.size()) {
+            Button button = buttons.get(target);
+            button.requestFocus();
+            button.post(button::requestFocus);
+        }
     }
 
     /** Affiche/met à jour l'écran bloquant depuis la progression. */
@@ -7229,9 +7533,16 @@ public class MainActivity extends Activity {
         loadingNote.setText(note == null || note.isEmpty()
                 ? base : note + "\n" + base);
         View focused = getCurrentFocus();
-        if (!isLoadingButton(focused)
-                && focused != loadingOverlay) {
-            loadingOverlay.requestFocus();
+        if (!isLoadingButton(focused)) {
+            // Focus initial sur Journal (sans effet de bord)
+            // plutôt que sur l'overlay : la première flèche
+            // déplace vraiment (1.6.45), et les
+            // rafraîchissements de progression ne volent
+            // plus le focus d'un bouton déjà choisi.
+            Button initial = loadingJournalButton != null
+                    ? loadingJournalButton
+                    : loadingSourcesButton;
+            if (initial != null) initial.requestFocus();
         }
     }
 
@@ -15827,9 +16138,18 @@ public class MainActivity extends Activity {
                 return series;
             case "replay": {
                 List<Channel> out = new ArrayList<>();
-                for (Channel c : live) if (c.hasReplay()) out.add(c);
+                for (Channel c : live) {
+                    if (c.hasReplay()
+                            && !AdultChannels.isAdult(c)) {
+                        out.add(c);
+                    }
+                }
                 return out;
             }
+            case AdultChannels.TAB:
+                // Source propre uniquement, déjà chargée :
+                // aucune source adulte ajoutée par l'app.
+                return AdultChannels.filterAdult(live);
             case "favoris":
                 return resolve(store.favoritesForSource(
                         activeSourceId()), true);
@@ -15837,7 +16157,9 @@ public class MainActivity extends Activity {
                 return resolve(store.recentsForSource(
                         activeSourceId()));
             default:
-                return live;
+                // Direct libre : chaînes adultes retirées,
+                // elles vivent dans l'onglet verrouillé.
+                return AdultChannels.filterNonAdult(live);
         }
     }
 
@@ -16026,7 +16348,8 @@ public class MainActivity extends Activity {
                 && !seriesCategories.isEmpty()) {
             sourceKey = seriesCategories;
             sourceSize = seriesCategories.size();
-        } else if ("direct".equals(tab) || "replay".equals(tab)) {
+        } else if ("direct".equals(tab) || "replay".equals(tab)
+                || AdultChannels.TAB.equals(tab)) {
             sourceKey = live;
             // 1.6.41 bug Z10 : les catégories Direct arrivent
             // APRÈS les chaînes (1.6.36) et assignent group en
@@ -16056,13 +16379,32 @@ public class MainActivity extends Activity {
             } else if (sourceKey == seriesCategories) {
                 groups.addAll(seriesCategories.values());
             } else if ("direct".equals(tab)
-                    || "replay".equals(tab)) {
+                    || "replay".equals(tab)
+                    || AdultChannels.TAB.equals(tab)) {
                 // Direct/Replay 1.6.41 : toutes les catégories
                 // séparées et sélectionnables individuellement
                 // (groupes des chaînes + carte fournisseur,
                 // épinglées d'abord, masquées exclues).
+                // Adultes : catégories des seules chaînes
+                // adultes ; Direct/Replay : carte fournisseur
+                // filtrée des catégories adultes.
+                java.util.Collection<String> providerCats =
+                        AdultChannels.TAB.equals(tab)
+                                ? java.util.Collections
+                                        .emptyList()
+                                : liveCategories.values().stream()
+                                        .filter(g -> {
+                                            Channel probe =
+                                                    new Channel();
+                                            probe.group = g;
+                                            return !AdultChannels
+                                                    .isAdult(probe);
+                                        })
+                                        .collect(java.util.stream
+                                                .Collectors
+                                                .toList());
                 items = TvFeatures.categoryItems(baseList(),
-                        liveCategories.values(), pinnedGroups(),
+                        providerCats, pinnedGroups(),
                         hiddenGroups());
                 if (sourceKey != null) {
                     cachedCategorySource = sourceKey;
@@ -16444,6 +16786,16 @@ public class MainActivity extends Activity {
                         req.channelIndex,
                         "favoris".equals(req.tab))
                 : req.base;
+        // Onglet Adultes / Direct libre (1.6.45) : filtrage
+        // hors fil principal, sur la copie immuable.
+        if (req.baseEntries == null && base != null) {
+            if (AdultChannels.TAB.equals(req.tab)) {
+                base = AdultChannels.filterAdult(base);
+            } else if ("direct".equals(req.tab)
+                    || "replay".equals(req.tab)) {
+                base = AdultChannels.filterNonAdult(base);
+            }
+        }
         List<Channel> filtered;
         if (req.catalog) {
             if ("series".equals(req.tab) && req.freeActive) {
@@ -16483,7 +16835,8 @@ public class MainActivity extends Activity {
         // exclus sauf catégorie explicitement choisie (alors
         // déjà filtrée), épinglés d'abord en tri stable.
         if (!req.catalog && ("direct".equals(req.tab)
-                || "replay".equals(req.tab))) {
+                || "replay".equals(req.tab)
+                || AdultChannels.TAB.equals(req.tab))) {
             if (req.category.isEmpty() && req.hiddenGroups != null
                     && !req.hiddenGroups.isEmpty()) {
                 List<Channel> kept = new ArrayList<>();
@@ -16606,6 +16959,13 @@ public class MainActivity extends Activity {
                 result.emptyStatus = req.seriesEmpty
                         ? "Aucune série chargée pour l'instant (catalogue en chargement, ou source sans séries)."
                         : "Aucune série ne correspond à la recherche ou aux filtres.";
+            } else if (AdultChannels.TAB.equals(req.tab)) {
+                result.emptyStatus = "Aucune chaîne adulte "
+                        + "détectée dans ta source (nom ou "
+                        + "catégorie XXX / 18+ / Adult…). "
+                        + "Donbonbon TV n'ajoute aucune source "
+                        + "adulte : seules tes propres sources "
+                        + "sont affichées.";
             } else if ("replay".equals(req.tab)) {
                 result.emptyStatus =
                         "Aucune chaîne avec replay dans cette source.";

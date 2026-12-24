@@ -24,10 +24,17 @@ public final class Store {
 
     private final CryptoStore crypto;
     private final SharedPreferences plain;
+    /** Dossier interne privé : fichier favoris 1.6.45. */
+    private final java.io.File filesDir;
 
     public Store(Context ctx) {
         crypto = new CryptoStore(ctx);
         plain = ctx.getSharedPreferences("donbonbon_plain", Context.MODE_PRIVATE);
+        java.io.File dir = null;
+        try {
+            dir = ctx.getFilesDir();
+        } catch (Throwable ignored) {}
+        filesDir = dir;
     }
 
     // ---- Sources (chiffrées : peuvent contenir des identifiants) ----
@@ -411,6 +418,228 @@ public final class Store {
         return crypto.putEncryptedSync(prefKey, entriesJson(map));
     }
 
+    // ---- Favoris fichier interne (1.6.45) ----
+    // Le fichier interne atomique (FavoriteFileStore) est
+    // l'autorité : il survit à un Keystore/préférences
+    // illisible après extinction complète (Z8 Pro). Le JSON
+    // chiffré historique reste écrit en copie secondaire et
+    // sert de migration/union tant que la migration n'a pas
+    // été confirmée ; une fois le fichier établi, un ancien
+    // chiffré périmé ne peut plus ressusciter un retrait.
+
+    private static String[] entryToRow(Entry e) {
+        String[] row = new String[FavoriteFileStore.COLUMNS];
+        row[FavoriteFileStore.COL_KEY] = e.key;
+        row[FavoriteFileStore.COL_NAME] = e.name;
+        row[FavoriteFileStore.COL_LOGO] = e.logo;
+        row[FavoriteFileStore.COL_GROUP] = e.group;
+        row[FavoriteFileStore.COL_SOURCE_ID] = e.sourceId;
+        row[FavoriteFileStore.COL_VOD] = e.vod ? "1" : "";
+        row[FavoriteFileStore.COL_WHEN] =
+                e.when == 0 ? "" : Long.toString(e.when);
+        row[FavoriteFileStore.COL_KIND] = e.kind;
+        row[FavoriteFileStore.COL_STREAM_ID] = e.streamId;
+        row[FavoriteFileStore.COL_SERIES_ID] = e.seriesId;
+        row[FavoriteFileStore.COL_ARCHIVE_ID] = e.archiveId;
+        row[FavoriteFileStore.COL_GROUP_KEY] = e.groupKey;
+        row[FavoriteFileStore.COL_EXT] = e.ext;
+        row[FavoriteFileStore.COL_SEASON] =
+                e.season == -1 ? "" : Integer.toString(e.season);
+        row[FavoriteFileStore.COL_EPISODE] =
+                e.episode == -1 ? "" : Integer.toString(e.episode);
+        row[FavoriteFileStore.COL_PARENT_KEY] = e.parentKey;
+        row[FavoriteFileStore.COL_STALKER_CMD] = e.stalkerCmd;
+        row[FavoriteFileStore.COL_STALKER_TYPE] = e.stalkerType;
+        row[FavoriteFileStore.COL_STALKER_EPISODES] =
+                e.stalkerEpisodes;
+        row[FavoriteFileStore.COL_POSITION_MS] =
+                e.positionMs == 0 ? ""
+                        : Long.toString(e.positionMs);
+        row[FavoriteFileStore.COL_DURATION_MS] =
+                e.durationMs == 0 ? ""
+                        : Long.toString(e.durationMs);
+        for (int i = 0; i < row.length; i++) {
+            if (row[i] == null) row[i] = "";
+        }
+        return row;
+    }
+
+    private static Entry rowToEntry(String[] row) {
+        Entry e = new Entry();
+        e.key = row[FavoriteFileStore.COL_KEY];
+        e.name = row[FavoriteFileStore.COL_NAME];
+        e.logo = row[FavoriteFileStore.COL_LOGO];
+        e.group = row[FavoriteFileStore.COL_GROUP];
+        e.sourceId = row[FavoriteFileStore.COL_SOURCE_ID];
+        e.vod = "1".equals(row[FavoriteFileStore.COL_VOD]);
+        e.when = parseLong(row[FavoriteFileStore.COL_WHEN], 0L);
+        e.kind = row[FavoriteFileStore.COL_KIND].isEmpty()
+                ? (e.vod ? Library.KIND_FILM
+                        : Library.KIND_DIRECT)
+                : row[FavoriteFileStore.COL_KIND];
+        e.streamId = row[FavoriteFileStore.COL_STREAM_ID];
+        e.seriesId = row[FavoriteFileStore.COL_SERIES_ID];
+        e.archiveId = row[FavoriteFileStore.COL_ARCHIVE_ID];
+        e.groupKey = row[FavoriteFileStore.COL_GROUP_KEY];
+        e.ext = row[FavoriteFileStore.COL_EXT];
+        e.season = (int) parseLong(
+                row[FavoriteFileStore.COL_SEASON], -1L);
+        e.episode = (int) parseLong(
+                row[FavoriteFileStore.COL_EPISODE], -1L);
+        e.parentKey = row[FavoriteFileStore.COL_PARENT_KEY];
+        e.stalkerCmd = row[FavoriteFileStore.COL_STALKER_CMD];
+        e.stalkerType = row[FavoriteFileStore.COL_STALKER_TYPE];
+        e.stalkerEpisodes =
+                row[FavoriteFileStore.COL_STALKER_EPISODES];
+        e.positionMs = Math.max(0L, parseLong(
+                row[FavoriteFileStore.COL_POSITION_MS], 0L));
+        e.durationMs = Math.max(0L, parseLong(
+                row[FavoriteFileStore.COL_DURATION_MS], 0L));
+        return e;
+    }
+
+    private static long parseLong(String value, long fallback) {
+        try {
+            return value == null || value.isEmpty()
+                    ? fallback : Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private Map<String, Entry> rowsToEntries(
+            java.util.List<String[]> rows) {
+        Map<String, Entry> map = new LinkedHashMap<>();
+        for (String[] row : rows) {
+            Entry e = rowToEntry(row);
+            if (!e.key.isEmpty()) {
+                map.remove(e.key);
+                map.put(e.key, e);
+            }
+        }
+        return map;
+    }
+
+    /** Écrit le fichier favoris, relecture vérifiée incluse. */
+    private boolean writeFavoritesFile(Map<String, Entry> map) {
+        if (filesDir == null) return false;
+        java.util.List<String[]> rows = new ArrayList<>();
+        for (Entry e : map.values()) rows.add(entryToRow(e));
+        return FavoriteFileStore.writeAtomic(filesDir, rows,
+                System.currentTimeMillis());
+    }
+
+    private boolean favoritesMigrationDone() {
+        try {
+            return plain.getBoolean(
+                    "favorites_file_migration_done", false);
+        } catch (ClassCastException e) {
+            return false;
+        }
+    }
+
+    private void markFavoritesMigrationDone() {
+        // commit : le drapeau doit survivre à l'extinction,
+        // sinon une union avec un chiffré périmé pourrait
+        // ressusciter un favori retiré après migration.
+        try {
+            plain.edit().putBoolean(
+                    "favorites_file_migration_done", true)
+                    .commit();
+        } catch (Throwable ignored) {}
+    }
+
+    /** Empreinte combinée fichier + chiffré (changement par
+     *  une autre instance sans tout relire). */
+    private String favoritesStamp() {
+        return FavoriteFileStore.stamp(filesDir) + "|"
+                + crypto.rawEncrypted(KEY_FAVS);
+    }
+
+    /** État favoris persisté chargé + besoin de réécrire le
+     *  fichier (migration, réparation depuis le chiffré,
+     *  union de première migration). */
+    private static final class PersistedFavorites {
+        Map<String, Entry> entries; // null = illisible partout
+        boolean needsFileWrite;
+    }
+
+    /**
+     * Lecture persistée 1.6.45 :
+     * - fichier lisible = autorité ; si la migration n'est
+     *   pas confirmée et que le chiffré redevient lisible,
+     *   union unique (jamais d'écrasement), puis drapeau ;
+     * - fichier absent/corrompu + chiffré lisible = état du
+     *   chiffré, fichier à (ré)écrire (migration/réparation) ;
+     * - fichier absent + chiffré illisible = null : on ne
+     *   crée surtout pas un fichier vide qui masquerait des
+     *   favoris encore récupérables dans le chiffré ;
+     * - fichier présent mais corrompu (principal + secours)
+     *   + chiffré illisible = null (écriture bloquée tant
+     *   qu'aucun état valide n'a été lu, règle historique).
+     * À clé égale, les champs absents du fichier clair
+     * (logo, commande Stalker) sont complétés depuis le
+     * chiffré quand il est lisible.
+     */
+    private PersistedFavorites loadPersistedFavorites() {
+        PersistedFavorites out = new PersistedFavorites();
+        FavoriteFileStore.Result file =
+                FavoriteFileStore.read(filesDir);
+        Map<String, Entry> encrypted = readEntries(KEY_FAVS);
+        if (file.readable && file.present) {
+            Map<String, Entry> entries =
+                    rowsToEntries(file.rows);
+            if (encrypted != null) {
+                fillMissingFields(entries, encrypted);
+                if (!favoritesMigrationDone()) {
+                    if (!encrypted.isEmpty()) {
+                        entries = mergeEntries(
+                                FavoritePersistence.mergeUnion(
+                                        entries.keySet(),
+                                        encrypted.keySet(), null),
+                                encrypted, entries);
+                        fillMissingFields(entries, encrypted);
+                        out.needsFileWrite = true;
+                        // Drapeau seulement après écriture
+                        // fichier réussie (persistFavorites) :
+                        // sinon la relecture de persist
+                        // perdrait l'union en cours.
+                    } else {
+                        markFavoritesMigrationDone();
+                    }
+                }
+            }
+            if (file.fromBackup) out.needsFileWrite = true;
+            out.entries = entries;
+            return out;
+        }
+        if (encrypted != null) {
+            out.entries = encrypted;
+            out.needsFileWrite = true;
+            return out;
+        }
+        out.entries = null;
+        return out;
+    }
+
+    /** Complète logo/commande Stalker depuis le chiffré. */
+    private static void fillMissingFields(
+            Map<String, Entry> entries,
+            Map<String, Entry> richer) {
+        for (Entry e : entries.values()) {
+            Entry other = richer.get(e.key);
+            if (other == null) continue;
+            if ((e.logo == null || e.logo.isEmpty())
+                    && other.logo != null) {
+                e.logo = other.logo;
+            }
+            if ((e.stalkerCmd == null || e.stalkerCmd.isEmpty())
+                    && other.stalkerCmd != null) {
+                e.stalkerCmd = other.stalkerCmd;
+            }
+        }
+    }
+
     private static Entry entryOf(Channel c, Channel parent) {
         Entry e = new Entry();
         e.key = c.key();
@@ -479,9 +708,9 @@ public final class Store {
     private boolean favoritesDirty;
     private boolean favoritesLoadedOk;
     private boolean recentsUnreadable;
-    // Brut chiffré au dernier état confirmé : inchangé =
-    // aucune autre instance n'a écrit, on évite de
-    // redéchiffrer/reparser tout le JSON favoris à chaque
+    // Empreinte fichier+chiffré au dernier état confirmé :
+    // inchangée = aucune autre instance n'a écrit, on évite
+    // de relire/redéchiffrer tous les favoris à chaque
     // bascule/reprise (boîtier lent, milliers d'entrées).
     private String favoritesPersistedRaw;
 
@@ -492,25 +721,34 @@ public final class Store {
 
     public void reloadFavoritesRecents() {
         // Favoris : relire sans jamais jeter un cache non
-        // confirmé ni remplacer par un persisté illisible
-        // (c'est ce qui faisait disparaître tous les favoris
-        // d'un coup au retour premier plan). Persisté
-        // lisible et rien en attente = il fait foi (le
-        // lecteur a pu écrire via sa propre instance).
-        String rawNow = crypto.rawEncrypted(KEY_FAVS);
+        // confirmé ni remplacer par un persisté illisible.
+        // Persisté lisible et rien en attente = il fait foi
+        // (le lecteur a pu écrire via sa propre instance).
+        // Empreinte fichier+chiffré inchangée = aucune
+        // relecture (boîtier lent, milliers d'entrées).
+        String stampNow = favoritesStamp();
         boolean unchanged = favoritesCache != null
-                && !favoritesDirty && rawNow != null
-                && rawNow.equals(favoritesPersistedRaw);
-        Map<String, Entry> persisted = unchanged
-                ? null : readEntries(KEY_FAVS);
+                && !favoritesDirty && stampNow != null
+                && stampNow.equals(favoritesPersistedRaw);
+        PersistedFavorites loaded = unchanged
+                ? null : loadPersistedFavorites();
+        Map<String, Entry> persisted =
+                loaded == null ? null : loaded.entries;
         if (persisted != null) {
             favoritesLoadedOk = true;
-            favoritesPersistedRaw = rawNow;
             if (favoritesCache == null || !favoritesDirty) {
                 favoritesCache = persisted;
                 favoritesBaseKeys =
                         new java.util.LinkedHashSet<>(
                                 persisted.keySet());
+                if (loaded.needsFileWrite) {
+                    // Migration/réparation dès la lecture :
+                    // le fichier doit exister avant une
+                    // extinction, même sans bascule favori.
+                    persistFavorites();
+                } else {
+                    favoritesPersistedRaw = favoritesStamp();
+                }
             } else {
                 favoritesCache = mergeEntries(
                         FavoritePersistence.mergeThreeWay(
@@ -535,19 +773,28 @@ public final class Store {
 
     private Map<String, Entry> favoritesMap() {
         if (favoritesCache == null) {
-            Map<String, Entry> persisted = readEntries(KEY_FAVS);
-            if (persisted != null) {
-                favoritesCache = persisted;
+            PersistedFavorites loaded =
+                    loadPersistedFavorites();
+            if (loaded.entries != null) {
+                favoritesCache = loaded.entries;
                 favoritesLoadedOk = true;
-                favoritesPersistedRaw =
-                        crypto.rawEncrypted(KEY_FAVS);
                 favoritesBaseKeys =
                         new java.util.LinkedHashSet<>(
-                                persisted.keySet());
+                                loaded.entries.keySet());
+                if (loaded.needsFileWrite) {
+                    // Migration immédiate 1.6.45 : écrire le
+                    // fichier dès le premier chargement, sans
+                    // attendre une bascule, pour qu'une
+                    // extinction juste après la mise à jour
+                    // ne perde rien. Échec = dirty, retenté.
+                    persistFavorites();
+                } else {
+                    favoritesPersistedRaw = favoritesStamp();
+                }
             } else {
-                // Présent mais illisible : affichage vide pour
-                // l'instant, mais écritures bloquées tant
-                // qu'aucun état valide n'a été lu (ne pas
+                // Présent mais illisible partout : affichage
+                // vide pour l'instant, mais écritures bloquées
+                // tant qu'aucun état valide n'a été lu (ne pas
                 // écraser des favoris récupérables).
                 favoritesCache = new LinkedHashMap<>();
             }
@@ -589,34 +836,41 @@ public final class Store {
 
     /**
      * Persiste les favoris sans jamais en écraser d'autres :
-     * relecture du disque, fusion à trois voies (base
-     * confirmée / persisté / mémoire — un ajout d'une autre
-     * instance survit, un retrait explicite est respecté,
-     * les auto-groupes/rechargements ne retirent rien),
-     * écriture synchrone confirmée (commit). Échec =
-     * favoritesDirty, cache conservé, nouvel essai plus
-     * tard ; retourne le succès disque.
+     * relecture du persisté (fichier autorité, chiffré en
+     * migration/union), fusion à trois voies (base confirmée
+     * / persisté / mémoire — un ajout d'une autre instance
+     * survit, un retrait explicite est respecté, les
+     * auto-groupes/rechargements ne retirent rien), écriture
+     * fichier atomique fsync + relecture vérifiée, copie
+     * chiffrée secondaire en best effort. Le succès disque
+     * est celui du fichier : si le fichier échoue, dirty
+     * même si le chiffré a réussi (un ancien fichier ferait
+     * autorité à la relecture). Échec = cache conservé,
+     * nouvel essai plus tard ; retourne le succès fichier.
      */
     private boolean persistFavorites() {
         Map<String, Entry> memory = favoritesMap();
-        String rawNow = crypto.rawEncrypted(KEY_FAVS);
-        if (favoritesLoadedOk && rawNow != null
-                && rawNow.equals(favoritesPersistedRaw)) {
+        String stampNow = favoritesStamp();
+        if (favoritesLoadedOk && stampNow != null
+                && stampNow.equals(favoritesPersistedRaw)
+                && !stampNow.startsWith("-|-")) {
             // Aucune autre instance n'a écrit depuis la base
-            // confirmée : la mémoire est déjà la fusion,
-            // écriture directe sans redéchiffrer tout le JSON.
-            boolean ok = writeEntriesSync(KEY_FAVS, memory);
-            favoritesDirty = !ok;
+            // confirmée et le fichier existe : la mémoire est
+            // déjà la fusion, écriture directe.
+            boolean ok = writeFavoritesFile(memory);
             if (ok) {
+                writeEntriesSync(KEY_FAVS, memory);
+                markFavoritesMigrationDone();
                 favoritesBaseKeys =
                         new java.util.LinkedHashSet<>(
                                 memory.keySet());
-                favoritesPersistedRaw =
-                        crypto.rawEncrypted(KEY_FAVS);
+                favoritesPersistedRaw = favoritesStamp();
             }
+            favoritesDirty = !ok;
             return ok;
         }
-        Map<String, Entry> persisted = readEntries(KEY_FAVS);
+        PersistedFavorites loaded = loadPersistedFavorites();
+        Map<String, Entry> persisted = loaded.entries;
         boolean readable = persisted != null;
         if (!FavoritePersistence.canOverwrite(
                 favoritesLoadedOk, readable)) {
@@ -632,21 +886,26 @@ public final class Store {
                             persisted.keySet(),
                             memory.keySet()),
                     persisted, memory);
+            fillMissingFields(merged, persisted);
         } else {
-            // Disque illisible mais état valide déjà lu : le
+            // Persisté illisible mais état valide déjà lu : le
             // cache mémoire est la copie de secours à écrire.
             merged = new LinkedHashMap<>(memory);
         }
         favoritesCache = merged;
-        boolean ok = writeEntriesSync(KEY_FAVS, merged);
-        favoritesDirty = !ok;
+        boolean ok = writeFavoritesFile(merged);
         if (ok) {
+            // Copie secondaire chiffrée (logo/commande
+            // Stalker y restent) ; son échec ne rend pas
+            // l'écriture dirty : le fichier fait foi.
+            writeEntriesSync(KEY_FAVS, merged);
+            markFavoritesMigrationDone();
             favoritesLoadedOk = true;
             favoritesBaseKeys = new java.util.LinkedHashSet<>(
                     merged.keySet());
-            favoritesPersistedRaw =
-                    crypto.rawEncrypted(KEY_FAVS);
+            favoritesPersistedRaw = favoritesStamp();
         }
+        favoritesDirty = !ok;
         return ok;
     }
 
@@ -897,6 +1156,15 @@ public final class Store {
                 value == null ? "" : value).apply();
     }
 
+    /** Variante synchrone (PIN : doit survivre à une
+     *  extinction immédiate après changement). */
+    public void setStringPrefSync(String key, String value) {
+        try {
+            plain.edit().putString("f1641_" + key,
+                    value == null ? "" : value).commit();
+        } catch (Throwable ignored) {}
+    }
+
     public int intPref(String key, int fallback) {
         try {
             return plain.getInt("f1641_" + key, fallback);
@@ -969,7 +1237,7 @@ public final class Store {
             if (restored != null) {
                 Map<String, Entry> memory = favoritesMap();
                 Map<String, Entry> persisted =
-                        readEntries(KEY_FAVS);
+                        loadPersistedFavorites().entries;
                 Map<String, Entry> current = persisted != null
                         ? mergeEntries(
                                 FavoritePersistence.mergeThreeWay(

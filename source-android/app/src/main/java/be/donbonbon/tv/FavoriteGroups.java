@@ -177,7 +177,10 @@ public final class FavoriteGroups {
     public static List<String> groupsOf(Channel c) {
         List<String> out = new ArrayList<>();
         if (c == null || c.vod || c.series
-                || c.transientPlayback || !c.isFavoriteable()) {
+                || c.transientPlayback || !c.isFavoriteable()
+                || AdultChannels.isAdult(c)) {
+            // Jamais d'ajout automatique d'une chaîne adulte
+            // aux favoris (onglet verrouillé 1.6.45).
             return out;
         }
         if (!isStrictHdName(c.name)) return out;

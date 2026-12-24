@@ -57,6 +57,11 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/EpgGrid.java \
   app/src/main/java/be/donbonbon/tv/FavoriteGroups.java \
   app/src/main/java/be/donbonbon/tv/FavoritePersistence.java \
+  app/src/main/java/be/donbonbon/tv/FavoriteFileStore.java \
+  app/src/main/java/be/donbonbon/tv/AdultChannels.java \
+  app/src/main/java/be/donbonbon/tv/LoadingNav.java \
+  app/src/main/java/be/donbonbon/tv/RamInfo.java \
+  app/src/main/java/be/donbonbon/tv/PlayerMainMenu.java \
   app/src/main/java/be/donbonbon/tv/EpgLoadPolicy.java \
   app/src/main/java/be/donbonbon/tv/DialogNavPolicy.java \
   app/src/main/java/be/donbonbon/tv/VideoSurfacePolicy.java \
