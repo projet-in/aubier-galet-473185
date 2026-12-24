@@ -14,7 +14,10 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.audio.AudioCapabilities;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
@@ -269,8 +272,44 @@ public final class PlayerAudio {
                 : mode == Mode.DECODE_STEREO
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+        // 1.6.36 fluidité zapping : buffers de démarrage
+        // courts (défauts 2 500/5 000 ms avant image),
+        // plafond borné boîtier 2 Go, délais HTTP courts
+        // (connexion morte = repli/erreur vite, pas 8 s de
+        // noir), redirections inter-protocoles acceptées
+        // (panneaux qui redirigent http -> https vers leur
+        // CDN). Un seul flux à la fois inchangé.
+        DefaultLoadControl loadControl =
+                new DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(
+                                FluidityPolicy.BUFFER_MIN_MS,
+                                FluidityPolicy.BUFFER_MAX_MS,
+                                FluidityPolicy
+                                        .BUFFER_FOR_PLAYBACK_MS,
+                                FluidityPolicy
+                                        .BUFFER_AFTER_REBUFFER_MS)
+                        .setPrioritizeTimeOverSizeThresholds(true)
+                        .build();
+        DefaultHttpDataSource.Factory httpFactory =
+                new DefaultHttpDataSource.Factory()
+                        .setConnectTimeoutMs(FluidityPolicy
+                                .PLAYER_CONNECT_TIMEOUT_MS)
+                        .setReadTimeoutMs(FluidityPolicy
+                                .PLAYER_READ_TIMEOUT_MS)
+                        .setAllowCrossProtocolRedirects(true)
+                        .setUserAgent("DonbonbonTV");
         ExoPlayer player = new ExoPlayer.Builder(context)
+                // Avance/recul 10 s (1.6.40) : boutons du
+                // contrôleur Media3 alignés sur les flèches.
+                .setSeekBackIncrementMs(
+                        PlayerSeekPolicy.SEEK_STEP_MS)
+                .setSeekForwardIncrementMs(
+                        PlayerSeekPolicy.SEEK_STEP_MS)
                 .setRenderersFactory(factory)
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(
+                        new DefaultMediaSourceFactory(context)
+                                .setDataSourceFactory(httpFactory))
                 .build();
         PLAYER_MODES.put(player, mode);
         configure(context, player);

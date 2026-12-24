@@ -47,6 +47,19 @@ public final class CatalogRows {
         }
     }
 
+    /** Jetons de langue/forme retirés par isCatchAllCategory,
+     *  construits une fois (1.6.36, avant : par titre). */
+    private static final java.util.Set<String> LANGUAGE_TOKENS =
+            new HashSet<>(java.util.Arrays.asList(
+                    "fr", "fra", "fre", "francais", "french",
+                    "vf", "vostfr", "it", "ita", "italien",
+                    "italiano", "italian", "ar", "ara",
+                    "arabe", "arabic", "en", "eng", "english",
+                    "anglais", "es", "espanol", "de", "deutsch",
+                    "les", "le", "la", "des", "de", "du",
+                    "the", "films", "film", "series", "serie",
+                    "movies", "movie", "vod", "tv"));
+
     private CatalogRows() {}
 
     public static List<Row> build(List<Channel> displayed,
@@ -91,14 +104,34 @@ public final class CatalogRows {
         // partie des titres alors que Films a ses rangées) :
         // regrouper ces titres par premier genre fourni.
         Map<String, List<Channel>> byCategory = new LinkedHashMap<>();
+        // 1.6.36 : verdict fourre-tout/genre mis en cache par
+        // libellé distinct. Avant, isCatchAllCategory()
+        // normalisait (NFD) et reconstruisait son ensemble de
+        // jetons pour CHAQUE titre : ~200 ms pour 30 000
+        // séries sur poste de bureau, plusieurs secondes sur
+        // Formuler — cause principale du Films -> Séries lent.
+        Map<String, Boolean> catchAllCache =
+                new java.util.HashMap<>();
+        Map<String, String> genreCache = new java.util.HashMap<>();
         for (Channel c : displayed) {
             String group = c.group == null ? "" : c.group.trim();
             // Par titre : catégorie fourre-tout/absente mais
             // genre fournisseur présent = rangée du genre,
             // même si d'autres titres ont leur catégorie
             // (séries 1.6.32, plus seulement Récents+Autre).
-            if (group.isEmpty() || isCatchAllCategory(group)) {
-                String genre = firstGenre(c.genre);
+            Boolean catchAll = group.isEmpty() ? Boolean.TRUE
+                    : catchAllCache.get(group);
+            if (catchAll == null) {
+                catchAll = isCatchAllCategory(group);
+                catchAllCache.put(group, catchAll);
+            }
+            if (catchAll) {
+                String rawGenre = c.genre == null ? "" : c.genre;
+                String genre = genreCache.get(rawGenre);
+                if (genre == null) {
+                    genre = firstGenre(rawGenre);
+                    genreCache.put(rawGenre, genre);
+                }
                 if (!genre.isEmpty()) group = genre;
             }
             if (group.isEmpty()) group = "Autres";
@@ -169,16 +202,7 @@ public final class CatalogRows {
         }
         if (words.isEmpty()) return true;
         // Jetons de langue / de forme retirés en tête et queue.
-        java.util.Set<String> drop = new HashSet<>(
-                java.util.Arrays.asList(
-                        "fr", "fra", "fre", "francais", "french",
-                        "vf", "vostfr", "it", "ita", "italien",
-                        "italiano", "italian", "ar", "ara",
-                        "arabe", "arabic", "en", "eng", "english",
-                        "anglais", "es", "espanol", "de", "deutsch",
-                        "les", "le", "la", "des", "de", "du",
-                        "the", "films", "film", "series", "serie",
-                        "movies", "movie", "vod", "tv"));
+        java.util.Set<String> drop = LANGUAGE_TOKENS;
         while (!words.isEmpty() && drop.contains(words.get(0))) {
             words.remove(0);
         }

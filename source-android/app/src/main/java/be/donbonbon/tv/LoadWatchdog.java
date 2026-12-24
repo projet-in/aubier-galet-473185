@@ -18,7 +18,9 @@ package be.donbonbon.tv;
  * à zéro, sortie vers cache/secours/sources, aucune relance
  * automatique), chargement
  * total en 240 s maximum (section relancée : 150 s), lecture
- * du cache local en 90 s maximum. Au-delà, l'écran se débloque
+ * du cache local en 12 s maximum (1.6.35 : le budget cache
+ * de 90 s de la 1.6.34 laissait le Formuler attendre sur un
+ * cache absent/illisible en pratique). Au-delà, l'écran se débloque
  * toujours : cache/ancien catalogue conservé et utilisable,
  * erreur claire, Réessayer / Utiliser le cache / Mes sources.
  * Aucun réessai automatique de section avant le délai de
@@ -33,22 +35,60 @@ public final class LoadWatchdog {
     /** Section Films/Séries relancée depuis un onglet. */
     public static final long SECTION_MS = 150_000L;
     /** Lecture/décodage du cache local avant tout réseau.
-     *  Borne de dernier recours quand un cache présent est
-     *  anormalement lent à lire ; cache absent ou illisible
-     *  = sortie immédiate de la phase, sans attendre ce
-     *  budget (1.6.34, voir cachePhaseBudgetMs). */
-    public static final long CACHE_READ_MS = 90_000L;
+     *  Borne de dernier recours quand un cache présent et
+     *  plausible est anormalement lent à lire ; cache absent,
+     *  illisible ou vide = décision immédiate (probe meta,
+     *  voir CatalogCache) et sortie de la phase en moins de
+     *  2 s vers la connexion, sans jamais attendre ce budget.
+     *  1.6.35 : 12 s, plus jamais 90 s. */
+    public static final long CACHE_READ_MS = 12_000L;
+    /** Décision cache (absent/illisible/vide/présent) : borne
+     *  visée, probe meta + stat des chunks seulement. */
+    public static final long CACHE_DECISION_MS = 2_000L;
 
     /**
-     * Budget de la phase cache : 0 si aucun cache présent
+     * Budget de la phase cache : 0 si aucun fichier cache
      * (on n'entre même pas dans la phase, direction la
      * connexion et son compte à rebours de 15 s), sinon la
-     * borne de lecture. Un cache présent mais illisible
-     * sort aussi immédiatement dès le résultat de lecture
-     * connu, sans consommer ce budget.
+     * borne de lecture courte. Un cache présent mais
+     * illisible/vide sort dès la décision connue, sans
+     * consommer ce budget.
      */
     public static long cachePhaseBudgetMs(boolean cachePresent) {
         return cachePresent ? CACHE_READ_MS : 0L;
+    }
+
+    /**
+     * Budget restant après décision cache : absent, illisible
+     * ou vide = 0 (connexion immédiate, aucun watchdog
+     * cache) ; présent plausible = borne de lecture courte.
+     */
+    public static long cacheDecisionBudgetMs(String status) {
+        return "present".equals(status) || "v2".equals(status)
+                || "v2-partiel".equals(status)
+                || "v1".equals(status)
+                ? CACHE_READ_MS : 0L;
+    }
+
+    /** Décision cache = connexion immédiate sans attendre ? */
+    public static boolean cacheDecisionConnectNow(String status) {
+        return cacheDecisionBudgetMs(status) == 0L;
+    }
+
+    /** Ligne de journal sanitisée de la décision cache. */
+    public static String cacheDecisionLogLine(String status,
+                                              long durationMs,
+                                              long fileBytes) {
+        String clean = status == null ? "absent"
+                : status.replaceAll("[^A-Za-z0-9_\\-]", "_");
+        if (clean.length() > 24) clean = clean.substring(0, 24);
+        return "cache decision statut=" + clean
+                + " action=" + (cacheDecisionConnectNow(status)
+                        ? "connexion-immediate" : "lecture")
+                + " budget_s=" + (cacheDecisionBudgetMs(status)
+                        / 1000L)
+                + " duree_ms=" + Math.max(0L, durationMs)
+                + " octets=" + Math.max(0L, fileBytes);
     }
     /** Pas de réessai automatique d'une section en échec
      *  avant ce délai (anti-boucle écran connexion). */

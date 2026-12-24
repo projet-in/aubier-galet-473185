@@ -14,6 +14,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -92,18 +93,27 @@ public class MainActivity extends Activity {
 
     private static final int REQ_FILE = 42;
     private static final int REQ_IMPORT = 43;
+    private static final int REQ_BACKUP_SAVE = 44;
+    private static final int REQ_BACKUP_OPEN = 45;
     /** Rendu borné des listes (optimisation gros catalogues). */
     private static final int PAGE_SIZE = 500;
-    // Palette cinéma sombre 1.6.27 (voir helpers thème plus bas).
-    private static final int BG = 0xFF0B0F16;
-    private static final int PANEL = 0xFF1B2432;
-    private static final int PANEL_HI = 0xFF232F42;
-    private static final int LINE = 0xFF2E3D52;
-    private static final int ACCENT = 0xFFFF8A3D;
-    private static final int AMBER = 0xFFFFC46B;
-    private static final int TEXT = 0xFFF7F9FC;
-    private static final int MUTED = 0xFFC2CDDA;
-    private static final int INK = 0xFF16100A;
+    // Palette cinéma premium 1.6.39 / store 1.7.36 : noir
+    // chaud, or/ambre, rouge discret (badge lecture, liserés).
+    private static final int BG = 0xFF050505;
+    private static final int PANEL = 0xFF171310;
+    private static final int PANEL_HI = 0xFF2A2015;
+    private static final int LINE = 0xFF4A3A26;
+    private static final int GOLD_LINE = 0xFF6B4E22;
+    // Thème d'accent 1.6.41 : or cinéma par défaut, réglable
+    // dans Paramètres (appliqué avant buildUi, recreate au
+    // changement). Fond noir premium inchangé.
+    private static int ACCENT = 0xFFE9B949;
+    private static int AMBER = 0xFFF6D27A;
+    private static final int RED = 0xFFC1272D;
+    private static final int RED_DARK = 0xFF7A161C;
+    private static final int TEXT = 0xFFFFF8EC;
+    private static final int MUTED = 0xFFCBBFA9;
+    private static final int INK = 0xFF1A1206;
     private static final Typeface FONT_MEDIUM =
             Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
@@ -192,12 +202,32 @@ public class MainActivity extends Activity {
      *  carte + grande affiche + doublons Favoris/catégorie ne
      *  téléchargent plus la même affiche plusieurs fois. */
     private final Map<String, ImageRequest> imageInFlight = new HashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong
+            imageSequence =
+            new java.util.concurrent.atomic.AtomicLong();
     /** Cartes Films/Séries construites, pour le chargement
      *  paresseux des affiches visibles (voir requestVisiblePosters). */
     private final List<PosterSlot> posterSlots = new ArrayList<>();
     private final Handler posterHandler =
             new Handler(Looper.getMainLooper());
     private boolean posterScanScheduled;
+    private long posterRetryScheduledAt;
+    // Fluidité boîtier (1.6.40) : dernier focus carte
+    // (scroll instantané si navigation rapide), hero
+    // coalescé, tableaux réutilisés du scan affiches.
+    private long lastCardFocusMs;
+    private Runnable pendingHeroRender;
+    private final int[] posterCardLoc = new int[2];
+    private final int[] posterViewLoc = new int[2];
+    /** Cache résultat liste Films/Séries (1.6.36) : retour
+     *  Films <-> Séries instantané, clé = identité+taille du
+     *  catalogue + paramètres + empreintes favoris/récents/
+     *  catégories. Borné à 6 résultats (références seules). */
+    private final Map<String, ListResult> listResultCache =
+            new java.util.LinkedHashMap<>(8, 0.75f, true);
+    /** Squelette immédiat au prochain rendu catalogue
+     *  (bascule d'onglet seulement, pas la recherche). */
+    private boolean skeletonOnNextCatalogList;
     private String heroPosterUrl = "";
     // Rangées construites par tranches en mode léger : la suite
     // s'ajoute au défilement/focus, sans perdre l'accès au reste.
@@ -250,10 +280,53 @@ public class MainActivity extends Activity {
     private Button moreButton;
     private int displayLimit = PAGE_SIZE;
     private final Handler searchHandler = new Handler(Looper.getMainLooper());
-    private final Set<String> logoFailures = java.util.Collections
-            .synchronizedSet(new HashSet<>());
+    /** Échecs affiches avec réessai (1.6.37) : jamais
+     *  définitifs en session, délai par raison/essai
+     *  (PosterPolicy.retryDelayMs), re-scan visible. */
+    private static final class PosterFailure {
+        int attempts;
+        long nextRetryMs;
+        String reason = "";
+    }
+    private final Map<String, PosterFailure> logoFailures =
+            java.util.Collections.synchronizedMap(
+                    new HashMap<>());
+    /** Compteurs affiches journal sanitisé (sans URL). */
+    private final java.util.concurrent.atomic.AtomicLong
+            posterRequested = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong
+            posterMemoryHits = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong
+            posterDiskHits = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong
+            posterNetworkOk = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong
+            posterDeferred = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong
+            posterRetries = new java.util.concurrent
+                    .atomic.AtomicLong();
+    private final Map<String, Long> posterFailuresByReason =
+            java.util.Collections.synchronizedMap(
+                    new HashMap<>());
+    private final java.util.concurrent.atomic.AtomicLong
+            posterFinished = new java.util.concurrent
+                    .atomic.AtomicLong();
     private String category = "";
     private String query = "";
+    // 1.6.41 : PIN déverrouillé pour la session (jamais persisté),
+    // sauvegarde en attente de choix de fichier, rappels déjà
+    // signalés cette session.
+    private boolean parentalUnlockedSession = false;
+    private String pendingBackupEncrypted = "";
+    private String pendingRestoreEncrypted = "";
+    private int guideWindowStart = -1;
+    private final java.util.Set<String> remindersShown =
+            new java.util.HashSet<>();
     private String sortFilms = CatalogFilter.SORT_RECENT;
     private String sortSeries = CatalogFilter.SORT_RECENT;
     private int yearFilms = CatalogFilter.YEAR_ALL;
@@ -350,22 +423,25 @@ public class MainActivity extends Activity {
     private long loadWatchdogPhaseStartedMs;
     private long loadWatchdogPhaseLimitMs;
     private Runnable loadWatchdogRetry;
-    /** Chargements réseau réellement en cours (principal +
-     *  sections) : jamais deux à la fois (panneau souvent
-     *  limité à 1 connexion). Un secours/réessai demandé
-     *  pendant qu'un fil annulé termine sa requête est mis
-     *  en attente, pas lancé en parallèle. */
+    /** Chargements réellement en cours de cette activité
+     *  (principal + sections) : jamais deux propriétaires à
+     *  la fois (panneau souvent limité à 1 connexion). */
     private final java.util.concurrent.atomic.AtomicInteger
             networkLoadsInFlight =
                     new java.util.concurrent.atomic.AtomicInteger();
-    private Runnable pendingLoadAfterCurrent;
-    // 1.6.33 : propriétaire global du chargement catalogue,
-    // toutes activités confondues. Sortir/rentrer vite ne crée
-    // plus une 2e connexion pendant que l'ancien fil termine :
-    // la nouvelle activité affiche le cache, sans requête.
-    private static final java.util.concurrent.atomic
-            .AtomicReference<Object> GLOBAL_CATALOG_LOAD =
-            new java.util.concurrent.atomic.AtomicReference<>();
+    // 1.6.35 : propriétaire global du chargement, toutes
+    // activités confondues, à abandon forcé. Avant, un fil
+    // annulé/watchdog restait propriétaire jusqu'à sa fin
+    // réelle et toute demande suivante attendait ce zombie
+    // (journal Formuler 1.6.34). Désormais annulation,
+    // watchdog, secours et sortie abandonnent le handle,
+    // interrompent le fil, ferment les sockets et libèrent
+    // la porte fournisseur : la reprise est immédiate, sur
+    // un fil neuf, et la fin tardive du zombie ne libère
+    // rien. Voir LoadCoordinator.
+    private static final LoadCoordinator GLOBAL_LOAD =
+            new LoadCoordinator();
+    private volatile LoadCoordinator.Handle currentLoadHandle;
     /** Source du chargement en cours (état de session persisté). */
     private volatile Source loadingSessionSource;
     /** Dernier code HTTP / Retry-After par section (journal et
@@ -411,6 +487,12 @@ public class MainActivity extends Activity {
     private volatile boolean connectionPhase;
     private volatile String connectionType = "";
     private volatile long connectionStartedMs;
+    // Durées par étape connexion (1.6.36, journal sanitisé
+    // connexion-durees) : demande, cache, auth, sections.
+    private volatile long loadRequestedMs;
+    private volatile long loadCacheMs = -1L;
+    private volatile long loadAuthMs = -1L;
+    private final long[] loadSectionMs = {-1L, -1L, -1L};
     private volatile String connectionDetail = "";
     private final Handler catalogTickerHandler =
             new Handler(Looper.getMainLooper());
@@ -498,7 +580,9 @@ public class MainActivity extends Activity {
     // Refonte affichage (1.6.5 personnel / 1.7.2 store) : aperçu
     // vidéo Direct (liste à gauche, aperçu à droite ; aperçu en
     // haut sur écran étroit) et rangées d'affiches Films/Séries.
-    private static final long PREVIEW_DELAY_MS = 900;
+    // 1.6.36 : aperçu plus réactif au zap liste (900 -> 550 ms),
+    // toujours anti-rebond : aucun flux intermédiaire en défilement rapide.
+    private static final long PREVIEW_DELAY_MS = 550;
     private LinearLayout directLayout;
     private LinearLayout previewPanel;
     private PlayerView previewView;
@@ -551,6 +635,20 @@ public class MainActivity extends Activity {
     private TextView heroMeta;
     private String catalogFocusedKey = "";
     private boolean focusCatalogOnNextBuild;
+    // Position exacte Films/Séries (1.6.37 / 1.7.34) :
+    // snapshot par onglet (rangée, item, focus, recherche/
+    // catégorie/tri/année/favoris, scrolls), restauré au
+    // retour fiche/favori/lecture et à toute reconstruction
+    // à paramètres inchangés. Voir CatalogPosition.
+    private final Map<String, CatalogPosition> catalogPositions =
+            new HashMap<>();
+    private int catalogFocusedItem = -1;
+    private String catalogFocusedRowTitle = "";
+    private boolean restoringCatalogPosition;
+    private boolean buildingCatalogRows;
+    private int catalogDialogOpen;
+    /** Snapshot gelé pendant fiche/favori (1.6.38). */
+    private CatalogPosition frozenCatalogPosition;
     private boolean activityResumed;
 
     private String pendingM3uContent = "";
@@ -598,24 +696,23 @@ public class MainActivity extends Activity {
         // File courte bornée : 1 téléchargement simultané et 16 en
         // attente en mode léger boîtier, 2/32 sinon (avant : 2/48
         // pour les 180 affiches lancées d'un coup).
+        // 1.6.36 : file prioritaire bornée (focus > visibles
+        // > marge), concurrence adaptative PosterPolicy
+        // (2 léger / 3 sinon), pause réseau pendant
+        // catalogue/aperçu/lecture (fetchAndDecode diffère
+        // sans occuper un fil, cache disque toujours libre).
         logoIo = new java.util.concurrent.ThreadPoolExecutor(
                 posterPolicy.threads, posterPolicy.threads, 30,
                 java.util.concurrent.TimeUnit.SECONDS,
-                new java.util.concurrent.ArrayBlockingQueue<>(
-                        posterPolicy.queueCapacity),
+                new java.util.concurrent.PriorityBlockingQueue<>(),
                 (task, executor) -> {
-                    // File pleine : jeter la plus ancienne demande
-                    // (probablement hors écran) plutôt que la nouvelle,
-                    // en réarmant ses cartes pour un prochain passage.
-                    Runnable oldest = executor.getQueue().poll();
-                    if (oldest instanceof ImageRequest) {
-                        ImageRequest dropped = (ImageRequest) oldest;
+                    if (task instanceof ImageRequest) {
+                        ImageRequest dropped = (ImageRequest) task;
                         imageInFlight.remove(dropped.cacheKey);
                         for (PosterSlot slot : dropped.slots) {
                             slot.requested = false;
                         }
                     }
-                    if (!executor.isShutdown()) executor.execute(task);
                 });
         try {
             store = new Store(this);
@@ -625,6 +722,10 @@ public class MainActivity extends Activity {
             sortSeries = store.catalogSort("series");
             yearFilms = store.catalogYear("films");
             yearSeries = store.catalogYear("series");
+            int theme = TvFeatures.clampTheme(
+                    store.intPref("theme", 0));
+            ACCENT = TvFeatures.themeAccent(theme);
+            AMBER = TvFeatures.themeAmber(theme);
         } catch (Throwable e) {
             // Préférences/cache illisibles : valeurs par défaut,
             // jamais de fermeture au démarrage (boîtier faible).
@@ -694,9 +795,7 @@ public class MainActivity extends Activity {
         root.setGravity(Gravity.CENTER);
         root.setPadding(dp(24), dp(24), dp(24), dp(24));
         root.setBackground(appBackground());
-        TextView title = makeLabel("Donbonbon TV", 26, TEXT);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title);
+        root.addView(brandHero(true));
         TextView msg = makeLabel("Démarrage simplifié. "
                 + "Ouvre Mes sources ou vérifie les mises à jour.", 15, MUTED);
         msg.setGravity(Gravity.CENTER);
@@ -724,11 +823,17 @@ public class MainActivity extends Activity {
         // aperçu au retour au premier plan.
         if (!loadGate.isBlocking()) {
             try {
+                // Retour lecture/fiche : refreshList reconstruit
+                // les rangées, buildCatalogRows restaure la
+                // position exacte (1.6.37), puis affiches
+                // visibles relancées (réessais échus inclus).
                 refreshList();
+                schedulePosterScan();
             } catch (Throwable e) {
                 journalStartup("reprise", e);
             }
         }
+        checkWatchlistReminders();
         if (pendingLoadFailureDialog != null) {
             Runnable pending = pendingLoadFailureDialog;
             pendingLoadFailureDialog = null;
@@ -749,6 +854,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        // Position exacte avant lecture plein écran (1.6.37).
+        captureCatalogPosition();
+        journalPosterStats();
         activityResumed = false;
         // Une seule connexion flux à la fois : l'aperçu s'arrête dès
         // que l'écran n'est plus au premier plan (plein écran,
@@ -795,11 +903,10 @@ public class MainActivity extends Activity {
             // Avant, l'ancien fil continuait dans le processus
             // et la réouverture ouvrait une connexion parallèle.
             loadGate.cancel();
-            int closedSockets = Net.closeAllOpen();
-            if (closedSockets > 0) {
-                journalCatalog("session evenement=sortie"
-                        + " sockets_fermes=" + closedSockets);
-            }
+            // 1.6.35 : abandon immédiat du fil de chargement
+            // (interruption + sockets + porte fournisseur) :
+            // la réouverture ne peut pas hériter d'un zombie.
+            abandonCurrentLoad("sortie");
             io.shutdownNow();
             epgIo.shutdownNow();
             // 1.6.34 : attendre la fin réelle des écritures
@@ -911,7 +1018,7 @@ public class MainActivity extends Activity {
                     java.nio.charset.StandardCharsets.UTF_8);
             //noinspection ResultOfMethodCallIgnored
             f.delete();
-            new AlertDialog.Builder(this)
+            showStyledDialog(new AlertDialog.Builder(this)
                     .setTitle("Fermeture précédente")
                     .setMessage("L'application s'était fermée "
                             + "brutalement. Détail technique "
@@ -919,7 +1026,7 @@ public class MainActivity extends Activity {
                             + DiagnosticLog.sanitize(
                                     text.trim()))
                     .setPositiveButton("OK", null)
-                    .show();
+                    );
         } catch (Throwable ignored) {
         }
     }
@@ -980,10 +1087,16 @@ public class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(15);
+        b.setLetterSpacing(0.01f);
         b.setMinHeight(dp(44));
-        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setPadding(dp(18), dp(10), dp(18), dp(10));
         styleButton(b, false);
         b.setFocusable(true);
+        // D-pad total (1.6.40) : focusable même en mode
+        // tactile/souris (Formuler). Sans ceci, après un
+        // usage souris, requestFocus() échoue et les flèches
+        // ne naviguent plus (écran connexion, dialogues…).
+        b.setFocusableInTouchMode(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
@@ -998,8 +1111,10 @@ public class MainActivity extends Activity {
         e.setTextColor(TEXT);
         e.setTextSize(16);
         e.setBackground(topBarFieldBackground(false));
-        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        e.setPadding(dp(18), dp(12), dp(18), dp(12));
         e.setSingleLine(true);
+        e.setFocusable(true);
+        e.setFocusableInTouchMode(true);
         if (password) {
             e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         } else {
@@ -1023,23 +1138,95 @@ public class MainActivity extends Activity {
     }
 
 
-    // ------------------------------------------------- Thème 1.6.27
-    // Cinéma moderne sombre, pensé boîtier faible RAM : dégradés
-    // statiques (un seul par écran/panneau, aucun flou, aucune
-    // animation), cartes arrondies à liseré fin, ombre seulement
-    // sur l'élément au focus / les panneaux uniques (jamais une
-    // ombre par carte au repos), drawables d'état réutilisés par
-    // la vue (pas de nouvelle allocation à chaque focus de carte :
-    // les deux états sont créés une fois à la construction).
-    // Focus D-pad : orange franc + contour blanc épais, lisible
+    // ------------------------------------------- Thème cinéma 1.6.39
+    // Premium perceptible, pensé boîtier faible RAM : noir
+    // chaud en dégradé statique + halo or en haut et voile
+    // rouge discret en bas (3 couches pré-créées par écran,
+    // jamais par carte), aucun flou, aucune animation, aucun
+    // relayout au focus. Navigation/boutons/champs en pilules,
+    // cartes à liseré bronze fin, ombre statique seulement sur
+    // panneaux uniques et carte au focus, échelle visuelle
+    // instantanée de la carte au focus (transform, pas de
+    // mesure). Drawables d'état créés une fois par vue.
+    // Focus D-pad : or franc + contour blanc épais, lisible
     // à 3 m comme sur smartphone.
 
-    /** Fond d'écran : dégradé diagonal subtil haut-bleuté. */
-    private GradientDrawable appBackground() {
-        GradientDrawable d = new GradientDrawable(
+    /** Fond d'écran : noir cinéma, halo or haut, rouge bas. */
+    private LayerDrawable appBackground() {
+        GradientDrawable base = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF182233, BG, 0xFF05080D});
-        return d;
+                new int[]{0xFF201409, BG, 0xFF000000});
+        GradientDrawable halo = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x38E9B949, 0x00E9B949});
+        GradientDrawable foot = new GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0x2EC1272D, 0x00C1272D});
+        LayerDrawable layers = new LayerDrawable(
+                new android.graphics.drawable.Drawable[]{
+                        base, halo, foot});
+        layers.setLayerHeight(1, dp(190));
+        layers.setLayerGravity(1, Gravity.TOP);
+        layers.setLayerHeight(2, dp(150));
+        layers.setLayerGravity(2, Gravity.BOTTOM);
+        return layers;
+    }
+
+    /** Marque hero : badge lecture rouge cerclé or, nom en
+     *  capitales espacées (TV en or), sous-titre cinéma.
+     *  Vues uniques (accueil, connexion, menu, secours). */
+    private LinearLayout brandHero(boolean centered) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(centered
+                ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(10));
+        TextView badge = new TextView(this);
+        badge.setText("\u25B6");
+        badge.setTextColor(TEXT);
+        badge.setTextSize(centered ? 26 : 19);
+        badge.setGravity(Gravity.CENTER);
+        GradientDrawable disc = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{RED, RED_DARK});
+        disc.setShape(GradientDrawable.OVAL);
+        disc.setStroke(dp(2), ACCENT);
+        badge.setBackground(disc);
+        int discDp = centered ? 72 : 52;
+        LinearLayout.LayoutParams badgeLp =
+                new LinearLayout.LayoutParams(dp(discDp), dp(discDp));
+        badgeLp.setMargins(0, 0, dp(14), 0);
+        badge.setLayoutParams(badgeLp);
+        badge.setFocusable(false);
+        badge.setClickable(false);
+        row.addView(badge);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setGravity(centered
+                ? Gravity.CENTER_VERTICAL : Gravity.CENTER_VERTICAL);
+        android.text.SpannableString name =
+                new android.text.SpannableString("DONBONBON TV");
+        name.setSpan(new android.text.style
+                        .ForegroundColorSpan(ACCENT),
+                10, 12, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView title = new TextView(this);
+        title.setText(name);
+        title.setTextColor(TEXT);
+        title.setTextSize(centered ? 34 : 24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLetterSpacing(0.05f);
+        title.setSingleLine(true);
+        texts.addView(title);
+        TextView sub = makeLabel(
+                "CIN\u00C9MA  \u2022  DIRECT  \u2022  S\u00C9RIES",
+                centered ? 13 : 11, AMBER);
+        sub.setTypeface(FONT_MEDIUM);
+        sub.setLetterSpacing(0.22f);
+        sub.setPadding(0, dp(2), 0, 0);
+        texts.addView(sub);
+        row.addView(texts);
+        row.setContentDescription("Donbonbon TV");
+        return row;
     }
 
     /** Panneau/carte : dégradé vertical léger + liseré. */
@@ -1059,16 +1246,16 @@ public class MainActivity extends Activity {
 
     /** Affiche/logo en attente : placeholder dégradé arrondi. */
     private GradientDrawable posterPlaceholder() {
-        return panelBackground(0xFF263449, 0xFF141D2B,
-                LINE, 1, 10);
+        return panelBackground(0xFF2E2114, 0xFF120D08,
+                GOLD_LINE, 1, 14);
     }
 
     /** Sélecteur de liste D-pad : voile orange + contour franc. */
     private GradientDrawable listSelector() {
         GradientDrawable d = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x4DFF8A3D, 0x2EFF8A3D});
-        d.setCornerRadius(dp(10));
+                new int[]{0x4DE9B949, 0x2EE9B949});
+        d.setCornerRadius(dp(14));
         d.setStroke(dp(2), ACCENT);
         return d;
     }
@@ -1078,18 +1265,18 @@ public class MainActivity extends Activity {
     private StateListDrawable buttonBackground(boolean primary) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed},
-                panelBackground(0xFFFFC46B, 0xFFFFB84D,
-                        TEXT, 3, 12));
+                panelBackground(0xFFF6D27A, 0xFFE8B33D,
+                        TEXT, 3, 999));
         states.addState(new int[]{android.R.attr.state_focused},
-                panelBackground(primary ? 0xFFFF9A4D : 0xFF3A4E6B,
-                        primary ? ACCENT : 0xFF2A3A50,
-                        TEXT, 3, 12));
+                panelBackground(primary ? 0xFFF2C14E : 0xFF45331D,
+                        primary ? ACCENT : 0xFF2E2114,
+                        TEXT, 3, 999));
         states.addState(new int[]{},
                 primary
-                        ? panelBackground(0xFFFF9A4D, 0xFFF97316,
-                                AMBER, 1, 12)
+                        ? panelBackground(0xFFF2C14E, 0xFFD98E1F,
+                                AMBER, 1, 999)
                         : panelBackground(PANEL_HI, PANEL,
-                                LINE, 1, 12));
+                                LINE, 1, 999));
         return states;
     }
 
@@ -1160,22 +1347,23 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         View headerAccent = new View(this);
         headerAccent.setBackground(panelBackground(
-                0xFFFF9A4D, 0xFFF97316, 0, 0, 3));
+                RED, ACCENT, 0, 0, 3));
         LinearLayout.LayoutParams accentLp =
-                new LinearLayout.LayoutParams(dp(5), dp(40));
+                new LinearLayout.LayoutParams(dp(6), dp(44));
         accentLp.setMargins(0, dp(4), dp(10), dp(4));
         headerAccent.setLayoutParams(accentLp);
         headerTop.addView(headerAccent);
-        titleView = makeLabel("Donbonbon TV", 23, TEXT);
+        titleView = makeLabel("DONBONBON TV", 23, TEXT);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        titleView.setLetterSpacing(0.01f);
+        titleView.setLetterSpacing(0.05f);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         headerTexts.addView(titleView);
-        sourceView = makeLabel("", 14, MUTED);
+        sourceView = makeLabel("", 13, AMBER);
+        sourceView.setLetterSpacing(0.03f);
         sourceView.setSingleLine(true);
         sourceView.setEllipsize(TextUtils.TruncateAt.END);
         sourceView.setPadding(0, 0, 0, dp(2));
@@ -1267,6 +1455,12 @@ public class MainActivity extends Activity {
                 searchHandler.postDelayed(() -> {
                     if (loadGate.isBlocking()) return;
                     query = q;
+                    if (q.length() >= 2 && store != null) {
+                        store.setListPref("search_history",
+                                TvFeatures.addSearchHistory(
+                                        store.listPref(
+                                                "search_history"), q));
+                    }
                     applyPhoneChrome();
                     displayLimit = PAGE_SIZE;
                     // Films/Séries : catalogue complet Xtream, ou
@@ -1448,7 +1642,8 @@ public class MainActivity extends Activity {
 
         statusView = makeLabel("", 13, MUTED);
         mainLayout.addView(statusView);
-        resultCountView = makeLabel("", 13, MUTED);
+        resultCountView = makeLabel("", 13, AMBER);
+        resultCountView.setTypeface(FONT_MEDIUM);
         mainLayout.addView(resultCountView);
 
         adapter = new ChannelAdapter();
@@ -1459,6 +1654,8 @@ public class MainActivity extends Activity {
         // Focus D-pad bien visible sur la ligne sélectionnée.
         listView.setSelector(listSelector());
         listView.setDrawSelectorOnTop(true);
+        listView.setFocusable(true);
+        listView.setFocusableInTouchMode(true);
         listView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // Validation D-pad/télécommande (OK) = plein écran.
@@ -1487,21 +1684,23 @@ public class MainActivity extends Activity {
         // Clic/OK sur l'aperçu = plein écran sur la même chaîne.
         previewPanel = new LinearLayout(this);
         previewPanel.setOrientation(LinearLayout.VERTICAL);
-        previewPanel.setPadding(dp(12), dp(12), dp(12), dp(12));
-        previewPanel.setElevation(dp(4));
+        previewPanel.setPadding(dp(14), dp(14), dp(14), dp(14));
+        previewPanel.setElevation(dp(6));
         previewPanel.setFocusable(true);
+        previewPanel.setFocusableInTouchMode(true);
         previewPanel.setContentDescription(
                 "Aperçu de la chaîne sélectionnée, valider pour le plein écran");
         // Deux états créés une fois, échangés au focus (aucune
         // allocation par déplacement D-pad).
-        final GradientDrawable previewBg = panelBackground();
+        final GradientDrawable previewBg = panelBackground(
+                0xFF2E2114, 0xFF120D08, GOLD_LINE, 1, 18);
         final GradientDrawable previewBgFocus = panelBackground(
-                0xFF2C3D57, PANEL_HI, ACCENT, 3, 14);
+                0xFF3D2C17, PANEL_HI, ACCENT, 3, 18);
         previewPanel.setBackground(previewBg);
         previewPanel.setOnFocusChangeListener((v, hasFocus) -> {
             previewPanel.setBackground(
                     hasFocus ? previewBgFocus : previewBg);
-            previewPanel.setElevation(hasFocus ? dp(8) : dp(4));
+            previewPanel.setElevation(hasFocus ? dp(10) : dp(6));
         });
         previewPanel.setOnClickListener(v -> {
             if (previewChannel != null) {
@@ -1523,6 +1722,9 @@ public class MainActivity extends Activity {
             if (previewSubtitles != null) {
                 previewSubtitles.setBottomPaddingFraction(
                         VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+                // Blanc/contour noir/sans rectangle (1.6.40),
+                // comme le plein écran.
+                PlayerSubtitles.applyStyle(previewSubtitles);
             }
         } catch (Throwable e) {
             journalStartup("apercu-cadrage-fit", e);
@@ -1530,6 +1732,7 @@ public class MainActivity extends Activity {
         previewView.setFocusable(false);
         previewView.setClickable(false);
         previewView.setBackgroundColor(0xFF000000);
+        clipRounded(previewView, 12);
         previewView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
         previewPanel.addView(previewView);
@@ -1540,6 +1743,8 @@ public class MainActivity extends Activity {
         previewLogo = new ImageView(this);
         previewLogo.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(40)));
         previewLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        previewLogo.setBackground(posterPlaceholder());
+        clipRounded(previewLogo, 8);
         previewLogo.setFocusable(false);
         previewLogo.setClickable(false);
         previewInfo.addView(previewLogo);
@@ -1548,7 +1753,7 @@ public class MainActivity extends Activity {
         previewTexts.setPadding(dp(10), 0, 0, 0);
         previewTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        previewTitle = makeLabel("Sélectionne une chaîne", 19, TEXT);
+        previewTitle = makeLabel("Sélectionne une chaîne", 21, TEXT);
         previewTitle.setTypeface(Typeface.DEFAULT_BOLD);
         previewTitle.setMaxLines(1);
         previewTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -1595,9 +1800,9 @@ public class MainActivity extends Activity {
         heroLayout = hero;
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setBackground(panelBackground(
-                0xFF263449, 0xFF141D2B, LINE, 1, 16));
-        hero.setElevation(dp(4));
-        hero.setPadding(dp(12), dp(10), dp(12), dp(10));
+                0xFF3A2410, 0xFF120D08, GOLD_LINE, 1, 20));
+        hero.setElevation(dp(6));
+        hero.setPadding(dp(16), dp(12), dp(16), dp(12));
         LinearLayout.LayoutParams heroLp =
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1608,7 +1813,8 @@ public class MainActivity extends Activity {
         heroPoster.setLayoutParams(new LinearLayout.LayoutParams(dp(92), dp(138)));
         heroPoster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         heroPoster.setBackground(posterPlaceholder());
-        clipRounded(heroPoster, 10);
+        clipRounded(heroPoster, 14);
+        heroPoster.setElevation(dp(4));
         heroPoster.setFocusable(false);
         heroPoster.setClickable(false);
         hero.addView(heroPoster);
@@ -1617,12 +1823,19 @@ public class MainActivity extends Activity {
         heroTexts.setPadding(dp(12), 0, 0, 0);
         heroTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroTitle = makeLabel("", 21, TEXT);
+        TextView heroKicker = makeLabel(
+                "\u2605  \u00C0 L'AFFICHE", 11, AMBER);
+        heroKicker.setTypeface(Typeface.DEFAULT_BOLD);
+        heroKicker.setLetterSpacing(0.22f);
+        heroKicker.setPadding(0, dp(2), 0, 0);
+        heroTexts.addView(heroKicker);
+        heroTitle = makeLabel("", 26, TEXT);
         heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        heroTitle.setLetterSpacing(0.01f);
         heroTitle.setMaxLines(2);
         heroTitle.setEllipsize(TextUtils.TruncateAt.END);
         heroTexts.addView(heroTitle);
-        heroMeta = makeLabel("", 14, MUTED);
+        heroMeta = makeLabel("", 15, MUTED);
         heroMeta.setLineSpacing(0, 1.25f);
         heroMeta.setMaxLines(5);
         heroMeta.setEllipsize(TextUtils.TruncateAt.END);
@@ -1645,6 +1858,10 @@ public class MainActivity extends Activity {
         catalogScroll.setFocusable(false);
         catalogScroll.setOnScrollChangeListener(
                 (v, x, y, oldX, oldY) -> {
+                    if (!restoringCatalogPosition
+                            && !buildingCatalogRows) {
+                        captureCatalogScroll();
+                    }
                     schedulePosterScan();
                     maybeAppendCatalogRows();
                 });
@@ -1679,11 +1896,7 @@ public class MainActivity extends Activity {
         emptyLayout.setGravity(Gravity.CENTER);
         emptyLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
         emptyLayout.setBackground(appBackground());
-        TextView welcome = makeLabel("Donbonbon TV", 32, TEXT);
-        welcome.setTypeface(Typeface.DEFAULT_BOLD);
-        welcome.setLetterSpacing(0.01f);
-        welcome.setGravity(Gravity.CENTER);
-        emptyLayout.addView(welcome);
+        emptyLayout.addView(brandHero(true));
         TextView sub = makeLabel("Commence en un toucher avec la source "
                 + "gratuite, ou ajoute ta propre source légale :\n"
                 + "playlist M3U ou accès Xtream Codes.\n"
@@ -1740,7 +1953,7 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{top, bg});
-        d.setCornerRadius(dp(12));
+        d.setCornerRadius(dp(999));
         d.setStroke(dp(strokeDp), stroke);
         return d;
     }
@@ -1750,7 +1963,7 @@ public class MainActivity extends Activity {
         states.addState(new int[]{android.R.attr.state_pressed},
                 topBarDrawable(AMBER, TEXT, 3));
         states.addState(new int[]{android.R.attr.state_focused},
-                topBarDrawable(active ? ACCENT : 0xFF34465C,
+                topBarDrawable(active ? ACCENT : 0xFF3A2C1B,
                         TEXT, 3));
         states.addState(new int[]{},
                 topBarDrawable(active ? ACCENT : PANEL,
@@ -1762,9 +1975,9 @@ public class MainActivity extends Activity {
     private StateListDrawable topBarFieldBackground(boolean active) {
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed},
-                topBarDrawable(0xFF243242, TEXT, 3));
+                topBarDrawable(0xFF2A2015, TEXT, 3));
         states.addState(new int[]{android.R.attr.state_focused},
-                topBarDrawable(0xFF243242, TEXT, 3));
+                topBarDrawable(0xFF2A2015, TEXT, 3));
         states.addState(new int[]{},
                 topBarDrawable(PANEL,
                         active ? ACCENT : LINE,
@@ -1835,11 +2048,22 @@ public class MainActivity extends Activity {
     private void selectTab(String newTab) {
         if (loadGate.isBlocking()) return;
         stopPreview();
+        boolean tabChanged = !newTab.equals(tab);
         tab = newTab;
+        // Transition instantanée (1.6.36) : squelette dès la
+        // bascule Films/Séries si le résultat n'est pas en
+        // cache, au lieu de garder les anciennes rangées
+        // figées pendant le calcul.
+        skeletonOnNextCatalogList = tabChanged && isCatalogTab();
         if (query == null || query.isEmpty()) phoneSearchOpen = false;
         applyPhoneChrome();
         category = "";
         catalogFocusedKey = "";
+        catalogFocusedItem = -1;
+        catalogFocusedRowTitle = "";
+        // Bascule d'onglet = repartir en haut (volontaire) ;
+        // la restauration exacte vise fiche/favori/lecture.
+        if (isCatalogTab()) catalogPositions.remove(tab);
         focusCatalogOnNextBuild = isCatalogTab();
         displayLimit = PAGE_SIZE;
         updateTabStyles();
@@ -1984,7 +2208,7 @@ public class MainActivity extends Activity {
         bottomNavLayout = new LinearLayout(this);
         bottomNavLayout.setOrientation(LinearLayout.HORIZONTAL);
         bottomNavLayout.setBackground(panelBackground(
-                PANEL_HI, 0xFF131B28, LINE, 1, 16));
+                PANEL_HI, 0xFF0E0A06, GOLD_LINE, 1, 20));
         bottomNavLayout.setElevation(dp(6));
         bottomNavLayout.setPadding(dp(6), dp(6), dp(6), dp(6));
         bottomNavLayout.setLayoutParams(new LinearLayout.LayoutParams(
@@ -2196,8 +2420,8 @@ public class MainActivity extends Activity {
                         : new LinearLayout.LayoutParams(
                                 0, ViewGroup.LayoutParams.WRAP_CONTENT,
                                 1f));
-                searchField.setPadding(dp(12),
-                        tvCatalogLine ? dp(4) : dp(10), dp(12),
+                searchField.setPadding(dp(18),
+                        tvCatalogLine ? dp(4) : dp(10), dp(18),
                         tvCatalogLine ? dp(4) : dp(10));
             }
             if (clearSearchButton != null) {
@@ -2323,18 +2547,19 @@ public class MainActivity extends Activity {
      *  favori et la lecture restent inchangés. */
     private void showPhoneCatalogDetail(Channel channel) {
         if (channel == null) return;
+        captureCatalogPosition();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(12), dp(20), dp(4));
-        if (channel.logo != null && channel.logo.startsWith("http")) {
+        if (PosterPolicy.isLoadableImageUrl(channel.logo)) {
             ImageView poster = new ImageView(this);
             poster.setLayoutParams(new LinearLayout.LayoutParams(
                     dp(110), dp(165)));
             poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
             poster.setBackground(posterPolicy.light
-                ? solidCard(0xFF1B2432, LINE, 1)
+                ? solidCard(0xFF171310, LINE, 1)
                 : posterPlaceholder());
-            clipRounded(poster, 12);
+            clipRounded(poster, 14);
             box.addView(poster);
             loadPoster(channel.logo, poster, null);
         }
@@ -2356,7 +2581,17 @@ public class MainActivity extends Activity {
             builder.setNeutralButton(favoriteButtonLabel(channel),
                     (d, w) -> toggleFavoriteUi(channel, null));
         }
-        builder.show();
+        AlertDialog phoneDialog = builder.create();
+        catalogDialogOpen++;
+        phoneDialog.setOnDismissListener(d -> {
+            catalogDialogOpen =
+                    Math.max(0, catalogDialogOpen - 1);
+            if (!restoreCatalogFocus()) {
+                catalogScroll.post(this::restoreCatalogFocus);
+            }
+        });
+        phoneDialog.show();
+        prepareDialogButtons(phoneDialog, null);
     }
 
     private String catalogDetailMeta(Channel channel) {
@@ -2428,7 +2663,7 @@ public class MainActivity extends Activity {
         // Voile : assombrit le contenu, consomme les clics
         // hors menu (fermeture), jamais focusable D-pad.
         sideMenuScrim = new View(this);
-        sideMenuScrim.setBackgroundColor(0xB305080D);
+        sideMenuScrim.setBackgroundColor(0xB3000000);
         sideMenuScrim.setVisibility(View.GONE);
         sideMenuScrim.setClickable(true);
         sideMenuScrim.setFocusable(false);
@@ -2441,7 +2676,7 @@ public class MainActivity extends Activity {
         sideMenu.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable sideBg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xF5263449, 0xF50D141F});
+                new int[]{0xF52E2114, 0xF50B0805});
         float r = dp(20);
         sideBg.setCornerRadii(new float[]{
                 0, 0, r, r, r, r, 0, 0});
@@ -2456,14 +2691,21 @@ public class MainActivity extends Activity {
                 dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.START;
         sideMenu.setLayoutParams(lp);
-        TextView title = makeLabel("Donbonbon TV", 22, TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(0, dp(2), 0, dp(14));
-        title.setFocusable(false);
-        sideMenu.addView(title);
+        sideMenu.addView(brandHero(false));
+        ScrollView sideScroll = new ScrollView(this);
+        sideScroll.setFocusable(false);
+        LinearLayout sideList = new LinearLayout(this);
+        sideList.setOrientation(LinearLayout.VERTICAL);
+        sideScroll.addView(sideList);
+        sideMenu.addView(sideScroll,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         String[][] items = {
-                {"direct", "Chaînes"}, {"films", "Films"},
-                {"series", "Séries"}, {"favoris", "★ Favoris"},
+                {"direct", "Chaînes"}, {"guide", "Guide TV"},
+                {"films", "Films"}, {"series", "Séries"},
+                {"search", "Recherche universelle"},
+                {"previous", "Chaîne précédente"},
+                {"favoris", "★ Favoris"},
                 {"recents", "◷ Récents"}, {"sources", "Sources"},
                 {"settings", "Paramètres"},
                 {"quit", "Quitter l'application"}};
@@ -2499,7 +2741,10 @@ public class MainActivity extends Activity {
                 switch (item[0]) {
                     case "sources": showSourcesDialog(); break;
                     case "settings": showSettingsDialog(); break;
-                    case "quit": finishAffinity(); break;
+                    case "guide": showGuideDialog(); break;
+                    case "search": showUniversalSearchDialog(); break;
+                    case "previous": goPreviousChannel(); break;
+                    case "quit": confirmQuit(); break;
                     default:
                         selectTab(item[0]);
                         focusContentAfterSideMenu();
@@ -2508,7 +2753,7 @@ public class MainActivity extends Activity {
             });
             sideMenuButtons.add(b);
             sideMenuKeys.add(item[0]);
-            sideMenu.addView(b);
+            sideList.addView(b);
         }
         // Navigation explicite : haut/bas dans la liste,
         // bornée aux extrémités ; gauche/droite sur soi
@@ -2532,10 +2777,10 @@ public class MainActivity extends Activity {
     private void styleSideMenuButton(Button b, boolean focused) {
         boolean current = tab != null && tab.equals(b.getTag());
         b.setBackground(focused
-                ? panelBackground(0xFFFF9A4D, ACCENT, TEXT, 3, 12)
+                ? panelBackground(0xFFF2C14E, ACCENT, TEXT, 3, 999)
                 : panelBackground(PANEL_HI, PANEL,
                         current ? ACCENT : LINE,
-                        current ? 2 : 1, 12));
+                        current ? 2 : 1, 999));
         b.setTextColor(focused ? INK : TEXT);
         b.setTypeface(focused || current
                 ? Typeface.DEFAULT_BOLD : FONT_MEDIUM);
@@ -2754,6 +2999,79 @@ public class MainActivity extends Activity {
      * bouton du dialogue), haut depuis un bouton -> dernier
      * élément, boutons au focus visible. Retour ferme toujours.
      */
+
+    /** Premier bouton visible d'un conteneur : focus initial
+     *  D-pad (accueil sans source, secours), différé après
+     *  mise en page, sans effet gênant au tactile. */
+    private void focusFirstButton(View root) {
+        if (root == null) return;
+        Button target = findFirstButton(root);
+        if (target == null) return;
+        target.requestFocus();
+        target.post(target::requestFocus);
+    }
+
+    private Button findFirstButton(View v) {
+        if (v instanceof Button && v.getVisibility() == View.VISIBLE) {
+            return (Button) v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                Button found = findFirstButton(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Boutons natifs d'un dialogue (1.6.40) : focusables en
+     * mode tactile (souris puis télécommande), focus orange/
+     * blanc visible, focus initial explicite (vue demandée,
+     * sinon Positif, sinon Négatif, sinon Neutre). Sans ceci
+     * les dialogues message/formulaire exigeaient la souris
+     * sur boîtier après un usage souris.
+     */
+    private void prepareDialogButtons(AlertDialog dialog,
+                                      View initialFocus) {
+        if (dialog == null) return;
+        Button[] buttons = {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE),
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE),
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)};
+        Button first = null;
+        for (Button b : buttons) {
+            if (b == null) continue;
+            if (first == null) first = b;
+            final Button button = b;
+            installTopBarFocus(b,
+                    () -> styleTopBarButton(button, false));
+            styleTopBarButton(b, false);
+        }
+        View target = initialFocus != null ? initialFocus : first;
+        if (target != null) {
+            final View t = target;
+            t.requestFocus();
+            t.post(t::requestFocus);
+        }
+    }
+
+    /** Dialogue simple (message/formulaire) montré avec
+     *  boutons D-pad préparés ; retourne le dialogue. */
+    private AlertDialog showStyledDialog(
+            AlertDialog.Builder builder) {
+        return showStyledDialog(builder, null);
+    }
+
+    private AlertDialog showStyledDialog(
+            AlertDialog.Builder builder, View initialFocus) {
+        AlertDialog dialog = builder.create();
+        dialog.show();
+        prepareDialogButtons(dialog, initialFocus);
+        return dialog;
+    }
+
     private AlertDialog showItemsDialog(AlertDialog.Builder builder) {
         AlertDialog dialog = builder.create();
         dialog.show();
@@ -2908,10 +3226,10 @@ public class MainActivity extends Activity {
         bg.addState(new int[]{android.R.attr.state_pressed},
                 topBarDrawable(AMBER, TEXT, 3));
         bg.addState(new int[]{android.R.attr.state_focused},
-                topBarDrawable(current ? ACCENT : 0xFF34465C,
+                topBarDrawable(current ? ACCENT : 0xFF3A2C1B,
                         TEXT, 3));
         bg.addState(new int[]{android.R.attr.state_selected},
-                topBarDrawable(current ? ACCENT : 0xFF34465C,
+                topBarDrawable(current ? ACCENT : 0xFF3A2C1B,
                         TEXT, 3));
         bg.addState(new int[]{},
                 topBarDrawable(current ? ACCENT : PANEL,
@@ -2937,41 +3255,1291 @@ public class MainActivity extends Activity {
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
     }
 
-    private void showSettingsDialog() {
-        int freshHours = store.cacheFreshHours();
-        String[] items = {
-                previewEnabled()
-                        ? "◉ Aperçu des chaînes : activé"
-                        : "○ Aperçu des chaînes : désactivé",
-                "Réouverture : catalogue local, sans "
-                        + "reconnexion automatique",
-                "Confidentialité"};
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Paramètres")
-                .setItems(items, (d, which) -> {
-                    if (which == 0) {
-                        store.setPreviewEnabled(!previewEnabled());
-                        stopPreview();
-                        lastWideLayout = null;
-                        refreshList();
-                    } else if (which == 1) {
-                        // 1.6.33 : plus de réglage de fraîcheur.
-                        // Réouverture = catalogue local seul ;
-                        // Actualiser seul reconnecte (protège les
-                        // panneaux à 1 connexion).
-                        Toast.makeText(this,
-                                "À la réouverture, le catalogue "
-                                        + "local s'affiche sans "
-                                        + "reconnexion. Touche "
-                                        + "Actualiser pour mettre "
-                                        + "à jour depuis le serveur.",
-                                Toast.LENGTH_LONG).show();
-                        showSettingsDialog();
+    // ------------------------------------------------ Fonctions TV 1.6.41
+    // Guide EPG, recherche universelle, groupes, PIN parental,
+    // zapping, watchlist/rappels, thèmes, sauvegarde chiffrée.
+    // Tout est local : aucune requête réseau ajoutée, aucune
+    // seconde connexion fournisseur, fenêtres bornées pour
+    // boîtier 2 Go, D-pad via les dialogues à liste existants.
+
+    private java.util.List<String> pinnedGroups() {
+        return store == null ? new ArrayList<>()
+                : store.listPref("pinned_groups");
+    }
+
+    private java.util.Set<String> hiddenGroups() {
+        return store == null ? new java.util.HashSet<>()
+                : new java.util.LinkedHashSet<>(
+                        store.listPref("hidden_groups"));
+    }
+
+    private java.util.Set<String> lockedGroups() {
+        return store == null ? new java.util.HashSet<>()
+                : new java.util.LinkedHashSet<>(
+                        store.listPref("locked_groups"));
+    }
+
+    private java.util.Set<String> lockedChannelKeys() {
+        return store == null ? new java.util.HashSet<>()
+                : new java.util.LinkedHashSet<>(
+                        store.listPref("locked_channels"));
+    }
+
+    private boolean isChannelLocked(Channel channel) {
+        return store != null
+                && !store.stringPref("pin_hash", "").isEmpty()
+                && TvFeatures.isLocked(channel,
+                        lockedChannelKeys(), lockedGroups());
+    }
+
+    /** true = lecture autorisée ; sinon dialogue PIN puis proceed. */
+    private boolean checkParental(Channel channel, Runnable proceed) {
+        if (!isChannelLocked(channel)
+                || parentalUnlockedSession) return true;
+        stopPreview();
+        promptPin("🔒 Contrôle parental",
+                "« " + channel.name + " » est verrouillé. "
+                        + "Saisis le PIN pour cette session.",
+                () -> {
+                    parentalUnlockedSession = true;
+                    proceed.run();
+                });
+        return false;
+    }
+
+    private void promptPin(String title, String message,
+                           Runnable onOk) {
+        EditText field = makeField("PIN (4 à 8 chiffres)", true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeLabel(message, 15, TEXT));
+        box.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(box)
+                .setPositiveButton("Valider", (d, w) -> {
+                    String pin = field.getText().toString().trim();
+                    if (TvFeatures.pinMatches(
+                            store.stringPref("pin_salt", ""),
+                            store.stringPref("pin_hash", ""), pin)) {
+                        onOk.run();
                     } else {
-                        showPrivacyDialog();
+                        Toast.makeText(this, "PIN incorrect",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.show();
+        prepareDialogButtons(dialog, field);
+    }
+
+    /** Confirmation quitter racine (1.6.41), Non par défaut, D-pad. */
+    private void confirmQuit() {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Quitter l'application ?")
+                .setMessage("Veux-tu quitter Donbonbon TV ?")
+                .setPositiveButton("Oui", (d, w) -> {
+                    stopPreview();
+                    finishAffinity();
+                })
+                .setNegativeButton("Non", null)
+                .create();
+        dialog.show();
+        // Focus initial sur Non (choix sûr), gauche/droite D-pad
+        // bascule Oui/Non explicitement.
+        prepareDialogButtons(dialog,
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE));
+        dialog.setOnKeyListener((d, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return false;
+            }
+            Button oui = dialog.getButton(
+                    AlertDialog.BUTTON_POSITIVE);
+            Button non = dialog.getButton(
+                    AlertDialog.BUTTON_NEGATIVE);
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                Button target = oui != null && oui.hasFocus()
+                        ? non : oui;
+                if (target != null) target.requestFocus();
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void recordZap(Channel channel) {
+        if (store == null || channel == null || channel.vod
+                || channel.series || channel.transientPlayback) {
+            return;
+        }
+        store.setListPref("zap_history", TvFeatures.pushZap(
+                store.listPref("zap_history"), channel.key()));
+    }
+
+    /** Ouvre une chaîne/film/série depuis guide/recherche/historique. */
+    private void openChannel1641(Channel channel) {
+        if (channel == null) return;
+        if (!checkParental(channel,
+                () -> openChannel1641(channel))) return;
+        if (channel.vod || Library.isSeriesContainer(channel)) {
+            showTitleDetail(channel);
+            return;
+        }
+        if (stalkerUnresolved(channel)) {
+            resolveStalkerThen(channel,
+                    () -> openChannel1641(channel));
+            return;
+        }
+        if (!playableUrl(channel.url)) {
+            showErrorDialog("Flux indisponible",
+                    "« " + channel.name + " » n'a pas de lien "
+                            + "de lecture utilisable dans ta source.");
+            return;
+        }
+        stopPreview();
+        java.util.List<Channel> playlist = new ArrayList<>();
+        for (Channel c : live) {
+            if (!TvFeatures.isHidden(c.group, hiddenGroups())) {
+                playlist.add(c);
+            }
+        }
+        int index = playlist.indexOf(channel);
+        if (index < 0) {
+            playlist = new ArrayList<>(
+                    java.util.Collections.singletonList(channel));
+            index = 0;
+        }
+        PlaylistHolder.parentChannel = null;
+        PlaylistHolder.source = active;
+        PlaylistHolder.channels = playlist;
+        PlaylistHolder.index = index;
+        store.addRecent(channel);
+        recordZap(channel);
+        cancelCatalogLoadForPlayback();
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    private void goPreviousChannel() {
+        if (store == null) return;
+        String current = previewChannel == null
+                ? "" : previewChannel.key();
+        String key = TvFeatures.previousZapKey(
+                store.listPref("zap_history"), current);
+        Channel target = key.isEmpty() ? null
+                : channelByKey.get(key);
+        if (target == null) {
+            Toast.makeText(this,
+                    "Aucune chaîne précédente dans l'historique",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        openChannel1641(target);
+    }
+
+    private void showZapHistoryDialog() {
+        java.util.List<Channel> channels = new ArrayList<>();
+        if (store != null) {
+            for (String key : store.listPref("zap_history")) {
+                Channel c = channelByKey.get(key);
+                if (c != null && !channels.contains(c)) {
+                    channels.add(c);
+                }
+            }
+        }
+        if (channels.isEmpty()) {
+            showErrorDialog("Historique de zapping",
+                    "Aucune chaîne regardée pour l'instant "
+                            + "dans cette source.");
+            return;
+        }
+        String[] labels = new String[channels.size()];
+        for (int i = 0; i < channels.size(); i++) {
+            Channel c = channels.get(i);
+            labels[i] = (i == 0 ? "▶ " : "↺ ") + c.name
+                    + (c.group == null || c.group.isEmpty()
+                            ? "" : "  •  " + c.group);
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Historique de zapping")
+                .setItems(labels, (d, which) ->
+                        openChannel1641(channels.get(which)))
+                .setNegativeButton("Fermer", null));
+    }
+
+    // ---- Guide TV ----
+
+    private String programmeTimeLabel(Epg.Programme p) {
+        int offset = store.intPref("epg_offset_min", 0);
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat("EEE dd/MM HH:mm",
+                        java.util.Locale.FRENCH);
+        String start = fmt.format(new java.util.Date(
+                TvFeatures.shiftedMs(p.start, offset)));
+        String stop = p.stop > p.start
+                ? "–" + new java.text.SimpleDateFormat("HH:mm",
+                        java.util.Locale.FRENCH).format(
+                        new java.util.Date(TvFeatures.shiftedMs(
+                                p.stop, offset)))
+                : "";
+        return start + stop;
+    }
+
+    /**
+     * Grille guide légère : fenêtre bornée de chaînes
+     * (catégorie Direct courante si active), programme en
+     * cours + suivant par ligne, OK = guide 1 chaîne
+     * (passé catchup, en cours redémarrage, futur rappel).
+     * Données EPG déjà chargées, aucun scan bloquant.
+     */
+    private void showGuideDialog() {
+        checkWatchlistReminders();
+        if (live.isEmpty()) {
+            showErrorDialog("Guide TV",
+                    "Aucune chaîne chargée pour l'instant.");
+            return;
+        }
+        java.util.List<Channel> channels = new ArrayList<>();
+        for (Channel c : live) {
+            if (TvFeatures.isHidden(c.group, hiddenGroups())) {
+                continue;
+            }
+            if ("direct".equals(tab) && !category.isEmpty()
+                    && !category.equals(
+                            c.group == null ? "" : c.group.trim())) {
+                continue;
+            }
+            channels.add(c);
+        }
+        if (channels.isEmpty()) channels = new ArrayList<>(live);
+        int focus = guideWindowStart >= 0 ? guideWindowStart
+                : previewChannel == null
+                        ? 0 : Math.max(0,
+                                channels.indexOf(previewChannel));
+        int[] window = TvFeatures.guideWindow(channels.size(),
+                focus, TvFeatures.GUIDE_CHANNEL_WINDOW);
+        // guideWindow centre : recaler sur le début demandé
+        // pour la pagination Suivantes/Précédentes.
+        if (guideWindowStart >= 0) {
+            int start = Math.max(0, Math.min(
+                    Math.max(0, channels.size()
+                            - TvFeatures.GUIDE_CHANNEL_WINDOW),
+                    guideWindowStart));
+            window = new int[]{start, Math.min(channels.size(),
+                    start + TvFeatures.GUIDE_CHANNEL_WINDOW)};
+        }
+        final int[] guideWindow = window;
+        final int guideTotal = channels.size();
+        java.util.List<Channel> shown = new ArrayList<>(
+                channels.subList(window[0], window[1]));
+        String[] labels = new String[shown.size()];
+        for (int i = 0; i < shown.size(); i++) {
+            Channel c = shown.get(i);
+            String nowNext = epg == null ? ""
+                    : epg.nowNext(c.tvgId);
+            labels[i] = (isChannelLocked(c) ? "🔒 " : "")
+                    + c.name
+                    + (nowNext.isEmpty()
+                            ? "\nGuide indisponible pour cette chaîne"
+                            : "\n" + nowNext);
+        }
+        String title = "Guide TV"
+                + (epg == null || epg.isEmpty()
+                        ? " (guide non chargé)" : "")
+                + " — " + (guideWindow[0] + 1) + "–" + guideWindow[1]
+                + " / " + guideTotal;
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(labels, (d, which) ->
+                        showChannelGuide(shown.get(which)))
+                .setNeutralButton("Décalage…",
+                        (d, w) -> showEpgOffsetDialog())
+                .setPositiveButton(guideWindow[1] < guideTotal
+                                ? "Chaînes suivantes ▶"
+                                : guideWindow[0] > 0
+                                        ? "◀ Chaînes précédentes"
+                                        : "Fermer",
+                        (d, w) -> {
+                            if (guideWindow[1] < guideTotal) {
+                                guideWindowStart = guideWindow[1];
+                                showGuideDialog();
+                            } else if (guideWindow[0] > 0) {
+                                guideWindowStart = Math.max(0,
+                                        guideWindow[0]
+                                                - TvFeatures
+                                                        .GUIDE_CHANNEL_WINDOW);
+                                showGuideDialog();
+                            }
+                        })
+                .setNegativeButton("Fermer", (d, w) ->
+                        guideWindowStart = -1));
+    }
+
+    /** Guide 1 chaîne : passé/en cours/futur, actions selon état. */
+    private void showChannelGuide(Channel channel) {
+        java.util.List<Epg.Programme> programmes = epg == null
+                ? new ArrayList<>() : epg.programmes(channel.tvgId);
+        long now = System.currentTimeMillis();
+        // Fenêtre utile : 24 derniers passés + en cours + futurs.
+        java.util.List<Epg.Programme> shown = new ArrayList<>();
+        for (Epg.Programme p : programmes) {
+            if (p.stop == 0 || p.stop > now - 24L * 3600_000L) {
+                shown.add(p);
+            }
+        }
+        if (shown.size() > 60) {
+            shown = new ArrayList<>(shown.subList(
+                    shown.size() - 60, shown.size()));
+        }
+        if (shown.isEmpty()) {
+            showItemsDialog(new AlertDialog.Builder(this)
+                    .setTitle("Guide — " + channel.name)
+                    .setMessage("Aucun programme dans le guide "
+                            + "pour cette chaîne (guide absent, "
+                            + "en chargement, ou identifiant "
+                            + "de chaîne non reconnu).")
+                    .setPositiveButton("Lire la chaîne",
+                            (d, w) -> openChannel1641(channel))
+                    .setNegativeButton("Fermer", null));
+            return;
+        }
+        final java.util.List<Epg.Programme> list = shown;
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            Epg.Programme p = list.get(i);
+            TvFeatures.ProgrammeState state =
+                    TvFeatures.programmeState(p.start, p.stop, now);
+            String icon = state == TvFeatures.ProgrammeState.CURRENT
+                    ? "▶ " : state == TvFeatures.ProgrammeState.PAST
+                            ? "↺ " : "🔔 ";
+            labels[i] = icon + programmeTimeLabel(p)
+                    + " — " + p.title;
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Guide — " + channel.name)
+                .setItems(labels, (d, which) ->
+                        onGuideProgramme(channel, list.get(which)))
+                .setPositiveButton("Lire la chaîne",
+                        (d, w) -> openChannel1641(channel))
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void onGuideProgramme(Channel channel,
+                                  Epg.Programme programme) {
+        long now = System.currentTimeMillis();
+        TvFeatures.ProgrammeState state = TvFeatures.programmeState(
+                programme.start, programme.stop, now);
+        long duration = programme.stop > programme.start
+                ? programme.stop - programme.start : 3600_000L;
+        if (state == TvFeatures.ProgrammeState.FUTURE) {
+            addWatchlist(channel, programme);
+            return;
+        }
+        if (!checkParental(channel,
+                () -> onGuideProgramme(channel, programme))) {
+            return;
+        }
+        if (state == TvFeatures.ProgrammeState.CURRENT) {
+            java.util.List<String> labels = new ArrayList<>();
+            java.util.List<Runnable> actions = new ArrayList<>();
+            labels.add("▶ Lire en direct");
+            actions.add(() -> openChannel1641(channel));
+            if (TvFeatures.canRestart(channel.hasReplay(),
+                    programme.start, programme.stop, now)) {
+                labels.add("↺ Redémarrer le programme (replay)");
+                actions.add(() -> playCatchup(channel,
+                        programme.title + " (redémarrage)",
+                        programme.start, duration));
+            }
+            labels.add("🔔 Rappeler / watchlist");
+            actions.add(() -> addWatchlist(channel, programme));
+            showItemsDialog(new AlertDialog.Builder(this)
+                    .setTitle(programme.title)
+                    .setItems(labels.toArray(new String[0]),
+                            (d, which) -> actions.get(which).run())
+                    .setNegativeButton("Fermer", null));
+            return;
+        }
+        // Passé : catchup si le fournisseur le propose.
+        if (TvFeatures.canCatchup(channel.hasReplay(),
+                channel.replayDays(), programme.start, now)) {
+            playCatchup(channel, programme.title + " (replay)",
+                    programme.start, duration);
+        } else {
+            showErrorDialog("Replay",
+                    "Le replay n'est pas proposé pour ce "
+                            + "programme par ta source (archive "
+                            + "absente ou programme trop ancien).");
+        }
+    }
+
+    private void showEpgOffsetDialog() {
+        java.util.List<Integer> offsets = new ArrayList<>();
+        for (int m = -360; m <= 360; m += 30) offsets.add(m);
+        int current = TvFeatures.clampEpgOffsetMinutes(
+                store.intPref("epg_offset_min", 0));
+        String[] labels = new String[offsets.size()];
+        for (int i = 0; i < offsets.size(); i++) {
+            int m = offsets.get(i);
+            labels[i] = (m == current ? "✓ " : "")
+                    + (m == 0 ? "Aucun décalage"
+                            : (m > 0 ? "+" : "") + (m / 60) + " h"
+                                    + (m % 60 == 0 ? ""
+                                            : " " + Math.abs(m % 60)
+                                                    + " min"));
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Décalage horaire EPG (affichage)")
+                .setItems(labels, (d, which) -> {
+                    store.setIntPref("epg_offset_min",
+                            offsets.get(which));
+                    Toast.makeText(this,
+                            "Décalage EPG : " + epgOffsetLabel(),
+                            Toast.LENGTH_SHORT).show();
+                    showGuideDialog();
+                })
+                .setNegativeButton("Fermer", null));
+    }
+
+    // ---- Recherche universelle ----
+
+    private void showUniversalSearchDialog() {
+        java.util.List<String> history = store == null
+                ? new ArrayList<>()
+                : store.listPref("search_history");
+        java.util.List<String> labels = new ArrayList<>();
+        labels.add("🔍 Nouvelle recherche…");
+        for (String h : history) labels.add("◷ " + h);
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Recherche universelle (source active)")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> {
+                            if (which == 0) {
+                                promptUniversalSearch("");
+                            } else {
+                                runUniversalSearch(
+                                        history.get(which - 1));
+                            }
+                        })
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void promptUniversalSearch(String initial) {
+        EditText field = makeField(
+                "Chaîne, film, série ou programme…", false);
+        field.setText(initial);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeLabel(
+                "Source active seulement, aucun réseau : "
+                        + "chaînes, films, séries et programmes "
+                        + "du guide déjà chargé.", 14, MUTED));
+        box.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Recherche universelle")
+                .setView(box)
+                .setPositiveButton("Rechercher", (d, w) ->
+                        runUniversalSearch(
+                                field.getText().toString()))
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.show();
+        prepareDialogButtons(dialog, field);
+    }
+
+    private void runUniversalSearch(String rawQuery) {
+        String q = rawQuery == null ? "" : rawQuery.trim();
+        if (q.length() < 2) {
+            Toast.makeText(this,
+                    "Saisis au moins 2 caractères",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        store.setListPref("search_history",
+                TvFeatures.addSearchHistory(
+                        store.listPref("search_history"), q));
+        java.util.List<Channel> liveCopy = new ArrayList<>(live);
+        java.util.List<Channel> vodCopy = new ArrayList<>(vod);
+        java.util.List<Channel> seriesCopy = new ArrayList<>(series);
+        Epg epgCopy = epg;
+        executeListIo(() -> {
+            java.util.List<TvFeatures.SearchHit> hits =
+                    TvFeatures.universalSearch(q, liveCopy, vodCopy,
+                            seriesCopy, epgCopy);
+            runOnUiThread(() -> showUniversalResults(q, hits));
+        });
+    }
+
+    private void showUniversalResults(
+            String q, java.util.List<TvFeatures.SearchHit> hits) {
+        if (hits.isEmpty()) {
+            showErrorDialog("Recherche universelle",
+                    "Aucun résultat pour « " + q + " » dans la "
+                            + "source active (catalogue/guide "
+                            + "chargés).");
+            return;
+        }
+        String[] labels = new String[hits.size()];
+        for (int i = 0; i < hits.size(); i++) {
+            labels[i] = hits.get(i).label();
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Résultats — " + q)
+                .setItems(labels, (d, which) -> {
+                    TvFeatures.SearchHit hit = hits.get(which);
+                    if (!hit.programmeTitle.isEmpty()) {
+                        showChannelGuide(hit.channel);
+                    } else {
+                        openChannel1641(hit.channel);
                     }
                 })
                 .setNegativeButton("Fermer", null));
+    }
+
+    // ---- Groupes épinglés/masqués/verrouillés ----
+
+    private java.util.List<String> allDirectGroups() {
+        java.util.LinkedHashSet<String> groups =
+                new java.util.LinkedHashSet<>();
+        for (Channel c : live) {
+            if (c.group != null && !c.group.trim().isEmpty()) {
+                groups.add(c.group.trim());
+            }
+        }
+        for (String g : liveCategories.values()) {
+            if (g != null && !g.trim().isEmpty()) groups.add(g.trim());
+        }
+        return new ArrayList<>(groups);
+    }
+
+    private void showGroupsDialog() {
+        java.util.List<String> groups = allDirectGroups();
+        if (groups.isEmpty()) {
+            showErrorDialog("Groupes Direct",
+                    "Aucune catégorie Direct chargée pour "
+                            + "l'instant. Actualise la source, "
+                            + "puis réessaie.");
+            return;
+        }
+        java.util.List<String> pinned = pinnedGroups();
+        java.util.Set<String> hidden = hiddenGroups();
+        java.util.Set<String> locked = lockedGroups();
+        String[] labels = new String[groups.size()];
+        for (int i = 0; i < groups.size(); i++) {
+            String g = groups.get(i);
+            labels[i] = (pinned.contains(g) ? "📌 " : "")
+                    + (hidden.contains(g) ? "🙈 " : "")
+                    + (locked.contains(g) ? "🔒 " : "") + g;
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Groupes Direct (📌 épinglé, 🙈 masqué, 🔒 verrouillé)")
+                .setItems(labels, (d, which) ->
+                        showGroupActions(groups.get(which)))
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void showGroupActions(String group) {
+        java.util.List<String> pinned = pinnedGroups();
+        java.util.Set<String> hidden = hiddenGroups();
+        java.util.Set<String> locked = lockedGroups();
+        String[] labels = {
+                pinned.contains(group)
+                        ? "Retirer l'épingle" : "📌 Épingler en haut",
+                hidden.contains(group)
+                        ? "Afficher ce groupe" : "🙈 Masquer ce groupe",
+                locked.contains(group)
+                        ? "Déverrouiller (PIN)"
+                        : "🔒 Verrouiller par PIN",
+                "Ouvrir cette catégorie"};
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle(group)
+                .setItems(labels, (d, which) -> {
+                    if (which == 0) {
+                        if (pinned.contains(group)) {
+                            pinned.remove(group);
+                        } else {
+                            pinned.add(0, group);
+                        }
+                        store.setListPref("pinned_groups", pinned);
+                        afterGroupsChanged();
+                    } else if (which == 1) {
+                        if (hidden.contains(group)) {
+                            hidden.remove(group);
+                        } else {
+                            hidden.add(group);
+                            if (group.equals(category)) category = "";
+                        }
+                        store.setListPref("hidden_groups",
+                                new ArrayList<>(hidden));
+                        afterGroupsChanged();
+                    } else if (which == 2) {
+                        toggleGroupLock(group);
+                    } else {
+                        tab = "direct";
+                        category = group;
+                        updateTabStyles();
+                        refreshCategories();
+                        refreshList();
+                    }
+                })
+                .setNegativeButton("Retour", (d, w) -> showGroupsDialog()));
+    }
+
+    private void afterGroupsChanged() {
+        // Invalide le cache catégories + reliste Direct.
+        cachedCategoryItems = null;
+        appliedCategoryItems = null;
+        refreshCategories();
+        refreshList();
+        showGroupsDialog();
+    }
+
+    private void toggleGroupLock(String group) {
+        if (store.stringPref("pin_hash", "").isEmpty()) {
+            showErrorDialog("Contrôle parental",
+                    "Définis d'abord un PIN dans Paramètres > "
+                            + "Contrôle parental.");
+            return;
+        }
+        Runnable toggle = () -> {
+            java.util.Set<String> locked = lockedGroups();
+            if (locked.contains(group)) locked.remove(group);
+            else locked.add(group);
+            store.setListPref("locked_groups",
+                    new ArrayList<>(locked));
+            parentalUnlockedSession = false;
+            afterGroupsChanged();
+        };
+        if (parentalUnlockedSession) {
+            toggle.run();
+        } else {
+            promptPin("🔒 Contrôle parental",
+                    "Saisis le PIN pour modifier le verrouillage.",
+                    () -> {
+                        parentalUnlockedSession = true;
+                        toggle.run();
+                    });
+        }
+    }
+
+    // ---- Contrôle parental ----
+
+    private void showParentalDialog() {
+        boolean hasPin = !store.stringPref("pin_hash", "").isEmpty();
+        Channel selected = previewChannel;
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add(hasPin ? "Changer le PIN" : "Définir un PIN");
+        actions.add(this::promptSetPin);
+        if (hasPin) {
+            labels.add("Supprimer le PIN et les verrous");
+            actions.add(this::promptRemovePin);
+            labels.add(parentalUnlockedSession
+                    ? "Verrouiller la session maintenant"
+                    : "Déverrouiller pour cette session");
+            actions.add(() -> {
+                if (parentalUnlockedSession) {
+                    parentalUnlockedSession = false;
+                    stopPreview();
+                    refreshList();
+                    showParentalDialog();
+                } else {
+                    promptPin("🔒 Contrôle parental",
+                            "Saisis le PIN.", () -> {
+                                parentalUnlockedSession = true;
+                                showParentalDialog();
+                            });
+                }
+            });
+        }
+        if (selected != null) {
+            boolean locked = lockedChannelKeys()
+                    .contains(selected.key());
+            labels.add((locked ? "Déverrouiller la chaîne : "
+                    : "🔒 Verrouiller la chaîne : ") + selected.name);
+            actions.add(() -> toggleChannelLock(selected));
+        }
+        labels.add("Verrouiller / masquer / épingler un groupe…");
+        actions.add(this::showGroupsDialog);
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Contrôle parental")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void promptSetPin() {
+        boolean hasPin = !store.stringPref("pin_hash", "").isEmpty();
+        Runnable askNew = () -> {
+            EditText field = makeField("Nouveau PIN (4 à 8 chiffres)",
+                    true);
+            field.setInputType(InputType.TYPE_CLASS_NUMBER
+                    | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(20), dp(8), dp(20), dp(8));
+            box.addView(makeLabel(
+                    "Le PIN est stocké haché et salé, jamais en clair.",
+                    14, MUTED));
+            box.addView(field);
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle("PIN parental")
+                    .setView(box)
+                    .setPositiveButton("Enregistrer", (d, w) -> {
+                        String pin = field.getText().toString().trim();
+                        if (!TvFeatures.validPinFormat(pin)) {
+                            Toast.makeText(this,
+                                    "PIN invalide (4 à 8 chiffres)",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String salt = TvFeatures.newSalt();
+                        store.setStringPref("pin_salt", salt);
+                        store.setStringPref("pin_hash",
+                                TvFeatures.pinHash(salt, pin));
+                        parentalUnlockedSession = true;
+                        Toast.makeText(this, "PIN enregistré",
+                                Toast.LENGTH_SHORT).show();
+                        showParentalDialog();
+                    })
+                    .setNegativeButton("Annuler", null)
+                    .create();
+            dialog.show();
+            prepareDialogButtons(dialog, field);
+        };
+        if (hasPin && !parentalUnlockedSession) {
+            promptPin("🔒 Contrôle parental",
+                    "Saisis le PIN actuel.", () -> {
+                        parentalUnlockedSession = true;
+                        askNew.run();
+                    });
+        } else {
+            askNew.run();
+        }
+    }
+
+    private void promptRemovePin() {
+        Runnable remove = () -> {
+            store.setStringPref("pin_salt", "");
+            store.setStringPref("pin_hash", "");
+            store.setListPref("locked_groups", new ArrayList<>());
+            store.setListPref("locked_channels", new ArrayList<>());
+            parentalUnlockedSession = false;
+            Toast.makeText(this, "PIN et verrous supprimés",
+                    Toast.LENGTH_SHORT).show();
+            refreshList();
+        };
+        if (parentalUnlockedSession) {
+            remove.run();
+        } else {
+            promptPin("🔒 Contrôle parental",
+                    "Saisis le PIN pour tout déverrouiller.",
+                    remove);
+        }
+    }
+
+    private void toggleChannelLock(Channel channel) {
+        if (store.stringPref("pin_hash", "").isEmpty()) {
+            showErrorDialog("Contrôle parental",
+                    "Définis d'abord un PIN.");
+            return;
+        }
+        Runnable toggle = () -> {
+            java.util.Set<String> locked = lockedChannelKeys();
+            if (locked.contains(channel.key())) {
+                locked.remove(channel.key());
+            } else {
+                locked.add(channel.key());
+            }
+            store.setListPref("locked_channels",
+                    new ArrayList<>(locked));
+            parentalUnlockedSession = false;
+            stopPreview();
+            refreshList();
+            Toast.makeText(this,
+                    "Verrouillage mis à jour : " + channel.name,
+                    Toast.LENGTH_SHORT).show();
+        };
+        if (parentalUnlockedSession) {
+            toggle.run();
+        } else {
+            promptPin("🔒 Contrôle parental",
+                    "Saisis le PIN pour modifier le verrouillage.",
+                    () -> {
+                        parentalUnlockedSession = true;
+                        toggle.run();
+                    });
+        }
+    }
+
+    // ---- Watchlist / rappels ----
+
+    private void addWatchlist(Channel channel,
+                              Epg.Programme programme) {
+        java.util.List<String> entries =
+                store.listPref("watchlist");
+        String entry = TvFeatures.watchlistEntry(channel.key(),
+                channel.name, programme.title, programme.start);
+        entries.remove(entry);
+        entries.add(0, entry);
+        while (entries.size() > TvFeatures.MAX_WATCHLIST) {
+            entries.remove(entries.size() - 1);
+        }
+        store.setListPref("watchlist", entries);
+        Toast.makeText(this,
+                "🔔 Watchlist : " + programme.title
+                        + " (" + channel.name + ")",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void showWatchlistDialog() {
+        java.util.List<String> entries =
+                store.listPref("watchlist");
+        if (entries.isEmpty()) {
+            showErrorDialog("Watchlist",
+                    "Aucun programme suivi. Dans le Guide TV, "
+                            + "choisis un programme futur pour "
+                            + "l'ajouter avec un rappel local.");
+            return;
+        }
+        String[] labels = new String[entries.size()];
+        for (int i = 0; i < entries.size(); i++) {
+            String[] parts = TvFeatures.parseWatchlistEntry(
+                    entries.get(i));
+            labels[i] = parts == null ? entries.get(i)
+                    : "🔔 " + parts[2] + "\n" + parts[1] + " — "
+                            + new java.text.SimpleDateFormat(
+                                    "EEE dd/MM HH:mm",
+                                    java.util.Locale.FRENCH).format(
+                                    new java.util.Date(
+                                            parseLongSafe(parts[3])));
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Watchlist et rappels")
+                .setItems(labels, (d, which) -> {
+                    String[] parts = TvFeatures.parseWatchlistEntry(
+                            entries.get(which));
+                    Channel channel = parts == null ? null
+                            : channelByKey.get(parts[0]);
+                    java.util.List<String> actions = new ArrayList<>();
+                    if (channel != null) {
+                        actions.add("Ouvrir la chaîne");
+                        actions.add("Guide de la chaîne");
+                    }
+                    actions.add("Retirer de la watchlist");
+                    showItemsDialog(new AlertDialog.Builder(this)
+                            .setTitle(parts == null ? "Programme"
+                                    : parts[2])
+                            .setItems(actions.toArray(new String[0]),
+                                    (dd, w) -> {
+                                        String action = actions.get(w);
+                                        if ("Ouvrir la chaîne"
+                                                .equals(action)) {
+                                            openChannel1641(channel);
+                                        } else if ("Guide de la chaîne"
+                                                .equals(action)) {
+                                            showChannelGuide(channel);
+                                        } else {
+                                            entries.remove(which);
+                                            store.setListPref(
+                                                    "watchlist", entries);
+                                            showWatchlistDialog();
+                                        }
+                                    })
+                            .setNegativeButton("Fermer", null));
+                })
+                .setNegativeButton("Fermer", null));
+    }
+
+    private static long parseLongSafe(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** Rappels locaux : à l'ouverture/retour, programme < 10 min. */
+    private void checkWatchlistReminders() {
+        if (store == null) return;
+        try {
+            long now = System.currentTimeMillis();
+            for (String entry : store.listPref("watchlist")) {
+                String[] parts = TvFeatures.parseWatchlistEntry(entry);
+                if (parts == null) continue;
+                long start = parseLongSafe(parts[3]);
+                if (TvFeatures.reminderDue(start, now, 10 * 60_000L)
+                        && remindersShown.add(entry)) {
+                    Toast.makeText(this,
+                            "🔔 Bientôt : " + parts[2]
+                                    + " sur " + parts[1],
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Rappel best-effort, jamais bloquant.
+        }
+    }
+
+    // ---- Thèmes ----
+
+    private void showThemeDialog() {
+        int current = TvFeatures.clampTheme(
+                store.intPref("theme", 0));
+        String[] labels = new String[TvFeatures.THEME_NAMES.length];
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == current ? "✓ " : "")
+                    + TvFeatures.THEME_NAMES[i];
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Thème couleur (fond noir premium)")
+                .setItems(labels, (d, which) -> {
+                    store.setIntPref("theme", which);
+                    ACCENT = TvFeatures.themeAccent(which);
+                    AMBER = TvFeatures.themeAmber(which);
+                    Toast.makeText(this,
+                            "Thème : " + TvFeatures.THEME_NAMES[which],
+                            Toast.LENGTH_SHORT).show();
+                    if (!loadGate.isBlocking()) recreate();
+                })
+                .setNegativeButton("Fermer", null));
+    }
+
+    // ---- Sauvegarde / restauration chiffrées ----
+
+    private String buildBackupPayload() throws Exception {
+        org.json.JSONObject root = new org.json.JSONObject();
+        root.put("app", "donbonbon-tv");
+        root.put("version", 1);
+        root.put("createdMs", System.currentTimeMillis());
+        root.put("sources", new org.json.JSONArray(
+                store.sourcesJson()));
+        root.put("favorites", new org.json.JSONArray(
+                store.favoritesJson()));
+        root.put("recents", new org.json.JSONArray(
+                store.recentsJson()));
+        root.put("activeSourceId", store.activeSourceId());
+        org.json.JSONObject settings = new org.json.JSONObject();
+        settings.put("theme", store.intPref("theme", 0));
+        settings.put("epgOffsetMin",
+                store.intPref("epg_offset_min", 0));
+        settings.put("previewEnabled",
+                store.previewEnabled() == null
+                        ? org.json.JSONObject.NULL
+                        : store.previewEnabled());
+        settings.put("sortFilms", store.catalogSort("films"));
+        settings.put("sortSeries", store.catalogSort("series"));
+        settings.put("yearFilms", store.catalogYear("films"));
+        settings.put("yearSeries", store.catalogYear("series"));
+        settings.put("pinSalt", store.stringPref("pin_salt", ""));
+        settings.put("pinHash", store.stringPref("pin_hash", ""));
+        String[] listKeys = {"pinned_groups", "hidden_groups",
+                "locked_groups", "locked_channels",
+                "search_history", "zap_history", "watchlist"};
+        for (String key : listKeys) {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (String v : store.listPref(key)) arr.put(v);
+            settings.put(key, arr);
+        }
+        root.put("settings", settings);
+        return root.toString();
+    }
+
+    private void showBackupDialog() {
+        EditText field = makeField(
+                "Mot de passe de sauvegarde (6 min)", true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeLabel(
+                "Sources, favoris, récents et réglages seront "
+                        + "chiffrés (AES-GCM) avec ce mot de passe. "
+                        + "Aucun identifiant en clair dans le "
+                        + "fichier. Garde le mot de passe : sans "
+                        + "lui, la sauvegarde est illisible.", 14, TEXT));
+        box.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Sauvegarde chiffrée")
+                .setView(box)
+                .setPositiveButton("Chiffrer et enregistrer…",
+                        (d, w) -> {
+                            String password = field.getText()
+                                    .toString();
+                            executeIo(() -> {
+                                try {
+                                    String encrypted =
+                                            TvFeatures.encryptBackup(
+                                                    buildBackupPayload(),
+                                                    password);
+                                    runOnUiThread(() -> {
+                                        pendingBackupEncrypted =
+                                                encrypted;
+                                        launchBackupSavePicker();
+                                    });
+                                } catch (Exception e) {
+                                    runOnUiThread(() -> showErrorDialog(
+                                            "Sauvegarde impossible",
+                                            e.getMessage() == null
+                                                    ? "Échec du chiffrement."
+                                                    : e.getMessage()));
+                                }
+                            });
+                        })
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.show();
+        prepareDialogButtons(dialog, field);
+    }
+
+    private void launchBackupSavePicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.setType("application/octet-stream");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.putExtra(Intent.EXTRA_TITLE,
+                    "donbonbon-sauvegarde.dbb");
+            startActivityForResult(intent, REQ_BACKUP_SAVE);
+        } catch (Exception e) {
+            // Boîtier sans sélecteur système : dossier externe app.
+            writeBackupToAppStorage();
+        }
+    }
+
+    private void writeBackupToAppStorage() {
+        executeIo(() -> {
+            try {
+                java.io.File dir = getExternalFilesDir(null);
+                if (dir == null) dir = getFilesDir();
+                java.io.File file = new java.io.File(dir,
+                        "donbonbon-sauvegarde.dbb");
+                try (java.io.FileOutputStream out =
+                             new java.io.FileOutputStream(file)) {
+                    out.write(pendingBackupEncrypted.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+                }
+                String path = file.getAbsolutePath();
+                runOnUiThread(() -> showErrorDialog(
+                        "Sauvegarde enregistrée",
+                        "Fichier chiffré enregistré :\n" + path));
+            } catch (Exception e) {
+                runOnUiThread(() -> showErrorDialog(
+                        "Sauvegarde impossible",
+                        "Écriture du fichier impossible sur cet "
+                                + "appareil."));
+            }
+        });
+    }
+
+    private void showRestoreDialog() {
+        executeIo(() -> {
+            java.util.List<java.io.File> files = scanStorageFiles(
+                    new String[]{"donbonbon-sauvegarde.dbb"},
+                    new String[]{".dbb"});
+            runOnUiThread(() -> showStorageFilePicker(
+                    "Restaurer une sauvegarde",
+                    "Aucune sauvegarde .dbb détectée sur la clé "
+                            + "USB ou le stockage. Branche la clé "
+                            + "avec donbonbon-sauvegarde.dbb à la "
+                            + "racine, puis « Réessayer », ou "
+                            + "choisis le fichier manuellement.",
+                    files, REQ_BACKUP_OPEN,
+                    this::showRestoreDialog,
+                    file -> executeIo(() -> {
+                        try {
+                            String content = readStorageFile(
+                                    file, 20_000_000);
+                            runOnUiThread(() ->
+                                    promptRestorePassword(content));
+                        } catch (Exception e) {
+                            runOnUiThread(() -> showErrorDialog(
+                                    "Restauration impossible",
+                                    "Fichier illisible ou trop "
+                                            + "volumineux."));
+                        }
+                    })));
+        });
+    }
+
+    private void promptRestorePassword(String encrypted) {
+        pendingRestoreEncrypted = encrypted == null ? "" : encrypted;
+        EditText field = makeField("Mot de passe de la sauvegarde",
+                true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeLabel(
+                "La restauration remplace sources, favoris, "
+                        + "récents et réglages actuels.", 14, TEXT));
+        box.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Restaurer la sauvegarde")
+                .setView(box)
+                .setPositiveButton("Restaurer", (d, w) -> {
+                    String password = field.getText().toString();
+                    executeIo(() -> {
+                        try {
+                            String plain = TvFeatures.decryptBackup(
+                                    pendingRestoreEncrypted, password);
+                            runOnUiThread(() ->
+                                    applyBackupPayload(plain));
+                        } catch (Exception e) {
+                            runOnUiThread(() -> showErrorDialog(
+                                    "Restauration impossible",
+                                    "Mot de passe incorrect ou "
+                                            + "fichier endommagé."));
+                        }
+                    });
+                })
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.show();
+        prepareDialogButtons(dialog, field);
+    }
+
+    private void applyBackupPayload(String plain) {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(plain);
+            if (!"donbonbon-tv".equals(root.optString("app"))) {
+                throw new IllegalArgumentException("format");
+            }
+            org.json.JSONArray sourcesArr =
+                    root.optJSONArray("sources");
+            org.json.JSONArray favsArr =
+                    root.optJSONArray("favorites");
+            org.json.JSONArray recentsArr =
+                    root.optJSONArray("recents");
+            if (sourcesArr == null) {
+                throw new IllegalArgumentException("sources");
+            }
+            store.restoreJson(sourcesArr.toString(),
+                    favsArr == null ? "[]" : favsArr.toString(),
+                    recentsArr == null ? "[]" : recentsArr.toString());
+            String activeId = root.optString("activeSourceId", "");
+            if (!activeId.isEmpty()) store.setActiveSourceId(activeId);
+            org.json.JSONObject settings =
+                    root.optJSONObject("settings");
+            if (settings != null) {
+                store.setIntPref("theme", settings.optInt("theme", 0));
+                store.setIntPref("epg_offset_min",
+                        settings.optInt("epgOffsetMin", 0));
+                if (!settings.isNull("previewEnabled")) {
+                    store.setPreviewEnabled(
+                            settings.optBoolean("previewEnabled"));
+                }
+                store.setCatalogSort("films",
+                        settings.optString("sortFilms",
+                                CatalogFilter.SORT_RECENT));
+                store.setCatalogSort("series",
+                        settings.optString("sortSeries",
+                                CatalogFilter.SORT_RECENT));
+                store.setCatalogYear("films",
+                        settings.optInt("yearFilms",
+                                CatalogFilter.YEAR_ALL));
+                store.setCatalogYear("series",
+                        settings.optInt("yearSeries",
+                                CatalogFilter.YEAR_ALL));
+                store.setStringPref("pin_salt",
+                        settings.optString("pinSalt", ""));
+                store.setStringPref("pin_hash",
+                        settings.optString("pinHash", ""));
+                String[] listKeys = {"pinned_groups", "hidden_groups",
+                        "locked_groups", "locked_channels",
+                        "search_history", "zap_history", "watchlist"};
+                for (String key : listKeys) {
+                    org.json.JSONArray arr =
+                            settings.optJSONArray(key);
+                    java.util.List<String> values = new ArrayList<>();
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            values.add(arr.optString(i, ""));
+                        }
+                    }
+                    store.setListPref(key, values);
+                }
+            }
+            parentalUnlockedSession = false;
+            cachedCategoryItems = null;
+            appliedCategoryItems = null;
+            Toast.makeText(this, "Sauvegarde restaurée",
+                    Toast.LENGTH_LONG).show();
+            clearCatalogForSourceSwitch();
+            reloadSourcesAndLoad();
+        } catch (Exception e) {
+            showErrorDialog("Restauration impossible",
+                    "Contenu de sauvegarde invalide.");
+        }
+    }
+
+    private void showSettingsDialog() {
+        // 1.6.41 : réglages TV type MyTVOnline, tous locaux,
+        // aucun réseau, aucune reconnexion déclenchée ici.
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add(previewEnabled()
+                ? "◉ Aperçu des chaînes : activé"
+                : "○ Aperçu des chaînes : désactivé");
+        actions.add(() -> {
+            store.setPreviewEnabled(!previewEnabled());
+            stopPreview();
+            lastWideLayout = null;
+            refreshList();
+            showSettingsDialog();
+        });
+        labels.add("Guide TV (grille des programmes)");
+        actions.add(this::showGuideDialog);
+        labels.add("Recherche universelle (chaînes/films/séries/programmes)");
+        actions.add(this::showUniversalSearchDialog);
+        labels.add("Chaîne précédente / historique de zapping");
+        actions.add(this::showZapHistoryDialog);
+        labels.add("Groupes Direct : épingler / masquer");
+        actions.add(this::showGroupsDialog);
+        labels.add("Contrôle parental (PIN, chaînes/catégories)");
+        actions.add(this::showParentalDialog);
+        labels.add("Watchlist et rappels de programmes");
+        actions.add(this::showWatchlistDialog);
+        labels.add("Décalage horaire EPG : "
+                + epgOffsetLabel());
+        actions.add(this::showEpgOffsetDialog);
+        labels.add("Thème couleur : " + TvFeatures.THEME_NAMES[
+                TvFeatures.clampTheme(store.intPref("theme", 0))]);
+        actions.add(this::showThemeDialog);
+        labels.add("Sauvegarde chiffrée (fichier/USB)");
+        actions.add(this::showBackupDialog);
+        labels.add("Restaurer une sauvegarde chiffrée");
+        actions.add(this::showRestoreDialog);
+        labels.add("Réouverture : catalogue local, sans "
+                + "reconnexion automatique");
+        actions.add(() -> {
+            Toast.makeText(this,
+                    "À la réouverture, le catalogue "
+                            + "local s'affiche sans "
+                            + "reconnexion. Touche "
+                            + "Actualiser pour mettre "
+                            + "à jour depuis le serveur.",
+                    Toast.LENGTH_LONG).show();
+            showSettingsDialog();
+        });
+        labels.add("Confidentialité");
+        actions.add(this::showPrivacyDialog);
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Paramètres")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null));
+    }
+
+    private String epgOffsetLabel() {
+        int offset = TvFeatures.clampEpgOffsetMinutes(
+                store.intPref("epg_offset_min", 0));
+        if (offset == 0) return "aucun";
+        return (offset > 0 ? "+" : "") + (offset / 60) + " h"
+                + (offset % 60 == 0 ? ""
+                        : " " + Math.abs(offset % 60) + " min");
     }
 
     /**
@@ -2999,17 +4567,29 @@ public class MainActivity extends Activity {
                             || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
                 return super.dispatchKeyEvent(event);
             }
-            // D-pad vers les boutons de l'overlay depuis l'overlay.
-            if (focused == loadingOverlay
+            // D-pad vers les boutons de l'écran connexion
+            // (1.6.40) : depuis l'overlay ou si le focus est
+            // perdu/derrière, TOUTE flèche (et OK) atterrit
+            // sur un bouton — Journal, sans effet de bord —
+            // puis la grille explicite prend le relais.
+            if (!isLoadingButton(focused)
                     && (code == KeyEvent.KEYCODE_DPAD_DOWN
-                            || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                            || code == KeyEvent.KEYCODE_DPAD_UP
+                            || code == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            || code == KeyEvent.KEYCODE_DPAD_CENTER
+                            || code == KeyEvent.KEYCODE_ENTER
+                            || code == KeyEvent.KEYCODE_NUMPAD_ENTER)
                     && event.getAction() == KeyEvent.ACTION_DOWN) {
-                Button target = loadingCancelButton != null
-                        ? loadingCancelButton
-                        : loadingUpdateButton != null
-                                ? loadingUpdateButton
-                                : loadingSourcesButton;
-                if (target != null) target.requestFocus();
+                Button target = loadingJournalButton != null
+                        ? loadingJournalButton
+                        : loadingSourcesButton != null
+                                ? loadingSourcesButton
+                                : loadingCancelButton;
+                if (target != null) {
+                    target.requestFocus();
+                    target.post(target::requestFocus);
+                }
                 return true;
             }
             CatalogLoadGate.KeyAction action =
@@ -3119,6 +4699,50 @@ public class MainActivity extends Activity {
             togglePhoneSearch();
             return true;
         }
+        // Touche Guide télécommande (1.6.41).
+        if (keyCode == KeyEvent.KEYCODE_GUIDE
+                || keyCode == KeyEvent.KEYCODE_TV) {
+            showGuideDialog();
+            return true;
+        }
+        // Chaîne précédente télécommande (1.6.41).
+        if (keyCode == KeyEvent.KEYCODE_LAST_CHANNEL) {
+            goPreviousChannel();
+            return true;
+        }
+        // Retour racine (1.6.41) : filtres -> onglet -> confirmation.
+        if (keyCode == KeyEvent.KEYCODE_BACK
+                || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (getCurrentFocus() instanceof EditText
+                    && keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                return super.onKeyDown(keyCode, event);
+            }
+            TvFeatures.BackAction action = TvFeatures.backAction(
+                    tab, query, category, sideMenuOpen(),
+                    isPhoneLayout() && phoneSearchOpen);
+            switch (action) {
+                case CLOSE_MENU:
+                    closeSideMenu();
+                    return true;
+                case CLOSE_SEARCH:
+                    togglePhoneSearch();
+                    return true;
+                case CLEAR_FILTERS:
+                    category = "";
+                    query = "";
+                    if (searchField != null) searchField.setText("");
+                    displayLimit = PAGE_SIZE;
+                    refreshCategories();
+                    refreshList();
+                    return true;
+                case GO_DIRECT:
+                    selectTab("direct");
+                    return true;
+                default:
+                    confirmQuit();
+                    return true;
+            }
+        }
         return super.onKeyDown(keyCode, event);
     }
 
@@ -3131,12 +4755,13 @@ public class MainActivity extends Activity {
         loadingOverlay.setBackground(appBackground());
         loadingOverlay.setClickable(true);
         loadingOverlay.setFocusable(true);
+        loadingOverlay.setFocusableInTouchMode(true);
         loadingOverlay.setVisibility(View.GONE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setBackground(panelBackground(
-                0xFF263449, 0xFF121A28, LINE, 1, 20));
+                0xFF2E2114, 0xFF0D0A07, GOLD_LINE, 1, 24));
         box.setElevation(dp(8));
         box.setPadding(dp(32), dp(28), dp(32), dp(28));
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
@@ -3145,12 +4770,15 @@ public class MainActivity extends Activity {
         boxLp.gravity = Gravity.CENTER;
         boxLp.setMargins(dp(24), dp(24), dp(24), dp(24));
         box.setLayoutParams(boxLp);
-        loadingTitle = makeLabel("Chargement du catalogue…", 26, TEXT);
+        LinearLayout loadingBrand = brandHero(true);
+        loadingBrand.setGravity(Gravity.CENTER);
+        box.addView(loadingBrand);
+        loadingTitle = makeLabel("Chargement du catalogue…", 28, TEXT);
         loadingTitle.setTypeface(Typeface.DEFAULT_BOLD);
         loadingTitle.setGravity(Gravity.CENTER);
         box.addView(loadingTitle);
         loadingConnectionLabel = makeLabel(
-                "Étape 1/2 — Connexion au serveur", 15, TEXT);
+                "Étape 1/2 — Connexion au serveur", 15, AMBER);
         loadingConnectionLabel.setGravity(Gravity.CENTER);
         box.addView(loadingConnectionLabel);
         loadingConnectionBar = new ProgressBar(this, null,
@@ -3171,7 +4799,7 @@ public class MainActivity extends Activity {
         loadingConnectionBar.setLayoutParams(connBarLp);
         box.addView(loadingConnectionBar);
         loadingCatalogLabel = makeLabel(
-                "Étape 2/2 — Catalogue", 15, TEXT);
+                "Étape 2/2 — Catalogue", 15, AMBER);
         loadingCatalogLabel.setGravity(Gravity.CENTER);
         box.addView(loadingCatalogLabel);
         loadingBar = new ProgressBar(this, null,
@@ -3243,11 +4871,67 @@ public class MainActivity extends Activity {
         });
         loadingActionsBottom.addView(loadingCancelButton);
         box.addView(loadingActions);
+        wireLoadingFocus(loadingActionsTop, loadingActionsBottom);
         loadingOverlay.addView(box);
         root.addView(loadingOverlay,
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+
+    /**
+     * Grille D-pad explicite de l'écran connexion (1.6.40) :
+     * gauche/droite dans la rangée (borné), haut/bas entre
+     * rangées (colonne la plus proche). Avant : boutons non
+     * focusables en mode tactile et aucune navigation
+     * déclarée — souris obligatoire sur Formuler.
+     */
+    private void wireLoadingFocus(LinearLayout topRow,
+                                  LinearLayout bottomRow) {
+        List<List<Button>> rows = new ArrayList<>();
+        for (LinearLayout row : new LinearLayout[]{topRow, bottomRow}) {
+            List<Button> buttons = new ArrayList<>();
+            for (int i = 0; i < row.getChildCount(); i++) {
+                View child = row.getChildAt(i);
+                if (child instanceof Button) {
+                    Button b = (Button) child;
+                    if (b.getId() == View.NO_ID) {
+                        b.setId(View.generateViewId());
+                    }
+                    b.setFocusable(true);
+                    b.setFocusableInTouchMode(true);
+                    buttons.add(b);
+                }
+            }
+            if (!buttons.isEmpty()) rows.add(buttons);
+        }
+        for (int r = 0; r < rows.size(); r++) {
+            List<Button> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                Button b = row.get(i);
+                b.setNextFocusLeftId(row.get(
+                        Math.max(0, i - 1)).getId());
+                b.setNextFocusRightId(row.get(Math.min(
+                        row.size() - 1, i + 1)).getId());
+                List<Button> up = rows.get(Math.max(0, r - 1));
+                List<Button> down = rows.get(
+                        Math.min(rows.size() - 1, r + 1));
+                b.setNextFocusUpId(up.get(Math.min(
+                        i, up.size() - 1)).getId());
+                b.setNextFocusDownId(down.get(Math.min(
+                        i, down.size() - 1)).getId());
+                b.setNextFocusForwardId(b.getNextFocusRightId());
+            }
+        }
+    }
+
+    private boolean isLoadingButton(View v) {
+        return v != null && (v == loadingRescueButton
+                || v == loadingJournalButton
+                || v == loadingUpdateButton
+                || v == loadingSourcesButton
+                || v == loadingCancelButton);
     }
 
     /** Affiche/met à jour l'écran bloquant depuis la progression. */
@@ -3274,14 +4958,17 @@ public class MainActivity extends Activity {
             // Lecture du cache local (1.6.31) : phase distincte
             // de la connexion, budget propre, aucun réseau.
             loadingTitle.setText("Lecture du catalogue local…");
+            int overall = catalogProgress.overallPercent();
             if (loadingConnectionLabel != null) {
                 loadingConnectionLabel.setText(
-                        "Catalogue local — aucun réseau pour "
+                        "Catalogue local — " + overall
+                                + " % · aucun réseau pour "
                                 + "le moment");
                 loadingConnectionLabel.setTextColor(TEXT);
             }
             if (loadingConnectionBar != null) {
-                loadingConnectionBar.setIndeterminate(true);
+                loadingConnectionBar.setIndeterminate(false);
+                loadingConnectionBar.setProgress(overall);
                 loadingConnectionBar.setAlpha(1f);
             }
             if (loadingCatalogLabel != null) {
@@ -3289,7 +4976,8 @@ public class MainActivity extends Activity {
                         "Connexion ensuite, seulement si besoin");
                 loadingCatalogLabel.setTextColor(MUTED);
             }
-            loadingBar.setIndeterminate(true);
+            loadingBar.setIndeterminate(false);
+            loadingBar.setProgress(overall);
             loadingBar.setAlpha(0.6f);
             loadingSections.setText("Si le catalogue local est "
                     + "récent et complet, aucune reconnexion "
@@ -3301,19 +4989,22 @@ public class MainActivity extends Activity {
                         + "directe pour ignorer le cache.");
             }
         } else if (connectionPhase) {
-            // Étape 1/2 : aucun pourcentage catalogue inventé, le
-            // catalogue n'est pas encore demandé.
+            // Étape 1/2 : pourcentage global évolutif basé sur
+            // les étapes réelles (cache décidé, requête partie,
+            // octets/éléments reçus), jamais figé sans
+            // explication ; 100 seulement à la fin (1.6.35).
             loadingTitle.setText("Étape 1/2 — Connexion à la "
                     + "source…");
-            // Barre connexion animée (indéterminée, honnête) ;
-            // barre catalogue à 0, en attente de la connexion.
+            int overall = catalogProgress.overallPercent();
             if (loadingConnectionLabel != null) {
                 loadingConnectionLabel.setText(
-                        "Étape 1/2 — Connexion au serveur…");
+                        "Étape 1/2 — Connexion au serveur — "
+                                + overall + " %");
                 loadingConnectionLabel.setTextColor(TEXT);
             }
             if (loadingConnectionBar != null) {
-                loadingConnectionBar.setIndeterminate(true);
+                loadingConnectionBar.setIndeterminate(false);
+                loadingConnectionBar.setProgress(overall);
                 loadingConnectionBar.setAlpha(1f);
             }
             if (loadingCatalogLabel != null) {
@@ -3322,10 +5013,12 @@ public class MainActivity extends Activity {
                 loadingCatalogLabel.setTextColor(MUTED);
             }
             loadingBar.setIndeterminate(false);
-            loadingBar.setProgress(0);
+            loadingBar.setProgress(overall);
             loadingBar.setAlpha(0.45f);
             loadingSections.setText("Vérification de l'accès à la "
-                    + "source avant tout chargement du catalogue.");
+                    + "source avant tout chargement du catalogue.\n"
+                    + catalogProgress.overallStepLabel(
+                            System.currentTimeMillis()));
             if (loadingDetail != null) {
                 int loading = catalogProgress.loadingSection();
                 CatalogFetch.LiveProgress live = catalogLive[
@@ -3342,14 +5035,16 @@ public class MainActivity extends Activity {
         } else {
             loadingTitle.setText("Étape 2/2 — Chargement du "
                     + "catalogue…");
+            int overall = catalogProgress.overallPercent();
             if (loadingConnectionLabel != null) {
                 loadingConnectionLabel.setText(
-                        "Étape 1/2 — Connexion au serveur ✓");
+                        "Étape 1/2 — Connexion réussie ✓ — "
+                                + "progression " + overall + " %");
                 loadingConnectionLabel.setTextColor(MUTED);
             }
             if (loadingConnectionBar != null) {
                 loadingConnectionBar.setIndeterminate(false);
-                loadingConnectionBar.setProgress(100);
+                loadingConnectionBar.setProgress(overall);
                 loadingConnectionBar.setAlpha(0.65f);
             }
             if (loadingCatalogLabel != null) {
@@ -3396,11 +5091,8 @@ public class MainActivity extends Activity {
         loadingNote.setText(note == null || note.isEmpty()
                 ? base : note + "\n" + base);
         View focused = getCurrentFocus();
-        if (focused != loadingUpdateButton
-                && focused != loadingSourcesButton
-                && focused != loadingCancelButton
-                && focused != loadingRescueButton
-                && focused != loadingJournalButton) {
+        if (!isLoadingButton(focused)
+                && focused != loadingOverlay) {
             loadingOverlay.requestFocus();
         }
     }
@@ -3427,6 +5119,25 @@ public class MainActivity extends Activity {
     private void finishCatalogBlockingInternal(int generation) {
         boolean wasBlocking = loadGate.isBlocking();
         if (!loadGate.finish(generation)) return;
+        // Résumé durées connexion (1.6.36, sanitisé) : où
+        // partent les secondes (cache/auth/Direct/Films/
+        // Séries), pour trancher serveur vs local.
+        if (loadRequestedMs > 0) {
+            journalCatalog(FluidityPolicy
+                    .connectionTimingLogLine(loadCacheMs,
+                            loadAuthMs,
+                            loadSectionMs[CatalogLoadProgress
+                                    .DIRECT],
+                            loadSectionMs[CatalogLoadProgress
+                                    .FILMS],
+                            loadSectionMs[CatalogLoadProgress
+                                    .SERIES],
+                            System.currentTimeMillis()
+                                    - loadRequestedMs));
+            loadRequestedMs = 0L;
+        }
+        // 100 % seulement à la fin réelle (1.6.35).
+        catalogProgress.completeOverall();
         if (generation == loadWatchdogGeneration) {
             disarmLoadWatchdog();
         }
@@ -3485,9 +5196,33 @@ public class MainActivity extends Activity {
             checkForUpdate(false);
         }
         // Reprise rapide arrière-plan : ne pas voler le focus à
-        // l'utilisateur déjà en train de naviguer.
-        if (wasBlocking && listView != null && !isCatalogTab()) {
+        // l'utilisateur déjà en train de naviguer. Catalogue :
+        // position/focus restaurés par buildCatalogRows, repli
+        // première carte/recherche si aucun focus valide.
+        if (wasBlocking && !isCatalogTab() && listView != null) {
             listView.requestFocus();
+        } else if (wasBlocking && isCatalogTab()) {
+            loadingOverlay.post(() -> {
+                if (loadGate.isBlocking()) return;
+                View focused = getCurrentFocus();
+                if (focused != null && focused.isShown()
+                        && focused != loadingOverlay) return;
+                if (!restoreCatalogFocus()) {
+                    View card = catalogCardByKey.get(
+                            catalogFocusedKey);
+                    if (card == null
+                            && !catalogCardByKey.isEmpty()) {
+                        card = catalogCardByKey.values()
+                                .iterator().next();
+                    }
+                    if (card != null && card.isShown()) {
+                        card.requestFocus();
+                    } else if (searchField != null
+                            && searchField.isShown()) {
+                        searchField.requestFocus();
+                    }
+                }
+            });
         }
     }
 
@@ -3495,15 +5230,13 @@ public class MainActivity extends Activity {
     private void cancelCatalogLoading() {
         disarmLoadWatchdog();
         cacheReadPhase = false;
-        if (!loadGate.cancel()) return;
-        // 1.6.33 : fermer les sockets tout de suite, pas à la
-        // fin du fil : la session fournisseur est libérée avant
-        // toute nouvelle connexion (lecture, Actualiser…).
-        int closed = Net.closeAllOpen();
-        if (closed > 0) {
-            journalCatalog("session evenement=annulation"
-                    + " sockets_fermes=" + closed);
-        }
+        boolean wasActive = loadGate.cancel();
+        // 1.6.35 : abandon immédiat du fil (interruption,
+        // sockets fermés, porte fournisseur libérée), même
+        // si l'écran n'était plus bloquant : aucune demande
+        // n'attend la fin du fil annulé.
+        abandonCurrentLoad("annulation");
+        if (!wasActive) return;
         forceSectionRefresh = false;
         connectionPhase = false;
         stopCatalogTicker();
@@ -3551,7 +5284,7 @@ public class MainActivity extends Activity {
         cacheReadPhase = false;
         connectionPhase = false;
         loadGate.cancel();
-        Net.closeAllOpen();
+        abandonCurrentLoad("annulation-sortie");
         stopCatalogTicker();
         loadingSourceId = null;
         pendingEpgLoad = null;
@@ -3670,8 +5403,13 @@ public class MainActivity extends Activity {
             // sortie/rentrée ne relance pas la connexion.
             recordSessionFailure(loadingSessionSource, -1,
                     false, 0L);
-            Net.closeAllOpen();
         }
+        // 1.6.35 : abandon réel du fil dans tous les cas
+        // (cache compris : avant, le fil cache zombie gardait
+        // le compteur et bloquait Réessayer/secours).
+        abandonCurrentLoad(wasCacheRead ? "watchdog-cache"
+                : wasConnection ? "watchdog-connexion"
+                        : "watchdog-catalogue");
         disarmLoadWatchdog();
         loadGate.cancel();
         connectionPhase = false;
@@ -3711,6 +5449,17 @@ public class MainActivity extends Activity {
         refreshCategories();
         updateCatalogControls();
         refreshList();
+        if (wasCacheRead && !hasCache) {
+            // 1.6.35 : lecture cache abandonnée (fil zombie
+            // interrompu) = enchaîner immédiatement la vraie
+            // connexion, sans relire le cache bloqué et sans
+            // dialogue d'attente. Compte à rebours connexion
+            // 15 s ensuite, sans relance automatique à zéro.
+            journalCatalog("cache watchdog abandon "
+                    + "connexion-immediate sans-cache");
+            loadActiveSource(false, false, true);
+            return;
+        }
         if (!wasConnection && !wasCacheRead && hasCache) {
             // Catalogue partiel déjà utilisable (ex. chaînes
             // prêtes, Films/Séries trop lents) : sortie du
@@ -3843,6 +5592,7 @@ public class MainActivity extends Activity {
     private void toggleFavoriteUi(Channel channel, Channel parent) {
         if (channel == null || store == null
                 || !channel.isFavoriteable()) return;
+        captureCatalogPosition();
         boolean now = store.toggleFavorite(channel, parent);
         Toast.makeText(this, (now
                 ? "★ Ajouté aux favoris : "
@@ -3850,10 +5600,17 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
         updatePreviewFavoriteButton();
         updateHeroFavoriteButton();
-        if (isCatalogTab() || "favoris".equals(tab)
+        if (isCatalogTab() && !favoritesOnlyCurrent()) {
+            // 1.6.38 : favori catalogue = mise à jour EN PLACE
+            // (étoiles/meta/hero), aucune reconstruction, donc
+            // position/scrolls/focus inchangés. La rangée
+            // Favoris se recalcule au prochain affichage.
+            updateCatalogFavoriteInPlace(channel);
+        } else if ("favoris".equals(tab)
                 || favoritesOnlyCurrent()) {
-            // Rangée Favoris / filtre à reconstruire, sans perdre
-            // le défilement ni le focus du bouton hero.
+            CatalogPosition frozen = catalogPositions.get(tab);
+            frozenCatalogPosition = frozen == null
+                    ? null : frozen.copy();
             preserveCatalogScrollOnce = true;
             boolean heroHadFocus = heroFavoriteButton != null
                     && heroFavoriteButton.hasFocus();
@@ -3868,6 +5625,27 @@ public class MainActivity extends Activity {
             showPreviewInfo(previewChannel,
                     previewStatus == null ? ""
                             : String.valueOf(previewStatus.getText()));
+        }
+    }
+
+    private void updateCatalogFavoriteInPlace(Channel channel) {
+        for (PosterSlot slot : posterSlots) {
+            if (!slot.channel.key().equals(channel.key())) continue;
+            if (slot.star != null) {
+                boolean fav = store.isFavorite(slot.channel);
+                slot.star.setText(fav ? "★" : "☆");
+                slot.star.setTextColor(fav ? ACCENT : TEXT);
+                slot.star.setContentDescription(
+                        favoriteButtonLabel(slot.channel)
+                        + " : " + slot.channel.name);
+            }
+            if (slot.meta != null) {
+                slot.meta.setText(posterMeta(slot.channel));
+            }
+        }
+        if (heroChannel != null
+                && heroChannel.key().equals(channel.key())) {
+            updateHero(heroChannel);
         }
     }
 
@@ -4257,7 +6035,7 @@ public class MainActivity extends Activity {
                 t.setTextColor(TEXT);
                 t.setTextSize(15);
                 t.setTypeface(FONT_MEDIUM);
-                t.setPadding(dp(14), dp(10), dp(14), dp(10));
+                t.setPadding(dp(18), dp(10), dp(18), dp(10));
                 return t;
             }
 
@@ -4607,20 +6385,27 @@ public class MainActivity extends Activity {
             syncLiveProgress();
             loadProgressLayout.setVisibility(View.VISIBLE);
             if (cacheReadPhase) {
-                progress.setIndeterminate(true);
+                progress.setIndeterminate(false);
+                progress.setProgress(
+                        catalogProgress.overallPercent());
                 loadProgressLabel.setText(
-                        "Lecture du catalogue local — arrêt auto "
-                                + "dans "
+                        "Lecture du catalogue local — "
+                                + catalogProgress.overallPercent()
+                                + " % · arrêt auto dans "
                                 + watchdogRemainingSeconds()
                                 + " s");
             } else if (connectionPhase) {
-                progress.setIndeterminate(true);
+                progress.setIndeterminate(false);
+                progress.setProgress(
+                        catalogProgress.overallPercent());
                 int loading = catalogProgress.loadingSection();
                 CatalogFetch.LiveProgress live = catalogLive[
                         loading >= 0 ? loading
                                 : CatalogLoadProgress.DIRECT];
                 loadProgressLabel.setText("Étape 1/2 — Connexion "
                         + "au serveur — "
+                        + catalogProgress.overallPercent()
+                        + " % · "
                         + SourceConnection.progressDetail(
                                 connectionType, live.stage(),
                                 live.attempt(), live.maxAttempts(),
@@ -4632,9 +6417,12 @@ public class MainActivity extends Activity {
                         + watchdogRemainingSeconds() + " s");
             } else {
                 progress.setIndeterminate(false);
-                progress.setProgress(catalogProgress.percent());
-                loadProgressLabel.setText("Étape 2/2 — Chargement "
-                        + "du catalogue — "
+                progress.setProgress(
+                        catalogProgress.overallPercent());
+                loadProgressLabel.setText("Étape 2/2 — "
+                        + "Connexion réussie ✓ · catalogue — "
+                        + catalogProgress.overallPercent()
+                        + " % · "
                         + catalogProgress.label(
                                 System.currentTimeMillis()));
             }
@@ -4686,6 +6474,13 @@ public class MainActivity extends Activity {
     /** Recopie la progression vivante des sections en cours
      *  (1.6.12 : Direct/Films/Séries en parallèle). */
     private void syncLiveProgress() {
+        if (connectionPhase) {
+            CatalogFetch.LiveProgress live =
+                    catalogLive[CatalogLoadProgress.DIRECT];
+            catalogProgress.updateConnection(live.stage(),
+                    live.bytes(), live.totalBytes(),
+                    live.items());
+        }
         for (int section = 0;
                 section < CatalogLoadProgress.SECTIONS; section++) {
             CatalogFetch.LiveProgress live = catalogLive[section];
@@ -4893,6 +6688,8 @@ public class MainActivity extends Activity {
     private void beginConnectionPhase(String type) {
         boolean already = connectionPhase;
         connectionPhase = true;
+        catalogProgress.cacheDone();
+        catalogProgress.beginConnection();
         connectionType = type;
         if (!already) {
             connectionStartedMs = System.currentTimeMillis();
@@ -4922,11 +6719,13 @@ public class MainActivity extends Activity {
     private void endConnectionPhase(SourceConnection.Info info) {
         long duration = connectionStartedMs > 0
                 ? System.currentTimeMillis() - connectionStartedMs : 0;
+        loadAuthMs = duration;
         journalCatalog(SourceConnection.logLine(true,
                 connectionType, duration, 200, null));
         recordSessionSuccess(loadingSessionSource);
         connectionDetail = info == null ? "" : info.detail;
         connectionPhase = false;
+        catalogProgress.connectionDone();
         updateSessionMarker(SessionMarker.PHASE_CATALOGUE,
                 false, "-");
         // Budget catalogue démarrant à la fin de la connexion.
@@ -4958,6 +6757,7 @@ public class MainActivity extends Activity {
                                 == SourceConnection.Category.DISABLED,
                 0L);
         connectionPhase = false;
+        catalogProgress.connectionError();
     }
 
     /**
@@ -5367,12 +7167,39 @@ public class MainActivity extends Activity {
                     }
                     catalogProgress.done(index, freshList.size());
                     catalogErrorDetail[index] = "";
+                    if (loadRequestedMs > 0
+                            && loadSectionMs[index] < 0) {
+                        loadSectionMs[index] =
+                                System.currentTimeMillis()
+                                        - loadRequestedMs;
+                    }
                     journalCatalog("section ok section=" + section
-                            + " nombre=" + freshList.size());
+                            + " nombre=" + freshList.size()
+                            + " depuis_demande_ms="
+                            + loadSectionMs[index]);
                 }
+                boolean wasEmptyForTab =
+                        (index == CatalogLoadProgress.FILMS
+                                && "films".equals(tab)
+                                && displayed.isEmpty())
+                        || (index == CatalogLoadProgress.SERIES
+                                && "series".equals(tab)
+                                && displayed.isEmpty())
+                        || (index == CatalogLoadProgress.DIRECT
+                                && "direct".equals(tab)
+                                && displayed.isEmpty());
                 rebuildChannelIndex();
                 boolean usable = !live.isEmpty()
                         || !vod.isEmpty() || !series.isEmpty();
+                if (usable && !loadGate.isBlocking()
+                        && wasEmptyForTab) {
+                    // Section attendue dans l'onglet courant :
+                    // affichée dès son arrivée, sans attendre
+                    // les autres sections (arrière-plan).
+                    refreshCategories();
+                    updateCatalogControls();
+                    refreshList();
+                }
                 if (usable && loadGate.isBlocking()) {
                     // Chaînes (ou autre section) utilisables
                     // sans attendre la fin : arrière-plan.
@@ -5427,6 +7254,8 @@ public class MainActivity extends Activity {
         if (active == null) {
             emptyLayout.setVisibility(View.VISIBLE);
             mainLayout.setVisibility(View.GONE);
+            // D-pad sans souris dès l'accueil sans source.
+            focusFirstButton(emptyLayout);
             return;
         }
         emptyLayout.setVisibility(View.GONE);
@@ -5552,8 +7381,17 @@ public class MainActivity extends Activity {
 
     private void loadActiveSource(boolean rescue,
                                   boolean explicit) {
+        loadActiveSource(rescue, explicit, false);
+    }
+
+    /** bypassCache : connexion directe sans relire un cache
+     *  dont la lecture vient d'être abandonnée (watchdog). */
+    private void loadActiveSource(boolean rescue,
+                                  boolean explicit,
+                                  boolean bypassCache) {
         try {
-            loadActiveSourceInternal(rescue, explicit);
+            loadActiveSourceInternal(rescue, explicit,
+                    bypassCache);
         } catch (Throwable e) {
             journalStartup("demarrage-connexion", e);
             loadingSourceId = null;
@@ -5565,27 +7403,83 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Fin réelle d'un fil de chargement réseau : lancer le
-     *  secours/réessai en attente, un seul à la fois. */
-    private void onNetworkLoadFinished() {
-        if (networkLoadsInFlight.decrementAndGet() > 0) return;
-        Runnable pending = pendingLoadAfterCurrent;
-        pendingLoadAfterCurrent = null;
-        if (pending != null) {
-            runOnUiThread(pending);
+    /**
+     * Abandon forcé du chargement propriétaire (1.6.35) :
+     * handle libéré tout de suite, fil interrompu, sockets
+     * fermés, porte fournisseur invalidée. Une nouvelle
+     * demande peut démarrer immédiatement sur un fil neuf ;
+     * la fin tardive du zombie ne libérera rien.
+     */
+    private void abandonCurrentLoad(String reason) {
+        LoadCoordinator.Handle handle =
+                GLOBAL_LOAD.abandonCurrent();
+        if (handle == null) return;
+        int closed = Net.closeAllOpen();
+        CatalogFetch.abandonProviderGate();
+        boolean interrupted = handle.interrupt();
+        if (handle == currentLoadHandle) {
+            currentLoadHandle = null;
+            if (GLOBAL_LOAD.accountOnce(handle)) {
+                networkLoadsInFlight.decrementAndGet();
+            }
+        }
+        journalCatalog(LoadCoordinator.abandonLogLine(handle,
+                reason, System.currentTimeMillis(), interrupted,
+                closed));
+    }
+
+    /** Fin réelle d'un fil de chargement : comptabilité
+     *  unique, un zombie abandonné ne touche pas au nouveau
+     *  propriétaire ni à son compteur. */
+    private void finishLoad(LoadCoordinator.Handle handle) {
+        if (handle == null) return;
+        boolean first = GLOBAL_LOAD.finish(handle);
+        if (first) {
+            networkLoadsInFlight.decrementAndGet();
+        }
+        if (currentLoadHandle == handle) {
+            currentLoadHandle = null;
+        }
+    }
+
+    /** Démarre un chargement sur un fil dédié neuf : un fil
+     *  zombie abandonné ne peut pas mettre la reprise en
+     *  file derrière lui (avant : pool partagé + attente). */
+    private boolean startLoadThread(
+            LoadCoordinator.Handle handle, String name,
+            Runnable task) {
+        Thread thread = new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                finishLoad(handle);
+            }
+        }, name);
+        thread.setDaemon(true);
+        handle.setThread(thread);
+        try {
+            thread.start();
+            return true;
+        } catch (Throwable e) {
+            journalStartup("demarrage-fil-chargement", e);
+            finishLoad(handle);
+            return false;
         }
     }
 
     private void loadActiveSourceInternal(boolean rescue,
-                                          boolean explicit) {
+                                          boolean explicit,
+                                          boolean bypassCache) {
         stopPreview();
         if (active == null) return;
-        if (networkLoadsInFlight.get() > 0) {
-            boolean sameActiveLoad = active.id.equals(
-                    loadingSourceId)
+        if (GLOBAL_LOAD.isBusy()) {
+            LoadCoordinator.Handle busy = GLOBAL_LOAD.current();
+            boolean sameActiveLoad = busy != null
+                    && busy.owner == this
+                    && active.id.equals(loadingSourceId)
                     && (loadGate.isBlocking()
                             || loadGate.isBackground());
-            if (sameActiveLoad && !rescue) {
+            if (sameActiveLoad && !rescue && !bypassCache) {
                 // Actualiser pendant le chargement de la même
                 // source : ne pas empiler un 2e chargement.
                 journalCatalog("chargement deja en cours, "
@@ -5595,23 +7489,19 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_SHORT).show();
                 return;
             }
-            // Secours, autre source, ou réessai après annulation/
-            // watchdog : en attente de la fin réelle du fil
-            // courant (anti-chevauchement, panneau 1 connexion).
-            final boolean rescueQueued = rescue;
-            final boolean explicitQueued = explicit;
-            pendingLoadAfterCurrent =
-                    () -> loadActiveSource(rescueQueued,
-                            explicitQueued);
-            journalCatalog("chargement en attente fin du fil "
-                    + "courant secours=" + rescue);
-            statusView.setText(rescue
-                    ? "Connexion directe (secours) dès la fin "
-                            + "de la requête en cours…"
-                    : "Chargement dès la fin de la requête "
-                            + "en cours…");
-            syncPhoneStatusVisibility();
-            return;
+            // 1.6.35 : secours, autre source, réessai après
+            // annulation/watchdog ou sortie/rentrée : abandon
+            // forcé du fil précédent et reprise immédiate.
+            // Plus jamais d'attente de la fin d'un fil zombie.
+            journalCatalog("chargement precedent abandonne "
+                    + "reprise immediate secours=" + rescue);
+            if (busy != null && busy.owner == this) {
+                disarmLoadWatchdog();
+                loadGate.cancel();
+            }
+            abandonCurrentLoad(rescue ? "secours"
+                    : bypassCache ? "sans-cache"
+                            : "reprise-forcee");
         }
         final Source source = active;
         final boolean hadCatalog = !live.isEmpty() || !vod.isEmpty()
@@ -5646,6 +7536,10 @@ public class MainActivity extends Activity {
         }
         loadingSourceId = active.id;
         loadingSessionSource = source;
+        loadRequestedMs = System.currentTimeMillis();
+        loadCacheMs = -1L;
+        loadAuthMs = -1L;
+        loadSectionMs[0] = loadSectionMs[1] = loadSectionMs[2] = -1L;
         for (int i = 0; i < catalogLastHttp.length; i++) {
             catalogLastHttp[i] = -1;
             catalogLastRetryAfterMs[i] = 0;
@@ -5710,12 +7604,26 @@ public class MainActivity extends Activity {
         // watchdog cache 90 s, direction la connexion et
         // son compte à rebours de 15 s, intact.
         final boolean cachePresent = !hadCatalog && !rescue
-                && catalogCache != null
+                && !bypassCache && catalogCache != null
                 && catalogCache.hasCache(source.id);
-        connectionPhase = rescue
+        connectionPhase = rescue || bypassCache
                 || (!hadCatalog && !cachePresent);
         cacheReadPhase = cachePresent;
-        if (!hadCatalog && !rescue && !cachePresent) {
+        if (cachePresent) {
+            catalogProgress.beginCache();
+        } else {
+            // Décision immédiate : étape cache franchie.
+            catalogProgress.cacheDone();
+        }
+        if (connectionPhase) {
+            catalogProgress.beginConnection();
+        }
+        if (!hadCatalog && !cachePresent) {
+            // Absent (ou cache écarté après abandon) : aucune
+            // phase cache, aucun watchdog cache, connexion
+            // immédiate avec son compte à rebours de 15 s.
+            journalCatalog(LoadWatchdog.cacheDecisionLogLine(
+                    bypassCache ? "ecarte" : "absent", 0L, 0L));
             journalCatalog("cache absent sortie immediate"
                     + " phase=connexion budget_s=15");
         }
@@ -5733,9 +7641,22 @@ public class MainActivity extends Activity {
                         : cachePresent
                                 ? "Lecture du catalogue local…"
                                 : "Connexion à la source…");
+        final LoadCoordinator.Handle loadHandle =
+                GLOBAL_LOAD.tryAcquire(cachePresent ? "cache"
+                        : "connexion",
+                        System.currentTimeMillis(), this);
+        if (loadHandle == null) {
+            // Course perdue contre un autre démarrage :
+            // abandon forcé et reprise immédiate, jamais
+            // d'attente sur le fil concurrent.
+            abandonCurrentLoad("reprise-forcee");
+            loadActiveSource(rescue, explicit, bypassCache);
+            return;
+        }
+        currentLoadHandle = loadHandle;
         networkLoadsInFlight.incrementAndGet();
-        final Object[] globalLoadToken = {null};
-        executeIo(() -> {
+        boolean started = startLoadThread(loadHandle,
+                "donbonbon-chargement-" + generation, () -> {
           try {
             // Cache local chiffré, lu avant toute requête réseau :
             // complet + récent (< fraîcheur réglée, 6 h par
@@ -5751,16 +7672,20 @@ public class MainActivity extends Activity {
                 catalogLive[CatalogLoadProgress.DIRECT].beginStage(
                         "lecture du catalogue local", 0, 0);
                 CatalogCache.ReadResult cacheResult =
-                        catalogCache.read(source.id);
+                        catalogCache.read(source.id,
+                                System.currentTimeMillis()
+                                        + LoadWatchdog
+                                                .CACHE_READ_MS);
                 CatalogCacheCodec.Snapshot cached =
                         cacheResult.snapshot;
                 boolean usable = cacheResult.usable
                         && CatalogCacheCodec.isUsableComplete(
                                 cached, source.id);
                 if (!usable) {
-                    // Illisible : sortie immédiate de la phase
-                    // cache vers la connexion (15 s), sans
-                    // attendre le watchdog cache (1.6.34).
+                    // Absent/illisible/vide décidé par la probe
+                    // meta : sortie immédiate de la phase cache
+                    // vers la connexion (15 s), sans watchdog
+                    // cache consommé (1.6.35).
                     journalCatalog("cache illisible sortie"
                             + " immediate statut="
                             + cacheResult.status
@@ -5798,12 +7723,19 @@ public class MainActivity extends Activity {
                         + " series_complet=" + (cached != null
                                 && cached.seriesComplete
                                         ? "oui" : "non"));
-                // Index du cache construit ici, hors fil principal.
+                loadCacheMs = cacheResult.durationMs;
+                // Index du cache (1.6.36) : Direct seul avant
+                // l'affichage (essentiel immédiat), Films/
+                // Séries/épisodes complétés en arrière-plan
+                // après affichage — avant, les clés SHA de
+                // tout le catalogue retardaient le premier
+                // écran. Hors fil principal dans les deux cas.
                 final Map<String, Channel> cachedIndex =
                         usable && cached != null
                                 ? buildChannelIndex(cached.live,
-                                        cached.vod, cached.series,
-                                        cached.episodes)
+                                        new ArrayList<>(),
+                                        new ArrayList<>(),
+                                        new HashMap<>())
                                 : null;
                 java.util.concurrent.CountDownLatch applied =
                         new java.util.concurrent.CountDownLatch(1);
@@ -5919,13 +7851,59 @@ public class MainActivity extends Activity {
                     }
                 });
                 try {
-                    applied.await();
+                    // Borné et interruptible (1.6.35) : abandon
+                    // watchdog/annulation interrompt cette
+                    // attente, un fil UI muet ne bloque plus
+                    // le chargement indéfiniment.
+                    if (!applied.await(15,
+                            java.util.concurrent.TimeUnit
+                                    .SECONDS)) {
+                        journalCatalog("cache application "
+                                + "delai depasse abandon");
+                        return;
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    journalCatalog("cache application "
+                            + "interrompue abandon");
                     return;
                 }
                 cacheReadPhase = false;
-                if (!loadGate.isCurrent(generation)) return;
+                if (!loadGate.isCurrent(generation)
+                        || !GLOBAL_LOAD.isCurrent(loadHandle)) {
+                    return;
+                }
+                if (usable && cached != null
+                        && cachedIndex != null) {
+                    // Compléter l'index cache en arrière-plan
+                    // (priorité basse, aucun réseau) ; échange
+                    // seulement si l'index affiché est toujours
+                    // celui du cache (pas écraser un index
+                    // réseau plus frais).
+                    Thread indexThread = new Thread(() -> {
+                        Map<String, Channel> full =
+                                buildChannelIndex(cached.live,
+                                        cached.vod, cached.series,
+                                        cached.episodes);
+                        runOnUiThread(() -> {
+                            if (channelByKey == cachedIndex
+                                    && active != null
+                                    && source.id.equals(active.id)) {
+                                channelByKey = full;
+                                journalCatalog(
+                                        "cache index complet"
+                                                + " entrees="
+                                                + full.size());
+                                refreshList();
+                            }
+                        });
+                    }, "donbonbon-index-cache");
+                    indexThread.setDaemon(true);
+                    indexThread.setPriority(Math.max(
+                            Thread.MIN_PRIORITY,
+                            Thread.NORM_PRIORITY - 2));
+                    indexThread.start();
+                }
                 if (freshCacheApplied[0]) {
                     freshCacheAppliedOuter[0] = true;
                 }
@@ -5937,6 +7915,7 @@ public class MainActivity extends Activity {
                 journalStartup("lecture-cache", e);
                 runOnUiThread(() -> renderBlockingOverlay(""));
             }
+            catalogProgress.cacheDone();
             if (freshCacheAppliedOuter[0]) {
                 // Cache utilisable, demande automatique : fin
                 // sans aucun réseau (1.6.33).
@@ -5980,31 +7959,16 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            // 1.6.33 : propriétaire global — si un chargement
-            // d'une activité précédente tourne encore, aucune
-            // nouvelle requête fournisseur (cache déjà affiché).
-            Object loadToken = new Object();
-            if (!GLOBAL_CATALOG_LOAD.compareAndSet(null,
-                    loadToken)) {
-                journalCatalog("session evenement="
-                        + "chargement-precedent-actif"
-                        + " aucune_requete=oui");
-                if (source.id.equals(loadingSourceId)) {
-                    loadingSourceId = null;
-                }
-                runOnUiThread(() -> {
-                    genericLoading = false;
-                    statusView.setText("Un chargement précédent "
-                            + "se termine encore : aucune nouvelle "
-                            + "connexion ouverte. Catalogue local "
-                            + "conservé ; Actualiser dans quelques "
-                            + "secondes si besoin.");
-                    syncPhoneStatusVisibility();
-                    finishCatalogBlocking(generation);
-                });
+            // 1.6.35 : propriétaire déjà acquis avant le fil
+            // (LoadCoordinator) ; si ce handle a été abandonné
+            // pendant la lecture cache, ne pas ouvrir de
+            // connexion fournisseur en zombie.
+            if (!GLOBAL_LOAD.isCurrent(loadHandle)
+                    || !loadGate.isCurrent(generation)) {
+                journalCatalog("chargement abandonne avant "
+                        + "connexion aucune_requete=oui");
                 return;
             }
-            globalLoadToken[0] = loadToken;
             // Phase connexion seulement maintenant (après cache) :
             // son budget de 15 s est entier.
             cacheReadPhase = false;
@@ -6559,15 +8523,20 @@ public class MainActivity extends Activity {
                 });
             }
           } finally {
-            if (globalLoadToken[0] != null) {
-                GLOBAL_CATALOG_LOAD.compareAndSet(
-                        globalLoadToken[0], null);
-            }
-            // Fin réelle du fil : un secours/réessai en attente
-            // ne démarre que maintenant (jamais en parallèle).
-            onNetworkLoadFinished();
+            // Fin comptabilisée par startLoadThread (1.6.35).
           }
-        }, this::onNetworkLoadFinished);
+        });
+        if (!started) {
+            loadingSourceId = null;
+            connectionPhase = false;
+            cacheReadPhase = false;
+            hideBlockingOverlay();
+            showLoadFailureDialog("Chargement impossible",
+                    "Le fil de chargement n'a pas pu démarrer. "
+                            + "Réessaie ou utilise la connexion "
+                            + "directe (secours).",
+                    hadCatalog, this::loadActiveSourceExplicit);
+        }
     }
 
 
@@ -6815,13 +8784,25 @@ public class MainActivity extends Activity {
         }
         vodCatalogLoading = true;
         if (!background) {
+            catalogProgress.restartOverall();
             armLoadWatchdog(gen, LoadWatchdog.SECTION_MS,
                     () -> maybeLoadVod(categoryId));
         }
         catalogSectionBegin(CatalogLoadProgress.FILMS);
         setLoading(true, "Chargement Films…");
+        if (GLOBAL_LOAD.isBusy()) {
+            abandonCurrentLoad("reprise-forcee");
+        }
+        final LoadCoordinator.Handle loadHandle =
+                GLOBAL_LOAD.tryAcquire("films",
+                        System.currentTimeMillis(), this);
+        if (loadHandle == null) {
+            vodCatalogLoading = false;
+            return;
+        }
+        currentLoadHandle = loadHandle;
         networkLoadsInFlight.incrementAndGet();
-        executeIo(() -> {
+        startLoadThread(loadHandle, "donbonbon-films", () -> {
           try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadVod(categoryId))) {
@@ -6893,9 +8874,9 @@ public class MainActivity extends Activity {
                 });
             }
           } finally {
-            onNetworkLoadFinished();
+            // Fin comptabilisée par startLoadThread (1.6.35).
           }
-        }, this::onNetworkLoadFinished);
+        });
     }
 
     /**
@@ -6976,13 +8957,25 @@ public class MainActivity extends Activity {
         }
         seriesCatalogLoading = true;
         if (!background) {
+            catalogProgress.restartOverall();
             armLoadWatchdog(gen, LoadWatchdog.SECTION_MS,
                     () -> maybeLoadSeries(categoryId));
         }
         catalogSectionBegin(CatalogLoadProgress.SERIES);
         setLoading(true, "Chargement Séries…");
+        if (GLOBAL_LOAD.isBusy()) {
+            abandonCurrentLoad("reprise-forcee");
+        }
+        final LoadCoordinator.Handle loadHandle =
+                GLOBAL_LOAD.tryAcquire("series",
+                        System.currentTimeMillis(), this);
+        if (loadHandle == null) {
+            seriesCatalogLoading = false;
+            return;
+        }
+        currentLoadHandle = loadHandle;
         networkLoadsInFlight.incrementAndGet();
-        executeIo(() -> {
+        startLoadThread(loadHandle, "donbonbon-series", () -> {
           try {
             if (!background && !authenticateBeforeCatalog(source,
                     gen, () -> maybeLoadSeries(categoryId))) {
@@ -7053,9 +9046,9 @@ public class MainActivity extends Activity {
                 });
             }
           } finally {
-            onNetworkLoadFinished();
+            // Fin comptabilisée par startLoadThread (1.6.35).
           }
-        }, this::onNetworkLoadFinished);
+        });
     }
 
     /**
@@ -7154,7 +9147,8 @@ public class MainActivity extends Activity {
 
     private void launchArchiveFilm(Channel playable) {
         PlaylistHolder.parentChannel = null;
-        PlaylistHolder.channels = new ArrayList<>(
+        PlaylistHolder.source = active;
+            PlaylistHolder.channels = new ArrayList<>(
                 java.util.Collections.singletonList(playable));
         PlaylistHolder.index = 0;
         store.addRecent(playable);
@@ -7458,7 +9452,10 @@ public class MainActivity extends Activity {
      * absents = « indisponibles », jamais inventés.
      */
     private void showTitleDetail(Channel channel) {
+        if (!checkParental(channel,
+                () -> showTitleDetail(channel))) return;
         if (channel == null || loadGate.isBlocking()) return;
+        captureCatalogPosition();
         stopPreview();
         boolean seriesItem = Library.isSeriesContainer(channel);
         View previousFocus = getCurrentFocus();
@@ -7473,7 +9470,7 @@ public class MainActivity extends Activity {
         // bouton défilant n'existe (voir wireFicheFocus) ;
         // le focus initial reste sur Lire/Saisons.
         scroll.setFocusable(true);
-        scroll.setFocusableInTouchMode(false);
+        scroll.setFocusableInTouchMode(true);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(true);
         scroll.setScrollbarFadingEnabled(false);
@@ -7491,7 +9488,7 @@ public class MainActivity extends Activity {
         hint.setPadding(dp(12), dp(6), dp(12), dp(6));
         hint.setTypeface(FONT_MEDIUM);
         hint.setBackground(panelBackground(
-                PANEL_HI, PANEL, LINE, 1, 10));
+                PANEL_HI, PANEL, GOLD_LINE, 1, 999));
         root.addView(hint);
         scroll.setOnScrollChangeListener((v, x, y, ox, oy) ->
                 updateFicheScrollHint(scroll, hint));
@@ -7499,7 +9496,7 @@ public class MainActivity extends Activity {
         LinearLayout actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setBackground(panelBackground(
-                PANEL_HI, 0xFF131B28, LINE, 1, 14));
+                PANEL_HI, 0xFF0E0A06, GOLD_LINE, 1, 18));
         actionBar.setElevation(dp(6));
         actionBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         root.addView(actionBar);
@@ -7515,12 +9512,12 @@ public class MainActivity extends Activity {
                 dp(posterW), dp(posterW * 3 / 2)));
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         poster.setBackground(posterPlaceholder());
-        clipRounded(poster, 12);
+        clipRounded(poster, 14);
         poster.setElevation(dp(6));
         poster.setFocusable(false);
         poster.setContentDescription("Affiche : " + channel.name);
         head.addView(poster);
-        if (channel.logo != null && channel.logo.startsWith("http")) {
+        if (PosterPolicy.isLoadableImageUrl(channel.logo)) {
             loadPoster(channel.logo, poster, null);
         }
         LinearLayout headTexts = new LinearLayout(this);
@@ -7528,14 +9525,14 @@ public class MainActivity extends Activity {
         headTexts.setPadding(dp(12), 0, 0, 0);
         headTexts.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView meta = makeLabel("", 15, MUTED);
+        TextView meta = makeLabel("", 16, MUTED);
         meta.setLineSpacing(0, 1.3f);
         headTexts.addView(meta);
         head.addView(headTexts);
         box.addView(head);
 
         box.addView(sectionLabel("Résumé", 13));
-        TextView plot = makeLabel("", 15, TEXT);
+        TextView plot = makeLabel("", 16, TEXT);
         plot.setLineSpacing(0, 1.3f);
         box.addView(plot);
         LinearLayout plotToggleBox = new LinearLayout(this);
@@ -7554,10 +9551,20 @@ public class MainActivity extends Activity {
                 .setView(root)
                 .setCancelable(true)
                 .create();
+        catalogDialogOpen++;
         dialog.setOnDismissListener(d -> {
-            if (!openedAction[0] && previousFocus != null
-                    && previousFocus.isShown()) {
-                previousFocus.requestFocus();
+            catalogDialogOpen =
+                    Math.max(0, catalogDialogOpen - 1);
+            if (!openedAction[0]) {
+                // Retour fiche (favori basculé dedans ou non) :
+                // position exacte, même si les rangées ont été
+                // reconstruites derrière le dialogue et que
+                // previousFocus a été détruit (1.6.37).
+                if (!restoreCatalogFocus()
+                        && previousFocus != null
+                        && previousFocus.isShown()) {
+                    previousFocus.requestFocus();
+                }
             }
         });
         // Repli D-pad sur la zone défilante (aucun bouton
@@ -7734,8 +9741,8 @@ public class MainActivity extends Activity {
                     Math.min(dm.widthPixels * 96 / 100, dp(980)),
                     dm.heightPixels * 92 / 100);
             dialog.getWindow().setBackgroundDrawable(
-                    panelBackground(0xFF1E2A3D, 0xFF0D141F,
-                            LINE, 1, 18));
+                    panelBackground(0xFF241A10, 0xFF0B0805,
+                            GOLD_LINE, 1, 22));
         }
         if (!barButtons.isEmpty()) {
             Button first = barButtons.get(0);
@@ -7905,6 +9912,8 @@ public class MainActivity extends Activity {
         resultsList.setDividerHeight(1);
         resultsList.setSelector(listSelector());
         resultsList.setDrawSelectorOnTop(true);
+        resultsList.setFocusable(true);
+        resultsList.setFocusableInTouchMode(true);
         resultsList.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
         box.addView(resultsList);
@@ -8125,6 +10134,7 @@ public class MainActivity extends Activity {
     }
 
     private void openSeriesEpisodes(Channel seriesChannel) {
+        captureCatalogPosition();
         loadSeriesEpisodes(seriesChannel,
                 episodes -> showEpisodePicker(seriesChannel, episodes));
     }
@@ -8185,7 +10195,8 @@ public class MainActivity extends Activity {
                 + SeriesSeasons.episodeLabel(target, seriesChannel.name)
                 + "…", Toast.LENGTH_SHORT).show();
         PlaylistHolder.parentChannel = seriesChannel;
-        PlaylistHolder.channels = new ArrayList<>(
+        PlaylistHolder.source = active;
+            PlaylistHolder.channels = new ArrayList<>(
                 java.util.Collections.singletonList(target));
         PlaylistHolder.index = 0;
         store.addRecent(target, seriesChannel);
@@ -8335,11 +10346,11 @@ public class MainActivity extends Activity {
         if (seasons.isEmpty()) {
             summary.setText("Aucun épisode trouvé pour cette série "
                     + "dans la source.");
-            new AlertDialog.Builder(this)
+            showStyledDialog(new AlertDialog.Builder(this)
                     .setTitle(seriesChannel.name)
                     .setView(root)
                     .setNegativeButton("Fermer", null)
-                    .show();
+                    );
             return;
         }
 
@@ -8502,7 +10513,7 @@ public class MainActivity extends Activity {
                     texts.setLayoutParams(new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                     name = new TextView(MainActivity.this);
-                    name.setTextSize(17);
+                    name.setTextSize(18);
                 name.setTypeface(FONT_MEDIUM);
                     name.setTextColor(TEXT);
                     name.setMaxLines(2);
@@ -8830,6 +10841,14 @@ public class MainActivity extends Activity {
                     return false;
             }
         });
+        catalogDialogOpen++;
+        dialog.setOnDismissListener(d -> {
+            catalogDialogOpen =
+                    Math.max(0, catalogDialogOpen - 1);
+            if (!restoreCatalogFocus()) {
+                catalogScroll.post(this::restoreCatalogFocus);
+            }
+        });
         dialog.setOnShowListener(d -> {
             // Bouton Fermer dans la chaîne D-pad (1.6.24) :
             // atteint par Bas depuis le dernier épisode, Haut
@@ -8977,12 +10996,12 @@ public class MainActivity extends Activity {
             boolean isSelected = i == selectedIndex;
             boolean focused = tabBtn.hasFocus();
             tabBtn.setBackground(isSelected
-                    ? panelBackground(0xFFFF9A4D, ACCENT,
+                    ? panelBackground(0xFFF2C14E, ACCENT,
                             focused ? TEXT : AMBER,
-                            focused ? 3 : 1, 12)
+                            focused ? 3 : 1, 999)
                     : panelBackground(PANEL_HI, PANEL,
                             focused ? TEXT : LINE,
-                            focused ? 3 : 1, 12));
+                            focused ? 3 : 1, 999));
             tabBtn.setTextColor(isSelected ? INK : TEXT);
             tabBtn.setTypeface(isSelected || focused
                     ? Typeface.DEFAULT_BOLD : FONT_MEDIUM);
@@ -9134,7 +11153,8 @@ public class MainActivity extends Activity {
                 + SeriesSeasons.episodeLabel(ep, seriesChannel.name) + "…",
                 Toast.LENGTH_SHORT).show();
         PlaylistHolder.parentChannel = seriesChannel;
-        PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
+        PlaylistHolder.source = active;
+            PlaylistHolder.channels = new ArrayList<>(seasonEpisodes);
         PlaylistHolder.index = pos;
         store.addRecent(ep, seriesChannel);
         cancelCatalogLoadForPlayback();
@@ -9153,7 +11173,8 @@ public class MainActivity extends Activity {
         lastSeriesKey = seriesChannel.key();
         lastSeasonNumber = season.number;
         PlaylistHolder.parentChannel = seriesChannel;
-        PlaylistHolder.channels = new ArrayList<>(
+        PlaylistHolder.source = active;
+            PlaylistHolder.channels = new ArrayList<>(
                 java.util.Collections.singletonList(chosen));
         PlaylistHolder.index = 0;
         store.addRecent(chosen, seriesChannel);
@@ -9326,7 +11347,8 @@ public class MainActivity extends Activity {
         List<Channel> single = new ArrayList<>();
         single.add(channel);
         PlaylistHolder.parentChannel = null;
-        PlaylistHolder.channels = single;
+        PlaylistHolder.source = active;
+            PlaylistHolder.channels = single;
         PlaylistHolder.index = 0;
         cancelCatalogLoadForPlayback();
         startActivity(new Intent(this, PlayerActivity.class));
@@ -9416,12 +11438,16 @@ public class MainActivity extends Activity {
         if (epgUrl == null) return;
 
         Set<String> wantedIds = new LinkedHashSet<>();
-        boolean needPast = false;
+        // 1.6.41 guide TV : programmes passés + futurs bornés
+        // (Epg plafonne), donc pas d'arrêt anticipé
+        // en-cours/suivant. Même fil dédié basse priorité,
+        // même délai total, instantanés partiels : les chaînes
+        // restent utilisables pendant tout le parsing.
+        boolean needPast = true;
         for (Channel c : loadedLive) {
             if (c.tvgId != null && !c.tvgId.trim().isEmpty()) {
                 wantedIds.add(c.tvgId.trim());
             }
-            if (c.hasReplay()) needPast = true;
         }
         if (wantedIds.isEmpty()) {
             // Aucun tvg-id : le guide ne pourrait rien afficher,
@@ -9623,11 +11649,10 @@ public class MainActivity extends Activity {
     }
 
     private void showErrorDialog(String title, String message) {
-        new AlertDialog.Builder(this)
+        showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
-                .setPositiveButton("OK", null)
-                .show();
+                .setPositiveButton("OK", null));
     }
 
     /**
@@ -9829,12 +11854,12 @@ public class MainActivity extends Activity {
                         store.dismissedUpdateVersion(), manual)) {
                     showUpdateAvailableDialog(found, installed);
                 } else if (manual) {
-                    new AlertDialog.Builder(this)
+                    showStyledDialog(new AlertDialog.Builder(this)
                             .setTitle("Mise à jour")
                             .setMessage("Donbonbon TV est à jour "
                                     + "(version " + installed + ").")
                             .setPositiveButton("OK", null)
-                            .show();
+                            );
                 }
             });
         });
@@ -9861,6 +11886,7 @@ public class MainActivity extends Activity {
         dialog.setOnCancelListener(d ->
                 store.setDismissedUpdateVersion(release.version));
         dialog.show();
+        prepareDialogButtons(dialog, null);
     }
 
     /** Télécharge l'APK de la release dans le cache interne, avec progression. */
@@ -9886,6 +11912,7 @@ public class MainActivity extends Activity {
                 .setCancelable(false)
                 .create();
         progressDialog.show();
+        prepareDialogButtons(progressDialog, null);
 
         executeIo(() -> {
             File apk = null;
@@ -10001,7 +12028,7 @@ public class MainActivity extends Activity {
     private void installUpdate(File apk) {
         if (!canInstallPackages()) {
             pendingUpdateApk = apk;
-            new AlertDialog.Builder(this)
+            showStyledDialog(new AlertDialog.Builder(this)
                     .setTitle("Autorisation nécessaire")
                     .setMessage("Android doit autoriser Donbonbon TV à "
                             + "installer la mise à jour. Dans les réglages "
@@ -10023,7 +12050,7 @@ public class MainActivity extends Activity {
                     })
                     .setNegativeButton("Plus tard",
                             (d, w) -> pendingUpdateApk = null)
-                    .show();
+                    );
             return;
         }
         launchUpdateInstaller(apk);
@@ -10142,11 +12169,13 @@ public class MainActivity extends Activity {
     private void showDiagnosticJournal() {
         final String text = diagnosticJournalText();
         ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(true);
+        scroll.setFocusableInTouchMode(true);
         TextView view = makeLabel(text, 13, TEXT);
         view.setTextIsSelectable(true);
         view.setPadding(dp(20), dp(16), dp(20), dp(16));
         scroll.addView(view);
-        new AlertDialog.Builder(this)
+        AlertDialog journalDialog = showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Journal de connexion")
                 .setView(scroll)
                 .setPositiveButton("Partager / exporter",
@@ -10192,7 +12221,10 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Fermer", null)
-                .show();
+                );
+        prepareDialogButtons(journalDialog,
+                journalDialog.getButton(
+                        AlertDialog.BUTTON_NEGATIVE));
     }
 
     private void showCrashJournal() {
@@ -10202,11 +12234,11 @@ public class MainActivity extends Activity {
             text = new String(java.nio.file.Files.readAllBytes(
                     f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
         } catch (Throwable ignored) {}
-        new AlertDialog.Builder(this)
+        showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Journal de plantage")
                 .setMessage(DiagnosticLog.sanitize(text))
                 .setPositiveButton("Fermer", null)
-                .show();
+                );
     }
 
     /** Actions sur une source : utiliser, modifier (personnelles
@@ -10241,7 +12273,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDeleteSource(Source victim) {
-        new AlertDialog.Builder(this)
+        AlertDialog deleteDialog = showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Supprimer la source")
                 .setMessage("Supprimer « " + victim.displayLabel() + " » de cet appareil ?")
                 .setPositiveButton("Supprimer", (d2, w2) -> {
@@ -10259,7 +12291,10 @@ public class MainActivity extends Activity {
                     reloadSourcesAndLoad();
                 })
                 .setNegativeButton("Annuler", null)
-                .show();
+                );
+        prepareDialogButtons(deleteDialog,
+                deleteDialog.getButton(
+                        AlertDialog.BUTTON_NEGATIVE));
     }
 
     private void showDeleteSourceDialog() {
@@ -10463,7 +12498,7 @@ public class MainActivity extends Activity {
                 "⚠ Si ton serveur est en http (sans « s »), les échanges "
                         + "avec ce serveur ne sont pas chiffrés. "
                         + "Préfère l'adresse https si ton fournisseur la propose.",
-                13, 0xFFFFC46B);
+                13, 0xFFF6D27A);
         xtreamSection.addView(httpWarning);
         form.addView(xtreamSection);
 
@@ -10696,6 +12731,9 @@ public class MainActivity extends Activity {
                 .create();
         sourceDialogHolder[0] = sourceDialog;
         sourceDialog.show();
+        // D-pad : premier champ au focus, boutons préparés ;
+        // bas/haut parcourent champs, cases et boutons.
+        prepareDialogButtons(sourceDialog, nameField);
     }
 
     private void showPasteDialog() {
@@ -10706,7 +12744,7 @@ public class MainActivity extends Activity {
         paste.setBackground(topBarFieldBackground(false));
         paste.setMinLines(8);
         paste.setGravity(Gravity.TOP);
-        new AlertDialog.Builder(this)
+        showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Coller le contenu de la playlist M3U")
                 .setView(paste)
                 .setPositiveButton("Utiliser ce contenu", (d, w) -> {
@@ -10727,7 +12765,7 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Annuler", null)
-                .show();
+                , paste);
     }
 
     /** Import d'une source pré-enregistrée depuis un fichier
@@ -11015,13 +13053,13 @@ public class MainActivity extends Activity {
     }
 
     private void showStorageReadError(String message, int requestCode) {
-        new AlertDialog.Builder(this)
+        showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Lecture impossible")
                 .setMessage(message)
                 .setPositiveButton("Choisir un fichier…",
                         (d, w) -> launchDocumentPicker(requestCode))
                 .setNegativeButton("Fermer", null)
-                .show();
+                );
     }
 
     private void importSourcesFrom(String content) {
@@ -11130,6 +13168,53 @@ public class MainActivity extends Activity {
             });
             return;
         }
+        if (requestCode == REQ_BACKUP_SAVE
+                && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            executeIo(() -> {
+                try (java.io.OutputStream out = getContentResolver()
+                        .openOutputStream(uri)) {
+                    if (out == null) throw new java.io.IOException();
+                    out.write(pendingBackupEncrypted.getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+                    runOnUiThread(() -> Toast.makeText(this,
+                            "Sauvegarde chiffrée enregistrée",
+                            Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    runOnUiThread(this::writeBackupToAppStorage);
+                }
+            });
+            return;
+        }
+        if (requestCode == REQ_BACKUP_OPEN
+                && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            executeIo(() -> {
+                try (InputStream in = getContentResolver()
+                        .openInputStream(uri)) {
+                    ByteArrayOutputStream out =
+                            new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while (in != null && (n = in.read(buf)) != -1) {
+                        if (out.size() + n > 20_000_000) {
+                            throw new java.io.IOException("trop gros");
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    String content = out.toString("UTF-8");
+                    runOnUiThread(() ->
+                            promptRestorePassword(content));
+                } catch (Exception e) {
+                    runOnUiThread(() -> showErrorDialog(
+                            "Restauration impossible",
+                            "Impossible de lire ce fichier."));
+                }
+            });
+            return;
+        }
         if (requestCode == REQ_FILE && resultCode == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri == null) return;
@@ -11210,11 +13295,11 @@ public class MainActivity extends Activity {
                 + "Si tu transmets l'application à quelqu'un, envoie seulement "
                 + "le fichier APK : chacun saisit sa propre source légale. "
                 + "Ne partage jamais tes identifiants Xtream ni ta playlist personnelle.";
-        new AlertDialog.Builder(this)
+        showStyledDialog(new AlertDialog.Builder(this)
                 .setTitle("Confidentialité")
                 .setMessage(message)
                 .setPositiveButton("Compris", null)
-                .show();
+                );
     }
 
     // --------------------------------------------------------------- Listes
@@ -11376,7 +13461,17 @@ public class MainActivity extends Activity {
             sourceSize = seriesCategories.size();
         } else if ("direct".equals(tab) || "replay".equals(tab)) {
             sourceKey = live;
-            sourceSize = live.size();
+            // 1.6.41 bug Z10 : les catégories Direct arrivent
+            // APRÈS les chaînes (1.6.36) et assignent group en
+            // place, même liste/même taille : le cache restait
+            // bloqué sur « Toutes les catégories ». La taille
+            // inclut donc la carte catégories + groupes
+            // épinglés/masqués, qui invalident le cache.
+            sourceSize = live.size() * 100000
+                    + liveCategories.size() * 100
+                    + System.identityHashCode(liveCategories) % 97
+                    + pinnedGroups().hashCode() % 89
+                    + hiddenGroups().hashCode() % 83;
         } else {
             sourceKey = null; // favoris/récents : petit, pas de cache
             sourceSize = -1;
@@ -11393,6 +13488,23 @@ public class MainActivity extends Activity {
                 groups.addAll(vodCategories.values());
             } else if (sourceKey == seriesCategories) {
                 groups.addAll(seriesCategories.values());
+            } else if ("direct".equals(tab)
+                    || "replay".equals(tab)) {
+                // Direct/Replay 1.6.41 : toutes les catégories
+                // séparées et sélectionnables individuellement
+                // (groupes des chaînes + carte fournisseur,
+                // épinglées d'abord, masquées exclues).
+                items = TvFeatures.categoryItems(baseList(),
+                        liveCategories.values(), pinnedGroups(),
+                        hiddenGroups());
+                if (sourceKey != null) {
+                    cachedCategorySource = sourceKey;
+                    cachedCategoryTab = tab;
+                    cachedCategorySize = sourceSize;
+                    cachedCategoryItems = items;
+                }
+                applyCategoryItems(items);
+                return;
             } else {
                 for (Channel c : baseList()) {
                     if (c.group != null
@@ -11417,6 +13529,10 @@ public class MainActivity extends Activity {
                 cachedCategoryItems = items;
             }
         }
+        applyCategoryItems(items);
+    }
+
+    private void applyCategoryItems(List<String> items) {
         updatingCategorySpinner = true;
         try {
             if (items != appliedCategoryItems) {
@@ -11428,8 +13544,13 @@ public class MainActivity extends Activity {
             // Catégorie courante préservée (ex. arrivée d'une
             // page Internet Archive) ; bascule d'onglet/source
             // = category "" déjà remise à zéro par l'appelant.
+            // Catégorie masquée/disparue : retour à Toutes.
             int selected = category.isEmpty()
                     ? 0 : items.indexOf(category);
+            if (selected < 0) {
+                category = "";
+                selected = 0;
+            }
             categorySpinner.setSelection(Math.max(0, selected));
         } finally {
             updatingCategorySpinner = false;
@@ -11470,6 +13591,8 @@ public class MainActivity extends Activity {
         boolean freeActive;
         boolean m3u;
         boolean favoritesOnly;
+        java.util.List<String> pinnedGroups;
+        java.util.Set<String> hiddenGroups;
         java.util.Set<String> favoriteKeys;
         List<Channel> base;               // copie immuable, ou null
         List<Store.Entry> baseEntries;    // favoris/récents, ou null
@@ -11518,6 +13641,8 @@ public class MainActivity extends Activity {
         req.m3u = active != null && !"xtream".equals(active.type)
                 && !StalkerProtocol.TYPE.equals(active.type);
         req.favoritesOnly = favoritesOnlyCurrent();
+        req.pinnedGroups = pinnedGroups();
+        req.hiddenGroups = hiddenGroups();
         if (req.favoritesOnly) {
             req.favoriteKeys = "series".equals(tab)
                     ? seriesFavoriteContainerKeys()
@@ -11572,6 +13697,46 @@ public class MainActivity extends Activity {
                     ? iaSeriesLoading : iaFilmsLoading;
             req.iaSeriesLoaded = iaSeriesItems.size();
         }
+        // Cache résultat (1.6.36) : même catalogue, mêmes
+        // paramètres, mêmes favoris/récents/catégories =
+        // application immédiate, aucun recalcul.
+        final String listCacheKey = req.catalog
+                ? FluidityPolicy.listCacheKey(req.tab,
+                        req.category, req.query, req.sort,
+                        req.year, req.favoritesOnly,
+                        req.displayLimit,
+                        System.identityHashCode(
+                                "series".equals(req.tab)
+                                        ? series : vod),
+                        req.base == null ? 0 : req.base.size(),
+                        entriesStamp(req.favoriteEntries),
+                        entriesStamp(req.recentEntries))
+                        + '|' + System.identityHashCode(
+                                "series".equals(req.tab)
+                                        ? seriesCategories
+                                        : vodCategories)
+                        + '|' + req.catalogComplete
+                        + '|' + req.catalogLoading
+                        + '|' + req.iaTotal + '|' + req.iaLoading
+                        + '|' + req.iaSeriesLoaded
+                        + '|' + (req.favoriteKeys == null ? 0
+                                : req.favoriteKeys.hashCode())
+                : null;
+        if (listCacheKey != null) {
+            ListResult cachedResult;
+            synchronized (listResultCache) {
+                cachedResult = listResultCache.get(listCacheKey);
+            }
+            if (cachedResult != null) {
+                skeletonOnNextCatalogList = false;
+                applyListResult(req, cachedResult);
+                return;
+            }
+        }
+        if (skeletonOnNextCatalogList && req.catalog) {
+            skeletonOnNextCatalogList = false;
+            showCatalogSkeleton(req.tab);
+        }
         executeListIo(() -> {
             ListResult result;
             try {
@@ -11582,6 +13747,17 @@ public class MainActivity extends Activity {
                 return;
             }
             if (result == null) return; // périmé : jeté
+            if (listCacheKey != null) {
+                synchronized (listResultCache) {
+                    listResultCache.put(listCacheKey, result);
+                    while (listResultCache.size() > 6) {
+                        java.util.Iterator<String> it =
+                                listResultCache.keySet().iterator();
+                        it.next();
+                        it.remove();
+                    }
+                }
+            }
             runOnUiThread(() -> {
                 // Seule la dernière génération s'applique.
                 if (req.generation != listGeneration.get()
@@ -11595,6 +13771,65 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    /** Empreinte favoris/récents pour la clé de cache liste :
+     *  taille + dates d'ajout (tout ajout/retrait la change). */
+    private static long entriesStamp(
+            List<Store.Entry> entries) {
+        if (entries == null) return 0L;
+        long stamp = entries.size();
+        for (Store.Entry e : entries) {
+            stamp = stamp * 31L + e.when;
+            stamp = stamp * 31L + e.key.hashCode();
+        }
+        return stamp;
+    }
+
+    /** Squelette Films/Séries immédiat (1.6.36) : titre de
+     *  section + barres placeholder, remplacé par les vraies
+     *  rangées dès le calcul terminé. Aucun focus volé. */
+    private void showCatalogSkeleton(String forTab) {
+        if (catalogRowsLayout == null) return;
+        try {
+            catalogRowsLayout.removeAllViews();
+            posterSlots.clear();
+            catalogCardByKey.clear();
+            catalogRowStates.clear();
+            pendingCatalogRows = new ArrayList<>();
+            builtCatalogCards = 0;
+            catalogFocusedRow = -1;
+            TextView label = makeLabel(
+                    ("series".equals(forTab)
+                            ? "Séries" : "Films")
+                            + " — chargement…", 18, TEXT);
+            label.setTypeface(Typeface.DEFAULT_BOLD);
+            label.setPadding(dp(8), dp(14), dp(8), dp(8));
+            catalogRowsLayout.addView(label);
+            int barHeight = dp(estimatedCatalogRowHeightPx()
+                    / Math.max(1, (int) getResources()
+                            .getDisplayMetrics().density));
+            for (int i = 0; i < 2; i++) {
+                View bar = new View(this);
+                bar.setBackground(posterPlaceholder());
+                bar.setFocusable(false);
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                Math.max(dp(80), barHeight));
+                lp.setMargins(dp(8), dp(6), dp(8), dp(6));
+                bar.setLayoutParams(lp);
+                catalogRowsLayout.addView(bar);
+            }
+            if (resultCountView != null) {
+                resultCountView.setText(
+                        ("series".equals(forTab)
+                                ? "Séries" : "Films")
+                                + " — chargement…");
+            }
+        } catch (Throwable e) {
+            journalStartup("squelette-catalogue", e);
+        }
     }
 
     private static List<Channel> immutableCopy(List<Channel> list) {
@@ -11645,6 +13880,22 @@ public class MainActivity extends Activity {
             filtered = CatalogFilter.filterPlain(base, req.category,
                     req.query, "replay".equals(req.tab), cancelled);
             if (filtered == null) return null;
+        }
+        // Groupes masqués/épinglés Direct (1.6.41) : masqués
+        // exclus sauf catégorie explicitement choisie (alors
+        // déjà filtrée), épinglés d'abord en tri stable.
+        if (!req.catalog && ("direct".equals(req.tab)
+                || "replay".equals(req.tab))) {
+            if (req.category.isEmpty() && req.hiddenGroups != null
+                    && !req.hiddenGroups.isEmpty()) {
+                List<Channel> kept = new ArrayList<>();
+                for (Channel c : filtered) {
+                    if (!TvFeatures.isHidden(c.group,
+                            req.hiddenGroups)) kept.add(c);
+                }
+                filtered = kept;
+            }
+            TvFeatures.sortPinnedFirst(filtered, req.pinnedGroups);
         }
         // Dédoublonnage (même flux répété par le fournisseur) puis
         // filtre « Favoris seulement » de la section (1.6.20).
@@ -11937,6 +14188,8 @@ public class MainActivity extends Activity {
         if (loadGate.isBlocking()) return;
         if (pos < 0 || pos >= displayed.size()) return;
         Channel chosen = displayed.get(pos);
+        if (!checkParental(chosen,
+                () -> playAtInternal(pos))) return;
         if (alreadyOpening(tab + ":" + pos + ":" + chosen.name)) return;
         // Plein écran sur la chaîne en aperçu : le lecteur d'aperçu
         // est transmis tel quel au lecteur plein écran (même flux,
@@ -12008,16 +14261,19 @@ public class MainActivity extends Activity {
         PlaylistHolder.parentChannel = null;
         if (pos >= 0 && pos < displayed.size()
                 && displayed.get(pos).key().equals(chosen.key())) {
+            PlaylistHolder.source = active;
             PlaylistHolder.channels = new ArrayList<>(displayed);
             PlaylistHolder.index = pos;
         } else {
             // Liste rafraîchie pendant le dialogue : lire
             // l'élément choisi, pas son ancien index.
+            PlaylistHolder.source = active;
             PlaylistHolder.channels = new ArrayList<>(
                     java.util.Collections.singletonList(chosen));
             PlaylistHolder.index = 0;
         }
         store.addRecent(chosen);
+        recordZap(chosen);
         if (handoff) {
             cancelPendingPreview();
             if (previewListener != null) {
@@ -12099,8 +14355,8 @@ public class MainActivity extends Activity {
         int controlH = compactCatalog ? dp(38)
                 : ViewGroup.LayoutParams.WRAP_CONTENT;
         if (searchField != null) {
-            searchField.setPadding(dp(12), compactCatalog ? dp(4) : dp(10),
-                    dp(12), compactCatalog ? dp(4) : dp(10));
+            searchField.setPadding(dp(18), compactCatalog ? dp(4) : dp(10),
+                    dp(18), compactCatalog ? dp(4) : dp(10));
             searchField.setLayoutParams(new LinearLayout.LayoutParams(
                     0, controlH, 1f));
         }
@@ -12118,7 +14374,7 @@ public class MainActivity extends Activity {
                     dp(6), compactCatalog ? dp(2) : dp(6));
         }
         if (heroTitle != null) {
-            heroTitle.setTextSize(metrics.compact ? 18 : 21);
+            heroTitle.setTextSize(metrics.compact ? 20 : 26);
             heroTitle.setMaxLines(metrics.compact ? 1 : 2);
         }
         if (heroMeta != null) {
@@ -12184,7 +14440,7 @@ public class MainActivity extends Activity {
             playAt(pos);
         } else {
             // Toucher délibéré : délai plus court que le D-pad.
-            schedulePreview(chosen, 350);
+            schedulePreview(chosen, 250);
         }
     }
 
@@ -12222,6 +14478,17 @@ public class MainActivity extends Activity {
     private void schedulePreview(Channel channel, long delayMs) {
         if (!loadGate.previewAllowed()) return;
         if (channel == null || !previewEnabled()) return;
+        if (isChannelLocked(channel)) {
+            // Chaîne verrouillée : aucun aperçu automatique,
+            // OK demandera le PIN.
+            cancelPendingPreview();
+            stopPreviewPlayer();
+            previewChannel = channel;
+            previewStartedKey = "";
+            showPreviewInfo(channel,
+                    "🔒 Chaîne verrouillée — OK pour saisir le PIN");
+            return;
+        }
         if (stalkerUnresolved(channel)) {
             if (previewChannel != null
                     && previewChannel.key().equals(channel.key())) {
@@ -12357,12 +14624,16 @@ public class MainActivity extends Activity {
                 public void onPlayerError(PlaybackException error) {
                     Channel current = previewChannel;
                     if (current == null) return;
-                    if (!previewTriedAlt && current.altUrl != null
-                            && playableUrl(current.altUrl)) {
+                    String previewFallback =
+                            FluidityPolicy.fallbackUrl(current);
+                    if (!previewTriedAlt
+                            && playableUrl(previewFallback)) {
                         previewTriedAlt = true;
                         PlayerAudio.configure(MainActivity.this, previewPlayer);
+                        previewPlayer.stop();
+                        previewPlayer.clearMediaItems();
                         previewPlayer.setMediaItem(
-                                MediaItem.fromUri(current.altUrl));
+                                MediaItem.fromUri(previewFallback));
                         previewPlayer.prepare();
                         PlayerAudio.ensureAudible(previewPlayer);
                         previewPlayer.setPlayWhenReady(true);
@@ -12380,7 +14651,9 @@ public class MainActivity extends Activity {
         previewPlayer.stop();
         previewPlayer.clearMediaItems();
         PlayerAudio.configure(this, previewPlayer);
-        previewPlayer.setMediaItem(MediaItem.fromUri(channel.url));
+        // Direct .ts préféré au .m3u8 (1.6.36), repli auto.
+        previewPlayer.setMediaItem(MediaItem.fromUri(
+                FluidityPolicy.preferredUrl(channel)));
         previewPlayer.prepare();
         PlayerAudio.ensureAudible(previewPlayer);
         previewPlayer.setPlayWhenReady(true);
@@ -12437,7 +14710,7 @@ public class MainActivity extends Activity {
             previewMeta.setText(sb.toString());
             previewLogo.setImageBitmap(null);
             previewLogo.setBackground(posterPlaceholder());
-            if (channel.logo != null && channel.logo.startsWith("http")) {
+            if (PosterPolicy.isLoadableImageUrl(channel.logo)) {
                 loadLogo(channel.logo, previewLogo);
             }
         }
@@ -12462,6 +14735,160 @@ public class MainActivity extends Activity {
             if (keep) out.add(c);
         }
         return out;
+    }
+
+
+    // ---- Position exacte Films/Séries (1.6.37 / 1.7.34) ----
+
+    /** Snapshot courant de l'onglet, créé/réinitialisé si
+     *  les paramètres d'affichage ont changé. */
+    private CatalogPosition catalogPositionSnapshot() {
+        CatalogPosition snap = catalogPositions.get(tab);
+        if (snap == null || !snap.matches(tab, category, query,
+                currentSort(), currentYear(),
+                favoritesOnlyCurrent())) {
+            snap = new CatalogPosition();
+            snap.tab = tab;
+            snap.category = category;
+            snap.query = query;
+            snap.sort = currentSort();
+            snap.year = currentYear();
+            snap.favoritesOnly = favoritesOnlyCurrent();
+            catalogPositions.put(tab, snap);
+        }
+        return snap;
+    }
+
+    /** Capture complète : item/rangée au focus + scrolls.
+     *  Appelée au focus, au clic, avant fiche/favori/lecture
+     *  (onPause) — jamais pendant une reconstruction, qui
+     *  remet les scrolls à 0 temporairement. */
+    private void captureCatalogPosition() {
+        if (!isCatalogTab() || buildingCatalogRows
+                || catalogDialogOpen > 0
+                || frozenCatalogPosition != null) return;
+        CatalogPosition snap = catalogPositionSnapshot();
+        snap.rowIndex = catalogFocusedRow;
+        snap.rowTitle = catalogFocusedRowTitle;
+        snap.itemIndex = catalogFocusedItem;
+        snap.itemKey = catalogFocusedKey;
+        if (catalogScroll != null) {
+            snap.scrollY = catalogScroll.getScrollY();
+        }
+        for (CatalogRowState st : catalogRowStates) {
+            int sx = st.scroller != null
+                    ? st.scroller.getScrollX() : st.scrollX;
+            if (sx > 0 || snap.rowScrollX.containsKey(
+                    st.row.title)) {
+                snap.rowScrollX.put(st.row.title, sx);
+            }
+        }
+    }
+
+    /** Capture scroll seul (défilement tactile sans focus) :
+     *  ne réinitialise jamais un snapshot d'autres paramètres. */
+    private void captureCatalogScroll() {
+        if (!isCatalogTab() || buildingCatalogRows) return;
+        CatalogPosition snap = catalogPositions.get(tab);
+        if (snap == null || !snap.matches(tab, category, query,
+                currentSort(), currentYear(),
+                favoritesOnlyCurrent())) return;
+        if (catalogScroll != null) {
+            snap.scrollY = catalogScroll.getScrollY();
+        }
+    }
+
+    /** Capture allégée au focus carte (1.6.40) : item,
+     *  scroll vertical et scroll de la rangée focalisée
+     *  seulement — pas la boucle sur toutes les rangées à
+     *  chaque appui D-pad. La capture complète reste faite
+     *  au clic et en onPause (position exacte préservée). */
+    private void captureCatalogFocusPosition(
+            CatalogRowState rowState) {
+        if (!isCatalogTab() || buildingCatalogRows
+                || catalogDialogOpen > 0
+                || frozenCatalogPosition != null) return;
+        CatalogPosition snap = catalogPositionSnapshot();
+        snap.rowIndex = catalogFocusedRow;
+        snap.rowTitle = catalogFocusedRowTitle;
+        snap.itemIndex = catalogFocusedItem;
+        snap.itemKey = catalogFocusedKey;
+        if (catalogScroll != null) {
+            snap.scrollY = catalogScroll.getScrollY();
+        }
+        if (rowState != null && rowState.scroller != null) {
+            int sx = rowState.scroller.getScrollX();
+            if (sx > 0 || snap.rowScrollX.containsKey(
+                    rowState.row.title)) {
+                snap.rowScrollX.put(rowState.row.title, sx);
+            }
+        }
+    }
+
+    /** Item visé par une carte (focus/clic/étoile). */
+    private void noteCatalogItem(Channel channel,
+                                 CatalogRowState rowState,
+                                 int itemIndex) {
+        catalogFocusedKey = channel == null ? "" : channel.key();
+        catalogFocusedRow = rowState == null ? -1 : rowState.index;
+        catalogFocusedRowTitle = rowState == null
+                ? "" : rowState.row.title;
+        catalogFocusedItem = itemIndex;
+        captureCatalogPosition();
+    }
+
+    /** Snapshot restaurable pour la vue courante, ou null. */
+    private CatalogPosition restorableCatalogPosition() {
+        if (!isCatalogTab() || focusCatalogOnNextBuild) return null;
+        CatalogPosition snap = frozenCatalogPosition != null
+                ? frozenCatalogPosition
+                : catalogPositions.get(tab);
+        if (snap == null) return null;
+        if (!snap.matches(tab, category, query, currentSort(),
+                currentYear(), favoritesOnlyCurrent())) {
+            // Recherche/catégorie/tri/année/filtre changés :
+            // nouvelle vue, repartir en haut.
+            catalogPositions.remove(tab);
+            return null;
+        }
+        return snap.hasItem() || snap.scrollY > 0 ? snap : null;
+    }
+
+    /** Focus exact après fermeture fiche/dialogue : rangée
+     *  et item du snapshot, scrolls exacts, sans le
+     *  recentrage automatique du listener de focus. */
+    private boolean restoreCatalogFocus() {
+        if (!isCatalogTab() || catalogRowStates.isEmpty()) {
+            return false;
+        }
+        CatalogPosition snap = restorableCatalogPosition();
+        if (snap == null) return false;
+        int rowIndex = snap.resolveRow(pendingCatalogRows);
+        if (rowIndex < 0
+                || rowIndex >= catalogRowStates.size()) {
+            return false;
+        }
+        CatalogRowState st = catalogRowStates.get(rowIndex);
+        int itemIndex = snap.resolveItem(st.row);
+        if (itemIndex < 0) return false;
+        View card = catalogCardAt(st, itemIndex);
+        if (card == null) return false;
+        restoringCatalogPosition = true;
+        try {
+            if (catalogScroll != null) {
+                catalogScroll.scrollTo(0, snap.scrollY);
+            }
+            if (st.scroller != null) {
+                st.scroller.scrollTo(
+                        snap.scrollXFor(st.row.title), 0);
+            }
+            card.requestFocus();
+        } finally {
+            restoringCatalogPosition = false;
+        }
+        frozenCatalogPosition = null;
+        schedulePosterScan();
+        return true;
     }
 
     /** Reconstruit les rangées d'affiches depuis la liste filtrée
@@ -12492,6 +14919,11 @@ public class MainActivity extends Activity {
                 && catalogScroll != null
                 ? catalogScroll.getScrollY() : 0;
         preserveCatalogScrollOnce = false;
+        // Position exacte à restaurer (retour fiche/favori/
+        // lecture, reconstruction à paramètres inchangés).
+        final CatalogPosition restoreSnap =
+                restorableCatalogPosition();
+        buildingCatalogRows = true;
         catalogRowsLayout.removeAllViews();
         posterSlots.clear();
         catalogCardByKey.clear();
@@ -12519,22 +14951,78 @@ public class MainActivity extends Activity {
         // perçu incomplet). Hauteur totale = toutes les
         // catégories ; construction paresseuse bornée
         // (syncCatalogRowWindow).
+        int restoreRow = restoreSnap == null ? -1
+                : restoreSnap.resolveRow(pendingCatalogRows);
+        int restoreItem = restoreRow < 0 ? -1
+                : restoreSnap.resolveItem(
+                        pendingCatalogRows.get(restoreRow));
         for (int i = 0; i < pendingCatalogRows.size(); i++) {
             CatalogRowState st = new CatalogRowState(
                     pendingCatalogRows.get(i), i);
             st.heightPx = catalogRowHeightPx;
             st.spacer = makeRowSpacer(catalogRowHeightPx);
+            if (restoreSnap != null) {
+                // Scroll horizontal exact de chaque rangée
+                // visitée + fenêtre de cartes autour de lui
+                // (rangée cible : autour de l'item exact).
+                st.scrollX = restoreSnap.scrollXFor(st.row.title);
+                if (i == restoreRow && restoreItem >= 0) {
+                    int[] window = CatalogRowWindow
+                            .horizontalWindow(st.row.items.size(),
+                                    posterPolicy.cardsPerChunk,
+                                    posterPolicy.maxBuiltCardsPerRow,
+                                    restoreItem, 0, 0);
+                    st.start = window[0];
+                    st.end = window[1];
+                } else if (st.scrollX > 0
+                        && !st.row.items.isEmpty()) {
+                    int first = Math.min(st.scrollX
+                            / Math.max(1, cardPitchPx()),
+                            st.row.items.size() - 1);
+                    int[] window = CatalogRowWindow
+                            .horizontalWindow(st.row.items.size(),
+                                    posterPolicy.cardsPerChunk,
+                                    posterPolicy.maxBuiltCardsPerRow,
+                                    first, 0, 0);
+                    st.start = window[0];
+                    st.end = window[1];
+                }
+            }
             catalogRowStates.add(st);
             catalogRowsLayout.addView(st.spacer);
         }
         appendCatalogRows(posterPolicy.initialRows);
-        // Détail par défaut : l'affiche au focus si elle existe
-        // encore, sinon la première de la première rangée.
-        Channel heroChannel = null;
-        for (Channel c : displayed) {
-            if (c.key().equals(catalogFocusedKey)) {
-                heroChannel = c;
-                break;
+        if (restoreRow >= 0) {
+            // Rangée cible + voisines construites d'emblée,
+            // même loin dans le catalogue (pas seulement les
+            // premières rangées).
+            catalogFocusedRow = restoreRow;
+            catalogFocusedItem = restoreItem;
+            catalogFocusedRowTitle =
+                    pendingCatalogRows.get(restoreRow).title;
+            if (restoreItem >= 0) {
+                catalogFocusedKey = pendingCatalogRows
+                        .get(restoreRow).items.get(restoreItem)
+                        .key();
+            }
+            for (int i = restoreRow - 1; i <= restoreRow + 1; i++) {
+                if (i >= 0 && i < catalogRowStates.size()) {
+                    ensureCatalogRowBuilt(catalogRowStates.get(i));
+                }
+            }
+            recycleCatalogRows();
+        }
+        // Détail par défaut : item restauré, sinon l'affiche
+        // au focus si elle existe encore, sinon la première.
+        Channel heroChannel = restoreRow >= 0 && restoreItem >= 0
+                ? pendingCatalogRows.get(restoreRow).items
+                        .get(restoreItem) : null;
+        if (heroChannel == null) {
+            for (Channel c : displayed) {
+                if (c.key().equals(catalogFocusedKey)) {
+                    heroChannel = c;
+                    break;
+                }
             }
         }
         if (heroChannel == null && !pendingCatalogRows.isEmpty()
@@ -12546,10 +15034,16 @@ public class MainActivity extends Activity {
                 || pendingCatalogRows.get(0).items.isEmpty() ? null
                 : catalogCardByKey.get(
                         pendingCatalogRows.get(0).items.get(0).key());
+        buildingCatalogRows = false;
         if (focusCatalogOnNextBuild && firstCard != null) {
             focusCatalogOnNextBuild = false;
             firstCard.requestFocus();
-        } else if (hadFocus
+        } else if (restoreRow >= 0 && catalogDialogOpen == 0) {
+            // Focus exact différé après layout ; derrière un
+            // dialogue (favori depuis la fiche), le focus est
+            // rendu à la fermeture (restoreCatalogFocus).
+            catalogScroll.post(this::restoreCatalogFocus);
+        } else if (restoreRow < 0 && hadFocus
                 && catalogCardByKey.containsKey(catalogFocusedKey)) {
             catalogCardByKey.get(catalogFocusedKey).requestFocus();
         }
@@ -12557,7 +15051,19 @@ public class MainActivity extends Activity {
         if (catalogScroll != null) {
             catalogScroll.post(this::syncCatalogRowWindow);
             catalogScroll.post(this::requestVisiblePosters);
-            if (savedScrollY > 0) {
+            if (restoreSnap != null) {
+                final int y = restoreSnap.scrollY;
+                catalogScroll.post(() -> {
+                    restoringCatalogPosition = true;
+                    try {
+                        catalogScroll.scrollTo(0, y);
+                    } finally {
+                        restoringCatalogPosition = false;
+                    }
+                    syncCatalogRowWindow();
+                    requestVisiblePosters();
+                });
+            } else if (savedScrollY > 0) {
                 catalogScroll.post(() -> catalogScroll.scrollTo(
                         0, savedScrollY));
             }
@@ -12645,9 +15151,9 @@ public class MainActivity extends Activity {
     private void buildCatalogRow(CatalogRowState st, int childIndex) {
         CatalogLayout metrics = catalogMetrics();
         TextView rowTitle = makeLabel(st.row.title,
-                metrics.compact ? 16 : 18, TEXT);
+                metrics.compact ? 17 : 20, AMBER);
         rowTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        rowTitle.setLetterSpacing(0.02f);
+        rowTitle.setLetterSpacing(0.03f);
         rowTitle.setPadding(dp(8), metrics.compact ? dp(8) : dp(14),
                 dp(8), dp(4));
         st.title = rowTitle;
@@ -12656,13 +15162,26 @@ public class MainActivity extends Activity {
         scroller.setHorizontalScrollBarEnabled(false);
         scroller.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
             st.scrollX = x;
+            if (!restoringCatalogPosition
+                    && !buildingCatalogRows
+                    && isCatalogTab()) {
+                CatalogPosition snap =
+                        catalogPositions.get(tab);
+                if (snap != null && snap.matches(tab, category,
+                        query, currentSort(), currentYear(),
+                        favoritesOnlyCurrent())) {
+                    snap.rowScrollX.put(st.row.title, x);
+                }
+            }
             schedulePosterScan();
             maybeAppendRowCards(st);
             maybePrependRowCards(st);
         });
         LinearLayout strip = new LinearLayout(this);
         strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setPadding(dp(2), dp(2), dp(2), dp(2));
+        strip.setPadding(dp(2), dp(6), dp(2), dp(6));
+        strip.setClipChildren(false);
+        scroller.setClipChildren(false);
         st.scroller = scroller;
         st.strip = strip;
         st.leftSpacer = new View(this);
@@ -13119,6 +15638,9 @@ public class MainActivity extends Activity {
         final int rowIndex;
         boolean requested;
         boolean loaded;
+        TextView star;
+        TextView meta;
+        String normalizedUrl;
 
         PosterSlot(Channel channel, View card, ImageView poster,
                    HorizontalScrollView scroller, int rowIndex) {
@@ -13143,13 +15665,30 @@ public class MainActivity extends Activity {
      *  celles redevenues hors écran. Appelé au premier affichage,
      *  au défilement vertical/horizontal et après ajout de rangées ;
      *  le focus D-pad demande en plus sa propre carte directement. */
+    /** Re-scan différé coalescé (réessais affiches) :
+     *  un seul en attente, le plus tôt gagne. */
+    private void schedulePosterRetry(long delayMs) {
+        long at = System.currentTimeMillis()
+                + Math.max(250L, delayMs);
+        if (posterRetryScheduledAt > 0
+                && posterRetryScheduledAt <= at) return;
+        posterRetryScheduledAt = at;
+        posterHandler.postDelayed(() -> {
+            posterRetryScheduledAt = 0;
+            requestVisiblePosters();
+        }, Math.max(250L, delayMs));
+    }
+
     private void requestVisiblePosters() {
         if (loadGate.isBlocking()) return;
         if (catalogScroll == null || catalogLayout == null
                 || catalogLayout.getVisibility() != View.VISIBLE) return;
         int viewportW = catalogScroll.getWidth();
         int viewportH = catalogScroll.getHeight();
-        if (viewportW <= 0 || viewportH <= 0) return;
+        if (viewportW <= 0 || viewportH <= 0) {
+            schedulePosterRetry(300L);
+            return;
+        }
         int scrollY = catalogScroll.getScrollY();
         int marginY = dp(posterPolicy.verticalMarginDp);
         // Annulation hors écran : demandes encore en file seulement
@@ -13161,46 +15700,116 @@ public class MainActivity extends Activity {
                 cancelPosterRequest(slot);
             }
         }
+        // Priorité absolue (1.6.38), une seule passe :
+        // visibles/focus d'abord, marge ensuite seulement
+        // s'il ne reste aucune visible en attente.
+        java.util.List<PosterSlot> marginSlots =
+                new java.util.ArrayList<>();
         for (PosterSlot slot : posterSlots) {
             if (slot.requested || slot.loaded) continue;
-            if (slot.channel.logo == null
-                    || !slot.channel.logo.startsWith("http")) {
+            if (slot.normalizedUrl == null) {
+                slot.normalizedUrl = normalizeImageUrl(
+                        slot.channel.logo,
+                        posterPolicy.posterWidth);
+            }
+            if (slot.normalizedUrl.isEmpty()) {
                 slot.loaded = true;
                 continue;
             }
             if (slotNearViewport(slot, viewportW, viewportH,
-                    scrollY, marginY)) {
-                requestPoster(slot);
+                    scrollY, 0)) {
+                requestPoster(slot,
+                        PosterPolicy.PRIORITY_VISIBLE);
+            } else if (slotNearViewport(slot, viewportW,
+                    viewportH, scrollY, marginY)) {
+                marginSlots.add(slot);
             }
         }
+        if (!hasVisiblePosterPending()) {
+            for (PosterSlot slot : marginSlots) {
+                requestPoster(slot,
+                        PosterPolicy.PRIORITY_MARGIN);
+            }
+        } else if (!marginSlots.isEmpty()) {
+            schedulePosterRetry(400L);
+        }
     }
+
+    private boolean hasVisiblePosterPending() {
+        for (ImageRequest r : imageInFlight.values()) {
+            if (r.priority < PosterPolicy.PRIORITY_MARGIN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private final android.graphics.Rect posterCardRect =
+            new android.graphics.Rect();
+    private final android.graphics.Rect posterViewRect =
+            new android.graphics.Rect();
 
     private boolean slotNearViewport(PosterSlot slot, int viewportW,
                                      int viewportH, int scrollY,
                                      int marginY) {
-        View rowView = slot.scroller;
-        int rowTop = rowView.getTop();
+        // 1.6.38 : rectangle réellement visible à l'écran
+        // (coordonnées locales trompeuses avec espaceurs/
+        // recyclage). Strict = intersecte le catalogue ;
+        // marge = une carte à droite / rangée suivante.
+        if (slot.card == null || !slot.card.isShown()
+                || catalogScroll == null) return false;
+        android.graphics.Rect cardRect = posterCardRect;
+        android.graphics.Rect viewRect = posterViewRect;
+        if (!slot.card.getGlobalVisibleRect(cardRect)) {
+            // Hors écran : marge seulement si proche du bord.
+            int[] cardLoc = posterCardLoc;
+            int[] viewLoc = posterViewLoc;
+            slot.card.getLocationOnScreen(cardLoc);
+            catalogScroll.getLocationOnScreen(viewLoc);
+            int marginX = posterPolicy.horizontalMarginCards
+                    * Math.max(1, slot.card.getWidth());
+            int left = cardLoc[0], top = cardLoc[1];
+            int right = left + slot.card.getWidth();
+            int bottom = top + slot.card.getHeight();
+            return marginY > 0
+                    && right >= viewLoc[0] - marginX
+                    && left <= viewLoc[0] + viewportW + marginX
+                    && bottom >= viewLoc[1] - marginY
+                    && top <= viewLoc[1] + viewportH + marginY;
+        }
+        if (!catalogScroll.getGlobalVisibleRect(viewRect)) {
+            return false;
+        }
+        if (marginY <= 0) {
+            return android.graphics.Rect.intersects(
+                    cardRect, viewRect);
+        }
         int marginX = posterPolicy.horizontalMarginCards
                 * Math.max(1, slot.card.getWidth());
-        return PosterPolicy.shouldLoad(
-                slot.card.getLeft(), slot.card.getRight(),
-                rowTop, rowTop + rowView.getHeight(),
-                slot.scroller.getScrollX(), slot.scroller.getWidth(),
-                scrollY, viewportH, marginX, marginY);
+        viewRect.inset(-marginX, -marginY);
+        return android.graphics.Rect.intersects(
+                cardRect, viewRect);
     }
 
     private void requestPoster(PosterSlot slot) {
+        requestPoster(slot, PosterPolicy.PRIORITY_VISIBLE);
+    }
+
+    private void requestPoster(PosterSlot slot, int priority) {
         slot.requested = true;
-        loadPoster(slot.channel.logo, slot.poster, slot);
+        loadPoster(slot.channel.logo, slot.poster, slot,
+                priority);
     }
 
     /** Retire de la file une demande pas encore commencée et
      *  réarme ses cartes : elles redemanderont si elles reviennent
      *  à l'écran. */
     private void cancelPosterRequest(PosterSlot slot) {
-        String key = posterCacheKey(slot.channel.logo);
+        String key = posterCacheKey(normalizeImageUrl(
+                slot.channel.logo, posterPolicy.posterWidth));
         ImageRequest request = imageInFlight.get(key);
-        if (request == null || request.started) return;
+        if (request == null) return;
+        if (request.started) { request.cancelled = true; return; }
         request.slots.remove(slot);
         request.targets.remove(slot.poster);
         slot.requested = false;
@@ -13229,6 +15838,7 @@ public class MainActivity extends Activity {
         lp.setMargins(dp(3), dp(3), dp(3), dp(3));
         card.setLayoutParams(lp);
         card.setFocusable(true);
+        card.setFocusableInTouchMode(true);
         card.setClickable(true);
         card.setContentDescription(channel.name);
         // États créés une fois par carte et réutilisés à chaque
@@ -13239,11 +15849,11 @@ public class MainActivity extends Activity {
         // Boîtier faible : fonds unis (aucun shader dégradé par
         // carte, fluidité prioritaire) ; dégradé léger sinon.
         final GradientDrawable cardBg = posterPolicy.light
-                ? solidCard(0xFF182130, LINE, 1)
-                : panelBackground(0xFF1E2A3D, 0xFF121A28, LINE, 1, 12);
+                ? solidCard(0xFF1B140D, 0xFF4A3A26, 1)
+                : panelBackground(0xFF241A10, 0xFF0D0A07, LINE, 1, 14);
         final GradientDrawable cardBgFocus = posterPolicy.light
-                ? solidCard(0xFF2A3A52, ACCENT, 3)
-                : panelBackground(0xFF35486A, 0xFF22314A, ACCENT, 3, 12);
+                ? solidCard(0xFF3D2C17, ACCENT, 3)
+                : panelBackground(0xFF4A3517, 0xFF2A1E0F, ACCENT, 3, 14);
         card.setBackground(cardBg);
         ImageView poster = new ImageView(this);
         poster.setLayoutParams(new FrameLayout.LayoutParams(
@@ -13257,6 +15867,8 @@ public class MainActivity extends Activity {
         // que lorsque la carte devient visible ou prend le focus.
         PosterSlot slot = new PosterSlot(channel, card, poster,
                 scroller, rowIndex);
+        slot.normalizedUrl = normalizeImageUrl(channel.logo,
+                posterPolicy.posterWidth);
         posterSlots.add(slot);
         // Étoile favori visible sur l'affiche (1.6.20) : tactile
         // 48 dp, jamais focusable (le D-pad garde la carte ;
@@ -13266,6 +15878,22 @@ public class MainActivity extends Activity {
         posterWrap.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(metrics.posterHeightDp)));
+        // Placeholder titre immédiat (1.6.36) : initiales
+        // derrière l'affiche, visibles dès la construction
+        // de la carte, recouvertes par le bitmap à l'arrivée.
+        posterWrap.setBackground(posterPlaceholder());
+        TextView initials = new TextView(this);
+        initials.setText(PosterPolicy.initials(channel.name));
+        initials.setTextColor(AMBER);
+        initials.setTextSize(30);
+        initials.setTypeface(Typeface.DEFAULT_BOLD);
+        initials.setGravity(Gravity.CENTER);
+        initials.setFocusable(false);
+        initials.setClickable(false);
+        posterWrap.addView(initials, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        poster.setBackground(null);
         posterWrap.addView(poster);
         if (channel.isFavoriteable()) {
             boolean fav = store.isFavorite(channel);
@@ -13274,7 +15902,7 @@ public class MainActivity extends Activity {
             star.setTextSize(24);
             star.setTextColor(fav ? ACCENT : TEXT);
             star.setGravity(Gravity.CENTER);
-            star.setBackground(solidCard(0xCC0B0F16, LINE, 1));
+            star.setBackground(solidCard(0xCC050505, LINE, 1));
             star.setMinWidth(dp(48));
             star.setMinHeight(dp(48));
             star.setFocusable(false);
@@ -13286,13 +15914,16 @@ public class MainActivity extends Activity {
                     new FrameLayout.LayoutParams(dp(48), dp(48));
             starLp.gravity = Gravity.TOP | Gravity.END;
             star.setLayoutParams(starLp);
-            star.setOnClickListener(
-                    v -> toggleFavoriteUi(channel, null));
+            star.setOnClickListener(v -> {
+                noteCatalogItem(channel, rowState, itemIndex);
+                toggleFavoriteUi(channel, null);
+            });
+            slot.star = star;
             posterWrap.addView(star);
         }
         card.addView(posterWrap);
         TextView name = makeLabel(channel.name,
-                metrics.compact ? 13 : 14, TEXT);
+                metrics.compact ? 13 : 15, TEXT);
         name.setTypeface(FONT_MEDIUM);
         name.setPadding(0, dp(6), 0, 0);
         // Boîtier : une ligne (titre complet dans le hero réduit),
@@ -13307,38 +15938,71 @@ public class MainActivity extends Activity {
         meta.setEllipsize(TextUtils.TruncateAt.END);
         meta.setFocusable(false);
         meta.setClickable(false);
+        slot.meta = meta;
         card.addView(meta);
         card.setOnFocusChangeListener((v, hasFocus) -> {
             card.setBackground(hasFocus ? cardBgFocus : cardBg);
-            card.setElevation(hasFocus ? dp(8) : 0);
+            // Boîtier faible : pas d'ombre elevation au focus
+            // (rendu d'ombre coûteux, contour+échelle suffisent).
+            card.setElevation(hasFocus && !posterPolicy.light
+                    ? dp(8) : 0);
+            // Échelle visuelle instantanée (transform seul :
+            // aucune animation, aucune remesure/relayout).
+            float focusScale = hasFocus ? 1.035f : 1f;
+            card.setScaleX(focusScale);
+            card.setScaleY(focusScale);
             if (hasFocus) {
                 catalogFocusedKey = channel.key();
+                catalogFocusedRow = rowIndex;
+                catalogFocusedRowTitle = rowState.row.title;
+                catalogFocusedItem = itemIndex;
+                if (!restoringCatalogPosition) {
+                    captureCatalogFocusPosition(rowState);
+                }
                 if (!slot.requested && !slot.loaded
-                        && channel.logo != null
-                        && channel.logo.startsWith("http")) {
-                    requestPoster(slot);
+                        && PosterPolicy.isLoadableImageUrl(
+                                channel.logo)) {
+                    requestPoster(slot,
+                            PosterPolicy.PRIORITY_FOCUS);
                 }
                 maybeAppendForFocusRow(rowIndex);
                 maybeExtendRowForFocus(rowState, itemIndex);
-                updateHero(channel);
+                updateHeroForFocus(channel);
                 // Boîtier/TV : garder le titre de la rangée
                 // (catégorie) visible quand le focus D-pad descend
                 // dans les rangées, pas seulement les affiches.
-                if (metrics.compact && catalogScroll != null
+                // Navigation rapide : scroll instantané (une
+                // animation smooth relancée à chaque appui
+                // chasse le focus et saccade sur boîtier).
+                long nowMs = System.currentTimeMillis();
+                boolean instantScroll = FluidityPolicy
+                        .focusScrollInstant(lastCardFocusMs, nowMs);
+                lastCardFocusMs = nowMs;
+                if (!restoringCatalogPosition
+                        && metrics.compact && catalogScroll != null
                         && scroller != null) {
                     catalogScroll.post(() -> {
                         int y = Math.max(0, scroller.getTop() - dp(30));
                         if (Math.abs(catalogScroll.getScrollY() - y)
                                 > dp(8)) {
-                            catalogScroll.smoothScrollTo(0, y);
+                            if (instantScroll) {
+                                catalogScroll.scrollTo(0, y);
+                            } else {
+                                catalogScroll.smoothScrollTo(0, y);
+                            }
                         }
                     });
                 }
                 // D-pad : faire défiler la rangée pour garder
-                // l'affiche au focus entièrement visible.
-                if (scroller != null) {
-                    scroller.post(() -> scroller.smoothScrollTo(
-                            Math.max(0, card.getLeft() - dp(12)), 0));
+                // l'affiche au focus entièrement visible
+                // (jamais pendant une restauration exacte).
+                if (!restoringCatalogPosition
+                        && scroller != null) {
+                    scroller.post(() -> {
+                        int x = Math.max(0, card.getLeft() - dp(12));
+                        if (instantScroll) scroller.scrollTo(x, 0);
+                        else scroller.smoothScrollTo(x, 0);
+                    });
                 }
             }
         });
@@ -13365,11 +16029,13 @@ public class MainActivity extends Activity {
             }
         });
         card.setOnClickListener(v -> {
+            noteCatalogItem(channel, rowState, itemIndex);
             int pos = displayed.indexOf(channel);
             if (pos >= 0) playAt(pos);
             else showTitleDetail(channel);
         });
         card.setOnLongClickListener(v -> {
+            noteCatalogItem(channel, rowState, itemIndex);
             toggleFavoriteUi(channel, null);
             return true;
         });
@@ -13384,7 +16050,7 @@ public class MainActivity extends Activity {
                                        int strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fill);
-        d.setCornerRadius(dp(12));
+        d.setCornerRadius(dp(14));
         d.setStroke(dp(strokeDp), stroke);
         return d;
     }
@@ -13414,6 +16080,28 @@ public class MainActivity extends Activity {
      *  Résumé : les sources actuelles (M3U, Xtream get_vod_streams /
      *  get_series) ne fournissent pas de synopsis dans les données
      *  chargées ; on affiche les métadonnées disponibles. */
+    /** Hero au focus carte : en mode léger boîtier, rendu
+     *  coalescé (120 ms) — navigation D-pad rapide = seul
+     *  l'élément final est rendu. heroChannel et le bouton
+     *  favori restent immédiats et exacts. */
+    private void updateHeroForFocus(Channel channel) {
+        if (!posterPolicy.light || isPhoneLayout()) {
+            updateHero(channel);
+            return;
+        }
+        heroChannel = channel;
+        updateHeroFavoriteButton();
+        if (pendingHeroRender != null) {
+            posterHandler.removeCallbacks(pendingHeroRender);
+        }
+        pendingHeroRender = () -> {
+            pendingHeroRender = null;
+            if (heroChannel == channel) updateHero(channel);
+        };
+        posterHandler.postDelayed(pendingHeroRender,
+                FluidityPolicy.HERO_DEBOUNCE_MS);
+    }
+
     private void updateHero(Channel channel) {
         heroChannel = channel;
         updateHeroFavoriteButton();
@@ -13464,7 +16152,7 @@ public class MainActivity extends Activity {
         heroMeta.setText(sb.toString());
         heroPoster.setBackground(posterPlaceholder());
         heroPosterUrl = channel.logo == null ? "" : channel.logo;
-        if (channel.logo != null && channel.logo.startsWith("http")) {
+        if (PosterPolicy.isLoadableImageUrl(channel.logo)) {
             if (posterPolicy.heroReuseOnly) {
                 // Boîtier faible : pas de grande affiche séparée,
                 // on réutilise le bitmap de la carte (cache ou
@@ -13472,7 +16160,8 @@ public class MainActivity extends Activity {
                 // Sinon placeholder : la carte visible/focalisée
                 // déclenchera le seul téléchargement, et son
                 // arrivée remplira aussi cette grande affiche.
-                String key = posterCacheKey(channel.logo);
+                String key = posterCacheKey(normalizeImageUrl(
+                        channel.logo, posterPolicy.posterWidth));
                 Bitmap cached = logoCache == null ? null
                         : logoCache.get(key);
                 if (cached != null) {
@@ -13500,6 +16189,12 @@ public class MainActivity extends Activity {
     // -------------------------------------------------------------- Adapter
 
     private class ChannelAdapter extends BaseAdapter {
+        // Fonds de ligne Direct pré-créés une fois (alternance
+        // chaude), simplement réassignés au recyclage.
+        private final GradientDrawable rowBgEven =
+                panelBackground(0xFF201812, 0xFF120D08, LINE, 1, 14);
+        private final GradientDrawable rowBgOdd =
+                panelBackground(0xFF120D08, 0xFF0A0705, LINE, 1, 14);
         public int getCount() { return displayed.size(); }
         public Object getItem(int pos) { return displayed.get(pos); }
         public long getItemId(int pos) { return pos; }
@@ -13566,6 +16261,7 @@ public class MainActivity extends Activity {
                 star.setPadding(dp(8), dp(8), dp(8), dp(8));
                 row.addView(star);
             }
+            row.setBackground(pos % 2 == 0 ? rowBgEven : rowBgOdd);
             name.setText(c.name);
             StringBuilder sb = new StringBuilder();
             if (c.group != null && !c.group.isEmpty()) sb.append(c.group);
@@ -13665,7 +16361,7 @@ public class MainActivity extends Activity {
 
             logo.setImageBitmap(null);
             logo.setBackground(posterPlaceholder());
-            if (c.logo != null && c.logo.startsWith("http")) {
+            if (PosterPolicy.isLoadableImageUrl(c.logo)) {
                 loadLogo(c.logo, logo);
             }
             return row;
@@ -13681,36 +16377,67 @@ public class MainActivity extends Activity {
     private void loadLogo(String url, ImageView target) {
         loadImage(url, target, posterPolicy.logoWidth,
                 posterPolicy.logoHeight, posterPolicy.logoMaxBytes,
-                null);
+                null, PosterPolicy.PRIORITY_VISIBLE);
     }
 
     /** Affiche Films/Séries : 120x180 RGB_565 en mode léger
      *  boîtier (43 200 octets décodés), 260x390 sinon. */
     private void loadPoster(String url, ImageView target,
                             PosterSlot slot) {
+        loadPoster(url, target, slot,
+                PosterPolicy.PRIORITY_VISIBLE);
+    }
+
+    private void loadPoster(String url, ImageView target,
+                            PosterSlot slot, int priority) {
         loadImage(url, target, posterPolicy.posterWidth,
-                posterPolicy.posterHeight, posterPolicy.posterMaxBytes,
-                slot);
+                posterPolicy.posterHeight,
+                priority < PosterPolicy.PRIORITY_MARGIN
+                        ? posterPolicy.posterMaxBytes * 3
+                        : posterPolicy.posterMaxBytes,
+                slot, priority);
     }
 
     /** Demande d'image dédupliquée (une par URL+taille). */
-    private final class ImageRequest implements Runnable {
+    private final class ImageRequest implements Runnable,
+            Comparable<ImageRequest> {
         final String url;
         final String cacheKey;
         final int maxWidth;
         final int maxHeight;
         final int maxBytes;
+        volatile int priority;
+        final long sequence;
         final List<ImageView> targets = new ArrayList<>();
         final List<PosterSlot> slots = new ArrayList<>();
         volatile boolean started;
+        volatile boolean cancelled;
+        /** Différée (pause réseau marge) : pas un échec. */
+        volatile boolean deferred;
+        /** Diagnostic sanitisé (jamais d'URL). */
+        volatile String failureReason = "";
+        volatile int httpCode;
+        volatile long retryAfterMs;
+        volatile boolean fromDisk;
+        volatile boolean tooLarge;
 
         ImageRequest(String url, String cacheKey, int maxWidth,
-                     int maxHeight, int maxBytes) {
+                     int maxHeight, int maxBytes, int priority) {
             this.url = url;
             this.cacheKey = cacheKey;
             this.maxWidth = maxWidth;
             this.maxHeight = maxHeight;
             this.maxBytes = maxBytes;
+            this.priority = priority;
+            this.sequence = imageSequence.incrementAndGet();
+        }
+
+        @Override
+        public int compareTo(ImageRequest other) {
+            int byPriority = Integer.compare(priority,
+                    other.priority);
+            return byPriority != 0 ? byPriority
+                    : Long.compare(sequence, other.sequence);
         }
 
         @Override
@@ -13727,26 +16454,71 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadImage(String url, ImageView target,
+    /** URL affiche normalisée (1.6.37) : TMDB taille utile,
+     *  sans schéma, espaces ; chemin relatif résolu sur le
+     *  serveur de la source active si possible. */
+    private String normalizeImageUrl(String raw, int maxWidth) {
+        String normalized = PosterPolicy.imageUrlFor(raw, maxWidth);
+        if (!normalized.isEmpty()) return normalized;
+        if (raw == null) return "";
+        String u = raw.trim().replace(" ", "%20");
+        if (!u.startsWith("/") || u.startsWith("//")
+                || active == null) return "";
+        String base = "";
+        if (active.server != null
+                && (active.server.startsWith("http://")
+                        || active.server.startsWith("https://"))) {
+            base = active.server.trim();
+        } else if (active.m3uUrl != null
+                && (active.m3uUrl.startsWith("http://")
+                        || active.m3uUrl.startsWith("https://"))) {
+            base = active.m3uUrl.trim();
+            int slash = base.lastIndexOf('/');
+            if (slash > "https://".length()) {
+                base = base.substring(0, slash);
+            }
+        }
+        if (base.isEmpty()) return "";
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return PosterPolicy.imageUrlFor(base + u, maxWidth);
+    }
+
+    private void loadImage(String rawUrl, ImageView target,
                            int maxWidth, int maxHeight, int maxBytes,
-                           PosterSlot slot) {
+                           PosterSlot slot, int priority) {
+        String url = normalizeImageUrl(rawUrl, maxWidth);
+        if (url.isEmpty()) {
+            if (slot != null) slot.loaded = true;
+            return;
+        }
         if (loadGate.isBlocking()) {
             // Aucune affiche/logo pendant le chargement : la carte
             // redemandera après déblocage.
             if (slot != null) slot.requested = false;
             return;
         }
+        posterRequested.incrementAndGet();
         String cacheKey = url + "|" + maxWidth;
         target.setTag(cacheKey);
         Bitmap cached = logoCache == null ? null
                 : logoCache.get(cacheKey);
         if (cached != null) {
+            posterMemoryHits.incrementAndGet();
             target.setImageBitmap(cached);
             if (slot != null) slot.loaded = true;
             return;
         }
-        if (logoFailures.contains(cacheKey)) {
-            if (slot != null) slot.loaded = true;
+        PosterFailure failure = logoFailures.get(cacheKey);
+        long now = System.currentTimeMillis();
+        if (failure != null && now < failure.nextRetryMs) {
+            // Réessai programmé, jamais définitif : re-scan
+            // à l'échéance si la carte est encore visible.
+            if (slot != null) slot.requested = false;
+            long delay = Math.min(
+                    failure.nextRetryMs - now, 30_000L);
+            schedulePosterRetry(delay);
             return;
         }
         ImageRequest pending = imageInFlight.get(cacheKey);
@@ -13757,14 +16529,41 @@ public class MainActivity extends Activity {
             if (slot != null && !pending.slots.contains(slot)) {
                 pending.slots.add(slot);
             }
+            // Promotion de priorité (1.6.37) : une affiche
+            // demandée en marge puis devenue visible/focus
+            // ne reste pas derrière toute la file marge.
+            if (!pending.started && priority < pending.priority
+                    && logoIo != null && logoIo.remove(pending)) {
+                pending.priority = priority;
+                try {
+                    logoIo.execute(pending);
+                } catch (java.util.concurrent
+                        .RejectedExecutionException e) {
+                    imageInFlight.remove(cacheKey);
+                    for (PosterSlot ps : pending.slots) {
+                        ps.requested = false;
+                    }
+                }
+            }
             return;
         }
         if (logoIo == null) {
             if (slot != null) slot.requested = false;
             return;
         }
+        // File bornée : marge refusée si pleine (elle
+        // redemandera au défilement), visible/focus admis
+        // jusqu'à 3x la capacité (jamais bloqués par la marge).
+        int queueSize = logoIo.getQueue().size();
+        if ((priority >= PosterPolicy.PRIORITY_MARGIN
+                && queueSize >= posterPolicy.queueCapacity)
+                || queueSize >= posterPolicy.queueCapacity * 3) {
+            if (slot != null) slot.requested = false;
+            schedulePosterRetry(1_000L);
+            return;
+        }
         ImageRequest request = new ImageRequest(url, cacheKey,
-                maxWidth, maxHeight, maxBytes);
+                maxWidth, maxHeight, maxBytes, priority);
         request.targets.add(target);
         if (slot != null) request.slots.add(slot);
         imageInFlight.put(cacheKey, request);
@@ -13778,13 +16577,55 @@ public class MainActivity extends Activity {
 
     private void finishImageRequest(ImageRequest request, Bitmap bmp) {
         imageInFlight.remove(request.cacheKey);
-        if (bmp == null) {
-            if (logoFailures.size() < 2000) {
-                logoFailures.add(request.cacheKey);
+        long finished = posterFinished.incrementAndGet();
+        if (bmp == null && request.deferred) {
+            // Pause réseau marge seulement : réarmer et
+            // re-scanner, aucun échec mémorisé. Les visibles
+            // ne sont jamais différées (posterNetworkPaused).
+            posterDeferred.incrementAndGet();
+            for (PosterSlot slot : request.slots) {
+                slot.requested = false;
             }
-            for (PosterSlot slot : request.slots) slot.loaded = true;
+            schedulePosterRetry(1_500L);
             return;
         }
+        if (bmp == null) {
+            String reason = request.failureReason == null
+                    || request.failureReason.isEmpty()
+                    ? "reseau" : request.failureReason;
+            PosterFailure failure = logoFailures.get(
+                    request.cacheKey);
+            if (failure == null) {
+                if (logoFailures.size() >= 2000) {
+                    logoFailures.clear();
+                }
+                failure = new PosterFailure();
+                logoFailures.put(request.cacheKey, failure);
+            }
+            failure.attempts++;
+            failure.reason = reason;
+            long delay = PosterPolicy.retryDelayMs(reason,
+                    failure.attempts, request.retryAfterMs);
+            failure.nextRetryMs =
+                    System.currentTimeMillis() + delay;
+            posterRetries.incrementAndGet();
+            synchronized (posterFailuresByReason) {
+                posterFailuresByReason.merge(reason, 1L,
+                        Long::sum);
+            }
+            // Pas définitif : cartes réarmées, réessai visible
+            // à l'échéance (re-scan), placeholder en attendant.
+            for (PosterSlot slot : request.slots) {
+                slot.requested = false;
+                slot.loaded = false;
+            }
+            schedulePosterRetry(Math.min(delay, 30_000L));
+            if (finished % 10 == 0) journalPosterStats();
+            return;
+        }
+        logoFailures.remove(request.cacheKey);
+        if (request.fromDisk) posterDiskHits.incrementAndGet();
+        else posterNetworkOk.incrementAndGet();
         if (logoCache != null) logoCache.put(request.cacheKey, bmp);
         for (ImageView target : request.targets) {
             if (request.cacheKey.equals(target.getTag())) {
@@ -13795,44 +16636,92 @@ public class MainActivity extends Activity {
         // Grande affiche en mode léger : remplie par l'arrivée du
         // bitmap de carte, sans téléchargement propre.
         if (posterPolicy.heroReuseOnly && heroPoster != null
-                && request.url.equals(heroPosterUrl)
+                && request.url.equals(normalizeImageUrl(
+                        heroPosterUrl, posterPolicy.posterWidth))
                 && request.maxWidth == posterPolicy.posterWidth) {
             heroPoster.setTag(request.cacheKey);
             heroPoster.setImageBitmap(bmp);
         }
+        if (finished % 25 == 0) journalPosterStats();
+    }
+
+    /** Journal affiches sanitisé : compteurs/raisons, file,
+     *  en cours — jamais d'URL, d'hôte ni de titre. */
+    private void journalPosterStats() {
+        if (posterRequested.get() == 0) return;
+        Map<String, Long> failures;
+        synchronized (posterFailuresByReason) {
+            failures = new HashMap<>(posterFailuresByReason);
+        }
+        journalCatalog(PosterPolicy.statsLogLine(
+                posterRequested.get(), posterMemoryHits.get(),
+                posterDiskHits.get(), posterNetworkOk.get(),
+                posterDeferred.get(), posterRetries.get(),
+                failures,
+                logoIo == null ? 0 : logoIo.getQueue().size(),
+                imageInFlight.size()));
     }
 
     /** Cache disque borné (interne, effaçable par Android) puis
-     *  réseau borné, décodage échantillonné + réduction exacte. */
-    private Bitmap fetchAndDecode(ImageRequest request) throws Exception {
+     *  réseau borné, décodage échantillonné + réduction exacte.
+     *  Échec : raison sanitisée dans la requête (journal
+     *  compteurs), jamais d'URL. */
+    private Bitmap fetchAndDecode(ImageRequest request) {
         File diskFile = posterDiskFile(request.cacheKey);
         byte[] data = readDiskCache(diskFile, request.maxBytes);
+        if (data == null) {
+            File legacy = new File(new File(getCacheDir(),
+                    "posters"), diskFile.getName());
+            data = readDiskCache(legacy, request.maxBytes);
+            if (data != null) {
+                // Migration douce vers le cache persistant.
+                writeDiskCache(diskFile, data);
+            }
+        }
         if (data != null) {
             Bitmap bmp = decodeBounded(data, request);
-            if (bmp != null) return bmp;
+            if (bmp != null) {
+                request.fromDisk = true;
+                return bmp;
+            }
             // Fichier corrompu/tronqué : le jeter et retenter réseau.
             //noinspection ResultOfMethodCallIgnored
             diskFile.delete();
         }
-        // 1.6.33 : affiches réseau en attente pendant un
-        // chargement catalogue (souvent même hôte fournisseur,
-        // 1 connexion) ; le cache disque ci-dessus reste libre.
-        long posterWaitDeadline = System.currentTimeMillis()
-                + 120_000L;
-        while ((networkLoadsInFlight.get() > 0
-                || CatalogFetch.providerRequestInFlight())
-                && System.currentTimeMillis()
-                        < posterWaitDeadline) {
-            try {
-                Thread.sleep(250L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
+        // 1.6.37 : pause réseau seulement pour la marge de
+        // préchargement pendant catalogue/aperçu/lecture.
+        // Focus et visibles ne sont JAMAIS bloqués par la
+        // lecture ou le catalogue (photos boîtier : initiales
+        // partout) ; concurrence bornée PosterPolicy, image
+        // petite, pas le flux fournisseur.
+        if (request.priority >= PosterPolicy.PRIORITY_MARGIN
+                && posterNetworkPaused()) {
+            request.deferred = true;
+            return null;
         }
-        try (Net.Response response = Net.open(request.url, null,
+        java.util.Map<String, String> imgHeaders =
+                new java.util.HashMap<>();
+        imgHeaders.put("User-Agent",
+                "Mozilla/5.0 (Linux; Android 10; TV) "
+                + "AppleWebKit/537.36 Chrome/120 Safari/537.36");
+        imgHeaders.put("Accept",
+                "image/avif,image/webp,image/jpeg,image/png,*/*");
+        for (String variant : PosterPolicy.imageVariants(
+                request.url, request.maxWidth)) {
+          if (request.cancelled) return null;
+          data = null;
+        try (Net.Response response = Net.open(variant, null,
                 posterPolicy.connectTimeoutMs,
-                posterPolicy.readTimeoutMs)) {
+                posterPolicy.readTimeoutMs, imgHeaders)) {
+            request.httpCode = response.statusCode;
+            if (response.contentLength > request.maxBytes) {
+                request.tooLarge = true;
+                request.failureReason = PosterPolicy
+                        .failureReason(null, response.statusCode,
+                                true, false);
+                data = null;
+                continue;
+            }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             InputStream in = Net.bounded(response.stream,
                     request.maxBytes);
@@ -13842,10 +16731,72 @@ public class MainActivity extends Activity {
                 buffer.write(chunk, 0, n);
             }
             data = buffer.toByteArray();
+        } catch (Throwable e) {
+            int http = e instanceof Net.HttpException
+                    ? ((Net.HttpException) e).code : 0;
+            request.httpCode = http;
+            if (e instanceof Net.HttpException) {
+                request.retryAfterMs =
+                        ((Net.HttpException) e).retryAfterMs;
+            }
+            boolean tooLarge = e instanceof java.io.IOException
+                    && e.getMessage() != null
+                    && e.getMessage().contains("trop volumineux");
+            request.tooLarge = tooLarge;
+            request.failureReason = PosterPolicy.failureReason(
+                    e, http, tooLarge, false);
+            continue;
+        }
+          if (data != null && data.length > 0) {
+              Bitmap early = decodeBounded(data, request);
+              if (early != null) {
+                  byte[] cachedEarly =
+                          encodeForDiskCache(early, request);
+                  writeDiskCache(diskFile, cachedEarly != null
+                          ? cachedEarly : data);
+                  return early;
+              }
+              request.failureReason = "decodage";
+          }
+        }
+        if (data == null || data.length == 0) {
+            request.failureReason = "vide";
+            return null;
         }
         Bitmap bmp = decodeBounded(data, request);
-        if (bmp != null) writeDiskCache(diskFile, data);
+        if (bmp == null) {
+            request.failureReason = PosterPolicy.failureReason(
+                    null, request.httpCode, false, true);
+            return null;
+        }
+        // Cache disque persistant réduit (1.6.37) : JPEG de
+        // l'affiche décodée à la taille utile (~15-30 Kio)
+        // au lieu de l'original (souvent > 384 Kio) — le
+        // plafond 32 Mio garde ~1 000 affiches au lieu de
+        // ~100, réouverture immédiate. Logos : PNG (alpha).
+        byte[] cached = encodeForDiskCache(bmp, request);
+        writeDiskCache(diskFile, cached != null ? cached : data);
         return bmp;
+    }
+
+    private byte[] encodeForDiskCache(Bitmap bmp,
+                                      ImageRequest request) {
+        try {
+            boolean poster = request.maxWidth
+                    == posterPolicy.posterWidth;
+            ByteArrayOutputStream out =
+                    new ByteArrayOutputStream();
+            boolean ok = bmp.compress(poster
+                    ? Bitmap.CompressFormat.JPEG
+                    : Bitmap.CompressFormat.PNG,
+                    poster ? 82 : 100, out);
+            byte[] bytes = out.toByteArray();
+            return ok && bytes.length > 0
+                    && bytes.length <= request.maxBytes
+                    ? bytes : null;
+        } catch (Throwable e) {
+            return null;
+        }
     }
 
     private Bitmap decodeBounded(byte[] data, ImageRequest request) {
@@ -13878,8 +16829,24 @@ public class MainActivity extends Activity {
         return bmp;
     }
 
+    /** Pause préchargement marge seulement (1.6.37) :
+     *  catalogue, requête fournisseur, aperçu en lecture
+     *  ou lecteur plein écran. Focus/visibles jamais
+     *  différés par cette pause. */
+    private boolean posterNetworkPaused() {
+        return networkLoadsInFlight.get() > 0
+                || CatalogFetch.providerRequestInFlight()
+                || !activityResumed
+                || (previewPlayer != null
+                        && previewPlayer.isPlaying());
+    }
+
     private File posterDiskFile(String cacheKey) {
-        File dir = new File(getCacheDir(), "posters");
+        // 1.6.36 : cache persistant (filesDir, borné par
+        // pruneDiskCache) au lieu de cacheDir purgeable par
+        // Android ; lecture de l'ancien emplacement en repli
+        // (fetchAndDecode).
+        File dir = new File(getFilesDir(), "posters");
         String name;
         try {
             byte[] hash = java.security.MessageDigest

@@ -165,7 +165,106 @@ public final class Net {
     /** Comme ci-dessus, en-têtes supplémentaires (portail
      *  Stalker : cookie MAC, jeton Bearer, en-têtes MAG).
      *  Un User-Agent fourni remplace celui par défaut. */
+    /** Redirection à suivre manuellement (1.6.37). */
+    private static final class Redirect extends Exception {
+        final int code;
+        final String location;
+        Redirect(int code, String location) {
+            this.code = code;
+            this.location = location;
+        }
+    }
+
+    /** Résout un Location relatif/absolu (pur, testable). */
+    public static String resolveRedirect(String base,
+                                         String location) {
+        if (location == null || location.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            return new URL(new URL(base), location.trim())
+                    .toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static boolean sameHost(String a, String b) {
+        try {
+            URL ua = new URL(a);
+            URL ub = new URL(b);
+            return ua.getHost().equalsIgnoreCase(ub.getHost())
+                    && effectivePort(ua) == effectivePort(ub);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(URL u) {
+        return u.getPort() >= 0 ? u.getPort()
+                : u.getDefaultPort();
+    }
+
+    static boolean isDowngrade(String from, String to) {
+        return from != null && to != null
+                && from.toLowerCase(Locale.ROOT)
+                        .startsWith("https:")
+                && to.toLowerCase(Locale.ROOT)
+                        .startsWith("http:");
+    }
+
     public static Response open(String url, String authorization,
+                                int connectTimeoutMs, int readTimeoutMs,
+                                java.util.Map<String, String> headers)
+            throws Exception {
+        // 1.6.37 : redirections suivies manuellement, y
+        // compris http -> https et relatives.
+        // HttpURLConnection ne suit pas entre protocoles :
+        // les affiches servies en http redirigé https
+        // échouaient en 301/302 (initiales à la place).
+        // En-têtes sensibles (Authorization, Cookie)
+        // retirés si l'hôte change ou en rétrogradation
+        // https -> http ; jamais transmis à un tiers.
+        String current = url;
+        String auth = authorization;
+        java.util.Map<String, String> hdrs = headers;
+        for (int hop = 0; hop <= 5; hop++) {
+            try {
+                return openOnce(current, auth, connectTimeoutMs,
+                        readTimeoutMs, hdrs);
+            } catch (Redirect redirect) {
+                String next = resolveRedirect(current,
+                        redirect.location);
+                if (next.isEmpty() || hop == 5) {
+                    throw new HttpException(redirect.code);
+                }
+                if (!sameHost(current, next)
+                        || isDowngrade(current, next)) {
+                    auth = null;
+                    if (hdrs != null) {
+                        java.util.Map<String, String> clean =
+                                new java.util.HashMap<>(hdrs);
+                        // Ne garder que les en-têtes
+                        // génériques : cookie MAC, jeton et
+                        // en-têtes portail ne partent jamais
+                        // vers un autre hôte.
+                        clean.keySet().removeIf(k ->
+                                !k.equalsIgnoreCase("User-Agent")
+                                        && !k.equalsIgnoreCase(
+                                                "Accept")
+                                        && !k.equalsIgnoreCase(
+                                                "Accept-Language"));
+                        hdrs = clean;
+                    }
+                }
+                current = next;
+            }
+        }
+        throw new HttpException(310);
+    }
+
+    private static Response openOnce(String url,
+                                String authorization,
                                 int connectTimeoutMs, int readTimeoutMs,
                                 java.util.Map<String, String> headers)
             throws Exception {
@@ -185,7 +284,7 @@ public final class Net {
         }
         conn.setConnectTimeout(connectTimeoutMs);
         conn.setReadTimeout(readTimeoutMs);
-        conn.setInstanceFollowRedirects(true);
+        conn.setInstanceFollowRedirects(false); // manuel, voir open()
         if (headers == null || !headers.containsKey("User-Agent")) {
             conn.setRequestProperty("User-Agent", "DonbonbonTV/1.6.3");
         }
@@ -202,6 +301,15 @@ public final class Net {
             // 1.6.33 : aucun socket orphelin sur échec d'ouverture.
             try { conn.disconnect(); } catch (Exception ignored) {}
             throw e;
+        }
+        if (code == 301 || code == 302 || code == 303
+                || code == 307 || code == 308) {
+            String location = conn.getHeaderField("Location");
+            try { conn.disconnect(); } catch (Exception ignored) {}
+            if (location != null && !location.trim().isEmpty()) {
+                throw new Redirect(code, location);
+            }
+            throw new HttpException(code);
         }
         if (code < 200 || code >= 300) {
             long retryAfter = SessionPolicy.parseRetryAfterMs(

@@ -50,6 +50,31 @@ public final class CatalogLoadProgress {
     private boolean active;
     private int shownPercent;
 
+    // ---- Progression globale connexion + catalogue (1.6.35)
+    // Demande David : pourcentage évolutif sur la barre de
+    // connexion serveur, basé sur les étapes réelles
+    // (décision/lecture cache, connexion réussie, sections
+    // Direct/Films/Séries), jamais un faux pourcentage figé.
+    // Poids par étape, somme 100 ; fraction intra-étape par
+    // octets reçus (taille annoncée), sinon par éléments
+    // réellement lus (asymptote bornée), sinon par sous-étape
+    // réelle. 100 seulement quand tout est terminé. Le
+    // pourcentage affiché ne recule jamais pendant un run ;
+    // si le serveur est muet, il reste honnêtement en place
+    // et le libellé explique l'attente (temps, arrêt auto).
+    static final int WEIGHT_CACHE = 5;
+    static final int WEIGHT_CONNECTION = 15;
+    static final int[] WEIGHT_SECTIONS = {25, 30, 25};
+    private int cacheState = PENDING;
+    private int connectionState = PENDING;
+    private String connectionStage = "";
+    private long connectionBytes;
+    private long connectionTotalBytes = -1;
+    private int connectionItems;
+    private long connectionStartedMs;
+    private int shownOverallPercent;
+    private boolean overallComplete;
+
     public synchronized void reset() {
         for (int i = 0; i < SECTIONS; i++) {
             states[i] = PENDING;
@@ -64,6 +89,228 @@ public final class CatalogLoadProgress {
         }
         active = true;
         shownPercent = 0;
+        cacheState = PENDING;
+        connectionState = PENDING;
+        connectionStage = "";
+        connectionBytes = 0;
+        connectionTotalBytes = -1;
+        connectionItems = 0;
+        connectionStartedMs = 0;
+        shownOverallPercent = 0;
+        overallComplete = false;
+    }
+
+    /** Nouveau run (section relancée) : sections conservées,
+     *  progression globale repartie de l'état réel courant. */
+    public synchronized void restartOverall() {
+        cacheState = DONE;
+        connectionState = PENDING;
+        connectionStage = "";
+        connectionBytes = 0;
+        connectionTotalBytes = -1;
+        connectionItems = 0;
+        connectionStartedMs = 0;
+        shownOverallPercent = 0;
+        overallComplete = false;
+        active = true;
+    }
+
+    public synchronized void beginCache() {
+        if (cacheState == PENDING) cacheState = LOADING;
+    }
+
+    /** Décision cache prise (absent/illisible/vide/présent lu). */
+    public synchronized void cacheDone() {
+        cacheState = DONE;
+    }
+
+    public synchronized void beginConnection() {
+        if (connectionState == DONE) return;
+        connectionState = LOADING;
+        if (connectionStartedMs <= 0) {
+            connectionStartedMs = System.currentTimeMillis();
+        }
+    }
+
+    public synchronized void updateConnection(String stage,
+                                              long receivedBytes,
+                                              long total,
+                                              int parsedItems) {
+        if (connectionState != LOADING) return;
+        connectionStage = stage == null ? "" : stage;
+        connectionBytes = Math.max(connectionBytes,
+                Math.max(0, receivedBytes));
+        connectionTotalBytes = total;
+        connectionItems = Math.max(connectionItems,
+                Math.max(0, parsedItems));
+    }
+
+    /** Connexion serveur réussie : étape réelle franchie. */
+    public synchronized void connectionDone() {
+        cacheState = DONE;
+        connectionState = DONE;
+    }
+
+    public synchronized void connectionError() {
+        connectionState = ERROR;
+    }
+
+    /** Fin réelle du chargement (cache seul compris) : 100. */
+    public synchronized void completeOverall() {
+        overallComplete = true;
+        shownOverallPercent = 100;
+    }
+
+    private static double stageFloor(String stage) {
+        String value = stage == null ? ""
+                : stage.toLowerCase(Locale.FRANCE);
+        if (value.contains("organisation")
+                || value.contains("regroupement")) {
+            return 0.85;
+        }
+        if (value.contains("catégor")
+                || value.contains("categor")) {
+            return 0.20;
+        }
+        if (value.contains("réception")
+                || value.contains("reception")
+                || value.contains("chaînes")
+                || value.contains("films")
+                || value.contains("séries")
+                || value.contains("playlist")
+                || value.contains("portail")) {
+            return 0.35;
+        }
+        return value.isEmpty() ? 0.0 : 0.15;
+    }
+
+    /** Fraction réelle d'une étape en cours, bornée < 1 :
+     *  octets si taille annoncée, éléments lus sinon. */
+    static double stepFraction(long bytes, long totalBytes,
+                               int items, String stage) {
+        double fraction = stageFloor(stage);
+        if (totalBytes > 0 && bytes > 0) {
+            fraction = Math.max(fraction,
+                    Math.min(0.95, (double) bytes / totalBytes));
+        } else if (bytes > 0) {
+            // Réponse commencée, taille inconnue : plancher
+            // réel, la suite vient des éléments lus.
+            fraction = Math.max(fraction, 0.50);
+        }
+        if (items > 0) {
+            // Asymptote bornée : évolue à chaque élément lu,
+            // n'atteint jamais la fin d'étape sans elle.
+            fraction = Math.max(fraction,
+                    0.90 * items / (items + 3000.0));
+        }
+        return Math.min(0.95, fraction);
+    }
+
+    private double sectionFraction(int section) {
+        switch (states[section]) {
+            case DONE:
+            case ERROR:
+            case SKIPPED:
+                return 1.0;
+            case LOADING:
+                return stepFraction(bytes[section],
+                        totalBytes[section], items[section],
+                        stages[section]);
+            default:
+                return 0.0;
+        }
+    }
+
+    /**
+     * Pourcentage global évolutif (cache + connexion +
+     * sections), monotone, 100 seulement à la fin réelle.
+     */
+    public synchronized int overallPercent() {
+        if (overallComplete) return 100;
+        double done = 0;
+        done += WEIGHT_CACHE * (cacheState == DONE ? 1.0
+                : cacheState == LOADING ? 0.4 : 0.0);
+        if (connectionState == DONE
+                || connectionState == ERROR
+                || connectionState == SKIPPED) {
+            done += WEIGHT_CONNECTION;
+        } else if (connectionState == LOADING) {
+            double fraction = stepFraction(connectionBytes,
+                    connectionTotalBytes, connectionItems,
+                    connectionStage);
+            // Requête de connexion réellement partie.
+            fraction = Math.max(fraction, 0.25);
+            done += WEIGHT_CONNECTION
+                    * Math.min(0.90, fraction);
+        }
+        for (int i = 0; i < SECTIONS; i++) {
+            done += WEIGHT_SECTIONS[i] * sectionFraction(i);
+        }
+        int percent = (int) Math.floor(done);
+        if (isComplete() && connectionState == DONE) {
+            percent = 100;
+        } else {
+            percent = Math.min(99, percent);
+        }
+        if (percent > shownOverallPercent) {
+            shownOverallPercent = percent;
+        }
+        return shownOverallPercent;
+    }
+
+    /** Libellé de l'étape réelle en cours, avec octets,
+     *  éléments et temps ; attente expliquée si muet. */
+    public synchronized String overallStepLabel(long nowMs) {
+        if (overallComplete) return "Terminé ✓";
+        if (cacheState == LOADING) {
+            return "Lecture du catalogue local…";
+        }
+        if (connectionState == LOADING) {
+            StringBuilder sb = new StringBuilder(
+                    connectionStage.isEmpty()
+                            ? "Connexion au serveur…"
+                            : capitalize(connectionStage));
+            long elapsedMs = connectionStartedMs > 0
+                    ? Math.max(0, nowMs - connectionStartedMs)
+                    : 0;
+            if (connectionBytes > 0) {
+                sb.append(" · ")
+                        .append(formatBytes(connectionBytes))
+                        .append(" reçus");
+                if (connectionTotalBytes > 0) {
+                    sb.append(" sur ").append(
+                            formatBytes(connectionTotalBytes));
+                }
+            } else if (elapsedMs >= 3_000) {
+                sb.append(" · en attente de réponse du serveur");
+            }
+            if (connectionItems > 0) {
+                sb.append(" · ")
+                        .append(formatCount(connectionItems))
+                        .append(" éléments");
+            }
+            if (connectionStartedMs > 0) {
+                sb.append(" · ").append(formatElapsed(elapsedMs));
+            }
+            return sb.toString();
+        }
+        if (connectionState == DONE) {
+            String detail = detailLabel(nowMs);
+            if (!detail.isEmpty()) {
+                return "Connexion réussie ✓\n" + detail;
+            }
+            return isComplete()
+                    ? "Connexion réussie ✓ — catalogue terminé"
+                    : "Connexion réussie ✓ — catalogue en cours…";
+        }
+        return "Préparation…";
+    }
+
+    private static String capitalize(String value) {
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return trimmed;
+        return Character.toUpperCase(trimmed.charAt(0))
+                + trimmed.substring(1);
     }
 
     public void begin(int section) {

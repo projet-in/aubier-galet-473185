@@ -304,21 +304,22 @@ public final class XtreamClient {
             // sont plus reléguées après trois gros flux.
             // Direct : 1 seul essai, borné court (voir
             // streamsOnce) ; son échec ne bloque rien d'autre.
-            Future<Map<String, String>> liveCatsFuture = pool.submit(
-                    () -> categories(s, "get_live_categories",
-                            "Direct", "catégories du direct",
-                            1, liveProgress,
-                            cancelled, listener));
+            // 1.6.36 essentiel d'abord : flux Direct AVANT
+            // ses catégories (avant : catégories puis flux,
+            // l'écran attendait les deux). Séquentiel strict
+            // inchangé (1 connexion) ; chaque section est
+            // appliquée dès son flux reçu, catégories
+            // assignées ensuite par un second callback.
             Future<StreamsResult> liveFuture = pool.submit(
                     () -> streams(s, "get_live_streams", null, false,
                             MAX_LIVE, "", "Direct",
                             "réception des chaînes",
                             1, liveProgress,
                             cancelled, listener));
-            Future<Map<String, String>> vodCatsFuture = pool.submit(
-                    () -> categories(s, "get_vod_categories",
-                            "Films", "catégories films",
-                            optionalAttempts, filmsProgress,
+            Future<Map<String, String>> liveCatsFuture = pool.submit(
+                    () -> categories(s, "get_live_categories",
+                            "Direct", "catégories du direct",
+                            1, liveProgress,
                             cancelled, listener));
             Future<StreamsResult> vodFuture = pool.submit(
                     () -> streams(s, "get_vod_streams", null, true,
@@ -326,14 +327,19 @@ public final class XtreamClient {
                             "réception des films",
                             attempts, filmsProgress,
                             cancelled, listener));
+            Future<Map<String, String>> vodCatsFuture = pool.submit(
+                    () -> categories(s, "get_vod_categories",
+                            "Films", "catégories films",
+                            optionalAttempts, filmsProgress,
+                            cancelled, listener));
+            Future<List<Channel>> seriesFuture = pool.submit(
+                    () -> loadSeries(s, null, "", seriesProgress,
+                            cancelled, listener, attempts));
             Future<Map<String, String>> seriesCatsFuture = pool.submit(
                     () -> categories(s, "get_series_categories",
                             "Séries", "catégories séries",
                             optionalAttempts, seriesProgress,
                             cancelled, listener));
-            Future<List<Channel>> seriesFuture = pool.submit(
-                    () -> loadSeries(s, null, "", seriesProgress,
-                            cancelled, listener, attempts));
 
             Result result = new Result();
             // 1.6.32 : aucune section n'est fatale aux autres.
@@ -363,6 +369,11 @@ public final class XtreamClient {
             // compris : get_live_categories en échec ne tue
             // plus les chaînes), assignées avant callback
             // pour que la section appliquée ait ses rangées.
+            // Chaînes utilisables dès maintenant (groupes
+            // anciens conservés côté UI), catégories après.
+            if (result.liveComplete) {
+                notifySection(sectionCallback, "Direct", result);
+            }
             result.liveCategories = awaitOptional(liveCatsFuture);
             assignAndJournal(result.live, result.liveCategories,
                     "Direct", listener);
@@ -375,6 +386,9 @@ public final class XtreamClient {
             } catch (Throwable e) {
                 result.vodError = errorDetail(e);
             }
+            if (result.vodComplete) {
+                notifySection(sectionCallback, "Films", result);
+            }
             result.vodCategories = awaitOptional(vodCatsFuture);
             assignAndJournal(result.vod, result.vodCategories,
                     "Films", listener);
@@ -386,6 +400,9 @@ public final class XtreamClient {
                 throw e;
             } catch (Throwable e) {
                 result.seriesError = errorDetail(e);
+            }
+            if (result.seriesComplete) {
+                notifySection(sectionCallback, "Séries", result);
             }
             result.seriesCategories = awaitOptional(seriesCatsFuture);
             assignAndJournal(result.series, result.seriesCategories,
@@ -474,15 +491,39 @@ public final class XtreamClient {
         if (channels == null || cats == null || cats.isEmpty()) {
             return 0;
         }
+        // 1.6.41 : category_id parfois "012" vs "12" ou espaces
+        // selon les panneaux : correspondance normalisée en
+        // repli, sinon chaînes sans groupe et catégories
+        // Direct invisibles dans le sélecteur (Z10).
+        java.util.Map<String, String> normalized =
+                new java.util.HashMap<>();
+        for (java.util.Map.Entry<String, String> e : cats.entrySet()) {
+            normalized.put(normalizeCategoryId(e.getKey()),
+                    e.getValue());
+        }
         int assigned = 0;
         for (Channel c : channels) {
             String group = cats.get(c.categoryId);
+            if (group == null) {
+                group = normalized.get(
+                        normalizeCategoryId(c.categoryId));
+            }
             if (group != null && !group.trim().isEmpty()) {
                 c.group = group;
                 assigned++;
             }
         }
         return assigned;
+    }
+
+    static String normalizeCategoryId(String id) {
+        String value = id == null ? "" : id.trim();
+        int i = 0;
+        while (i < value.length() - 1 && value.charAt(i) == '0'
+                && Character.isDigit(value.charAt(i + 1))) {
+            i++;
+        }
+        return value.substring(i).toLowerCase(java.util.Locale.ROOT);
     }
 
     private static void assignAndJournal(

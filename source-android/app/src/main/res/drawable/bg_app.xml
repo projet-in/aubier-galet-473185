@@ -1,11 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Fond cinéma sombre 1.6.27 : dégradé statique, aucun flou. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <gradient
-        android:angle="315"
-        android:startColor="#182233"
-        android:centerColor="#0B0F16"
-        android:endColor="#05080D"
-        android:type="linear" />
-</shape>
+<!-- Fond cinéma premium 1.6.39 : noir chaud dégradé statique,
+     halo or en haut, voile rouge discret en bas. Aucun flou. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#201409"
+                android:centerColor="#050505"
+                android:endColor="#000000"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item android:height="190dp" android:gravity="top">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#38E9B949"
+                android:endColor="#00E9B949"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item android:height="150dp" android:gravity="bottom">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="90"
+                android:startColor="#2EC1272D"
+                android:endColor="#00C1272D"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

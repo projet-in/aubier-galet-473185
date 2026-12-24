@@ -19,6 +19,7 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/CatalogLoadProgress.java \
   app/src/main/java/be/donbonbon/tv/CatalogFetch.java \
   app/src/main/java/be/donbonbon/tv/LoadWatchdog.java \
+  app/src/main/java/be/donbonbon/tv/LoadCoordinator.java \
   app/src/main/java/be/donbonbon/tv/DiagnosticLog.java \
   app/src/main/java/be/donbonbon/tv/SourceConnection.java \
   app/src/main/java/be/donbonbon/tv/Net.java \
@@ -38,13 +39,19 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/XtreamUrls.java \
   app/src/main/java/be/donbonbon/tv/SourceCredentials.java \
   app/src/main/java/be/donbonbon/tv/AudioTrackChoice.java \
+  app/src/main/java/be/donbonbon/tv/SubtitleTrackChoice.java \
   app/src/main/java/be/donbonbon/tv/SourceImport.java \
   app/src/main/java/be/donbonbon/tv/VideoLayout.java \
   app/src/main/java/be/donbonbon/tv/PlayerBarPolicy.java \
+  app/src/main/java/be/donbonbon/tv/PlayerSeekPolicy.java \
+  app/src/main/java/be/donbonbon/tv/PlayerSubtitleStyle.java \
   app/src/main/java/be/donbonbon/tv/SafeStartup.java \
   app/src/main/java/be/donbonbon/tv/ResumeChoice.java \
   app/src/main/java/be/donbonbon/tv/EpisodePickerNav.java \
   app/src/main/java/be/donbonbon/tv/CategoryLanguageSort.java \
   app/src/main/java/be/donbonbon/tv/TitleInfo.java \
+  app/src/main/java/be/donbonbon/tv/FluidityPolicy.java \
+  app/src/main/java/be/donbonbon/tv/CatalogPosition.java \
+  app/src/main/java/be/donbonbon/tv/TvFeatures.java \
   tools-test/TestMain.java
 "$JAVA_HOME/bin/java" -cp "$OUT" TestMain

@@ -80,12 +80,24 @@ public final class PosterPolicy {
             posterHeight = 180;
             logoWidth = 112;
             logoHeight = 80;
-            posterMaxBytes = 384 * 1024;
+            // 1.6.37 : 384 Kio rejetait les affiches
+            // originales > 384 Kio (fréquentes hors TMDB
+            // redimensionné, voir imageUrlFor) : échec
+            // définitif en session, initiales. 1 Mio borné,
+            // cache disque en JPEG réduit (MainActivity).
+            posterMaxBytes = 1024 * 1024;
             logoMaxBytes = 256 * 1024;
-            threads = 1;
-            queueCapacity = 16;
-            memoryCacheBytes = 2 * 1024 * 1024;
-            diskCacheBytes = 8 * 1024 * 1024;
+            // 1.6.37 : 4 téléchargements bornés. À 2 fils,
+            // un hôte lent (délais 4+6 s) occupait la moitié
+            // de la capacité et les affiches visibles
+            // attendaient derrière la marge : initiales
+            // partout, quelques affiches seulement (photos
+            // boîtier 2026-12-23). Décodage 120x180 RGB_565
+            // bon marché, concurrence réseau bornée.
+            threads = 4;
+            queueCapacity = 48;
+            memoryCacheBytes = 3 * 1024 * 1024;
+            diskCacheBytes = 32 * 1024 * 1024;
             maxCards = 168;
             initialRows = 2;
             rowsPerAppend = 2;
@@ -101,22 +113,20 @@ public final class PosterPolicy {
             verticalMarginDp = 80;
             rgb565 = true;
             heroReuseOnly = true;
-            connectTimeoutMs = 5000;
-            readTimeoutMs = 8000;
+            connectTimeoutMs = 4000;
+            readTimeoutMs = 6000;
         } else {
             posterWidth = 260;
             posterHeight = 390;
             logoWidth = 168;
             logoHeight = 120;
-            posterMaxBytes = 1024 * 1024;
+            posterMaxBytes = 2 * 1024 * 1024;
             logoMaxBytes = 1024 * 1024;
-            // 1.6.33 : 1 seul téléchargement d'image à la fois,
-            // smartphone compris (affiches souvent hébergées par
-            // le fournisseur : ne pas concurrencer sa session).
-            threads = 1;
-            queueCapacity = 32;
-            memoryCacheBytes = 6 * 1024 * 1024;
-            diskCacheBytes = 16 * 1024 * 1024;
+            // 1.6.37 : 4 fils bornés aussi hors mode léger.
+            threads = 4;
+            queueCapacity = 64;
+            memoryCacheBytes = 8 * 1024 * 1024;
+            diskCacheBytes = 64 * 1024 * 1024;
             maxCards = 288;
             cardsPerChunk = 20;
             maxBuiltCardsPerRow = 60;
@@ -199,6 +209,27 @@ public final class PosterPolicy {
         return posterWidth * posterHeight * (rgb565 ? 2 : 4);
     }
 
+    /** Priorités de file affiches (1.6.36) : focus/fiche
+     *  d'abord, visibles ensuite, marge en dernier. */
+    public static final int PRIORITY_FOCUS = 0;
+    public static final int PRIORITY_VISIBLE = 1;
+    public static final int PRIORITY_MARGIN = 2;
+
+    /** Initiales du placeholder immédiat (avant affiche) :
+     *  1 à 2 lettres du titre, jamais vide. */
+    public static String initials(String name) {
+        if (name == null) return "?";
+        StringBuilder out = new StringBuilder();
+        for (String word : name.trim().split("\\s+")) {
+            if (word.isEmpty()) continue;
+            char ch = word.charAt(0);
+            if (!Character.isLetterOrDigit(ch)) continue;
+            out.append(Character.toUpperCase(ch));
+            if (out.length() >= 2) break;
+        }
+        return out.length() == 0 ? "?" : out.toString();
+    }
+
     /**
      * Une carte doit-elle charger son affiche ? Vrai si elle
      * intersecte la zone visible élargie des marges. Coordonnées :
@@ -216,5 +247,171 @@ public final class PosterPolicy {
         boolean vertical = rowBottom >= scrollY - marginY
                 && rowTop <= scrollY + viewportHeight + marginY;
         return horizontal && vertical;
+    }
+
+    // ---- URLs affiches (1.6.37 / 1.7.34) ----
+    // Causes d'initiales constatées/possibles sur boîtier :
+    // URL TMDB "original" énorme (> plafond), http redirigé
+    // https non suivi par HttpURLConnection entre protocoles
+    // (Net suit désormais), URL sans schéma ("//hôte/…" ou
+    // "image.tmdb.org/…"), espaces, échec transitoire
+    // mémorisé sans réessai. Normalisation pure ci-dessous.
+
+    /** URL chargeable après normalisation ("" = aucune). */
+    public static String imageUrlFor(String raw, int maxWidth) {
+        if (raw == null) return "";
+        String u = raw.trim();
+        if (u.length() >= 2
+                && ((u.startsWith("\"") && u.endsWith("\""))
+                        || (u.startsWith("'") && u.endsWith("'")))) {
+            u = u.substring(1, u.length() - 1).trim();
+        }
+        if (u.isEmpty()) return "";
+        u = u.replace(" ", "%20");
+        String lower = u.toLowerCase(java.util.Locale.ROOT);
+        if (u.startsWith("//")) {
+            u = "https:" + u;
+        } else if (!lower.startsWith("http://")
+                && !lower.startsWith("https://")) {
+            // Hôte sans schéma ("image.tmdb.org/t/p/…",
+            // "www.exemple.fr/a.jpg") : https par défaut.
+            // Chemin relatif seul ("/a.jpg") : non résoluble
+            // ici, l'appelant peut le résoudre sur la source.
+            int slash = u.indexOf('/');
+            String host = slash < 0 ? u : u.substring(0, slash);
+            if (host.contains(".") && !host.contains("..")
+                    && slash > 0) {
+                u = "https://" + u;
+            } else {
+                return "";
+            }
+        }
+        // TMDB : servir la taille utile, pas "original"
+        // (souvent > 1 Mio pour une carte 120 px) ni w500.
+        String lu = u.toLowerCase(java.util.Locale.ROOT);
+        int tmdb = lu.indexOf("image.tmdb.org/t/p/");
+        if (tmdb >= 0) {
+            int sizeStart = tmdb + "image.tmdb.org/t/p/".length();
+            int sizeEnd = u.indexOf('/', sizeStart);
+            if (sizeEnd > sizeStart) {
+                String size = maxWidth <= 100 ? "w92"
+                        : maxWidth <= 220 ? "w185"
+                        : maxWidth <= 342 ? "w342" : "w500";
+                u = "https://image.tmdb.org/t/p/" + size
+                        + u.substring(sizeEnd);
+            }
+        }
+        return u;
+    }
+
+    public static boolean isLoadableImageUrl(String raw) {
+        return !imageUrlFor(raw, 185).isEmpty();
+    }
+
+    /** Variantes fallback (1.6.38), ordre borné : URL
+     *  normalisée, autre schéma, TMDB plus petit. */
+    public static java.util.List<String> imageVariants(
+            String raw, int maxWidth) {
+        java.util.LinkedHashSet<String> out =
+                new java.util.LinkedHashSet<>();
+        String base = imageUrlFor(raw, maxWidth);
+        if (base.isEmpty()) return new java.util.ArrayList<>(out);
+        out.add(base);
+        if (base.startsWith("https://")) {
+            out.add("http://" + base.substring(8));
+        } else if (base.startsWith("http://")) {
+            out.add("https://" + base.substring(7));
+        }
+        if (base.contains("image.tmdb.org/t/p/")) {
+            out.add(imageUrlFor(base.replaceFirst(
+                    "/t/p/[^/]+/", "/t/p/w92/"), 92));
+            out.add(imageUrlFor(base.replaceFirst(
+                    "/t/p/[^/]+/", "/t/p/w185/"), 185));
+        }
+        out.remove("");
+        return new java.util.ArrayList<>(out);
+    }
+
+    /** Raisons d'échec affiche, journal sanitisé (aucune
+     *  URL/hôte) : compteurs par raison seulement. */
+    public static String failureReason(Throwable error,
+                                       int httpCode,
+                                       boolean tooLarge,
+                                       boolean decodeFailed) {
+        if (tooLarge) return "trop-grande";
+        if (decodeFailed) return "decodage";
+        if (httpCode == 404 || httpCode == 410) return "http-404";
+        if (httpCode == 429) return "http-429";
+        if (httpCode >= 500) return "http-5xx";
+        if (httpCode >= 300 && httpCode < 400) return "redirection";
+        if (httpCode >= 400) return "http-4xx";
+        if (error instanceof java.net.SocketTimeoutException) {
+            return "delai";
+        }
+        if (error instanceof java.net.UnknownHostException) {
+            return "dns";
+        }
+        if (error instanceof javax.net.ssl.SSLException) {
+            return "ssl";
+        }
+        if (error instanceof java.net.ConnectException) {
+            return "connexion";
+        }
+        return "reseau";
+    }
+
+    /**
+     * Délai avant réessai d'une affiche en échec : jamais
+     * définitif en session. Transitoire : 2 s, 8 s, 30 s
+     * puis 2 min ; 404/décodage/trop-grande : plus long
+     * (30 s, 2 min, 10 min) mais réessayé (le serveur ou
+     * l'URL peuvent se corriger, nouvelle session = neuf).
+     * 429 : Retry-After serveur borné.
+     */
+    public static long retryDelayMs(String reason, int attempt,
+                                    long retryAfterMs) {
+        int a = Math.max(1, attempt);
+        if ("http-429".equals(reason) && retryAfterMs > 0) {
+            return Math.min(Math.max(retryAfterMs, 2_000L),
+                    120_000L);
+        }
+        boolean slow = "http-404".equals(reason)
+                || "decodage".equals(reason)
+                || "trop-grande".equals(reason);
+        if (slow) {
+            return a == 1 ? 30_000L : a == 2 ? 120_000L
+                    : 600_000L;
+        }
+        return a == 1 ? 1_000L : a == 2 ? 4_000L
+                : a == 3 ? 30_000L : 120_000L;
+    }
+
+    /** Ligne journal affiches sanitisée : compteurs et
+     *  raisons seulement, jamais d'URL ni d'hôte. */
+    public static String statsLogLine(long requested,
+            long memoryHits, long diskHits, long networkOk,
+            long deferred, long retries,
+            java.util.Map<String, Long> failuresByReason,
+            int queueSize, int inFlight) {
+        StringBuilder sb = new StringBuilder("affiches");
+        sb.append(" demandees=").append(requested)
+          .append(" cache_memoire=").append(memoryHits)
+          .append(" cache_disque=").append(diskHits)
+          .append(" reseau_ok=").append(networkOk)
+          .append(" differees=").append(deferred)
+          .append(" reessais=").append(retries)
+          .append(" file=").append(queueSize)
+          .append(" en_cours=").append(inFlight);
+        if (failuresByReason != null) {
+            java.util.List<String> reasons =
+                    new java.util.ArrayList<>(
+                            failuresByReason.keySet());
+            java.util.Collections.sort(reasons);
+            for (String reason : reasons) {
+                sb.append(" echec_").append(reason).append('=')
+                  .append(failuresByReason.get(reason));
+            }
+        }
+        return sb.toString();
     }
 }

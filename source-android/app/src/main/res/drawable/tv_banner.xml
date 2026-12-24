@@ -5,13 +5,13 @@
     android:viewportWidth="320"
     android:viewportHeight="180">
     <path
-        android:fillColor="#17202A"
+        android:fillColor="#0A0603"
         android:pathData="M0,0 h320 v180 h-320 z" />
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M96,48 h128 a10,10 0 0,1 10,10 v58 a10,10 0 0,1 -10,10 h-128 a10,10 0 0,1 -10,-10 v-58 a10,10 0 0,1 10,-10 z" />
     <path
-        android:fillColor="#FF8A3D"
+        android:fillColor="#C1272D"
         android:pathData="M146,68 L192,87 L146,106 z" />
     <path
         android:fillColor="#FFFFFF"

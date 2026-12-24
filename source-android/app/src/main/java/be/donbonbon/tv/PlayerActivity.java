@@ -24,6 +24,7 @@ import android.widget.Toast;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.AspectRatioFrameLayout;
@@ -49,8 +50,28 @@ public class PlayerActivity extends Activity {
     private List<Channel> channels;
     private int index;
     private boolean triedAlt;
+    // Fluidité zapping (1.6.36) : génération anti-zap rapide
+    // (seule la dernière chaîne ouvre un flux), URL en cours
+    // (préférée .ts direct / repli .m3u8), écritures
+    // récents/progression différées après le démarrage du
+    // flux (jamais avant : chiffrement Keystore sur l'UI).
+    private int zapGeneration;
+    // Chaîne précédente (1.6.41) : pile d'index bornée.
+    private final java.util.List<Integer> zapStack =
+            new java.util.ArrayList<>();
+    private long lastStreamStartMs;
+    private String currentPlayUrl = "";
+    private final Handler zapHandler =
+            new Handler(Looper.getMainLooper());
+    private Runnable pendingZap;
+    private Runnable deferredStoreWrite;
     private boolean audioWarned;
     private Tracks lastTracks;
+    // Sous-titres Films/Séries (1.6.39) : bouton dédié, choix
+    // manuel exact de la session (prioritaire sur la préférence
+    // de langue persistée, réappliquée à chaque film/épisode).
+    private Button subtitleButton;
+    private TrackSelectionOverride manualSubtitleOverride;
     // Favoris / récents / reprise (1.6.20 / 1.7.17).
     private Store store;
     // Barre supérieure auto-masquée (1.6.21 / 1.7.18) : visible
@@ -67,6 +88,17 @@ public class PlayerActivity extends Activity {
             this::hideTopBarIfIdle;
     private Button favoriteButton;
     private Button restartButton;
+    // Avance/recul film/épisode/replay (1.6.40) : flèches
+    // gauche/droite + boutons ±10 s de la barre, indicateur
+    // central éphémère (jamais de barre rouverte au seek).
+    private Button seekBackButton;
+    private Button seekForwardButton;
+    private Button errorRetryButton;
+    private TextView seekIndicator;
+    private final Handler seekHandler =
+            new Handler(Looper.getMainLooper());
+    private Runnable hideSeekIndicator;
+    private Runnable deferredSeekSave;
     private long pendingSeekMs = 0;
     private long playStartedAtMs = 0;
     private String lastRecentKey = "";
@@ -109,6 +141,7 @@ public class PlayerActivity extends Activity {
         // Cible de focus quand la barre est masquée (télécommande /
         // lecteur d'écran) : toute touche réaffiche la barre.
         root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
         root.setContentDescription("Lecteur Donbonbon TV. "
                 + "Touche l'écran ou appuie sur une touche de la "
                 + "télécommande pour afficher les contrôles.");
@@ -129,6 +162,8 @@ public class PlayerActivity extends Activity {
             if (subtitleView != null) {
                 subtitleView.setBottomPaddingFraction(
                         VideoLayout.SUBTITLE_BOTTOM_PADDING_FRACTION);
+                // Blanc, contour noir, aucun rectangle (1.6.40).
+                PlayerSubtitles.applyStyle(subtitleView);
             }
             playerView.setControllerShowTimeoutMs(
                     VideoLayout.CONTROLLER_SHOW_TIMEOUT_MS);
@@ -149,7 +184,7 @@ public class PlayerActivity extends Activity {
         // claire, fondu vers la vidéo, aucun flou.
         top.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xD906090E, 0x0006090E}));
+                new int[]{0xD90A0603, 0x000A0603}));
         top.setPadding(dp(10), dp(10), dp(10), dp(18));
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -162,8 +197,9 @@ public class PlayerActivity extends Activity {
         top.addView(back);
 
         titleView = new TextView(this);
-        titleView.setTextColor(0xFFF7F9FC);
-        titleView.setTextSize(18);
+        titleView.setTextColor(0xFFFFF8EC);
+        titleView.setTextSize(20);
+        titleView.setLetterSpacing(0.02f);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setShadowLayer(dp(2), 0, dp(1), 0xAA000000);
         titleView.setMaxLines(1);
@@ -184,10 +220,31 @@ public class PlayerActivity extends Activity {
         restartButton.setOnClickListener(v -> restartFromBeginning());
         top.addView(restartButton);
 
+        seekBackButton = overlayButton("⏪ 10 s");
+        seekBackButton.setContentDescription(
+                "Reculer de 10 secondes");
+        seekBackButton.setOnClickListener(v -> seekBy(
+                -PlayerSeekPolicy.SEEK_STEP_MS));
+        top.addView(seekBackButton);
+
+        seekForwardButton = overlayButton("10 s ⏩");
+        seekForwardButton.setContentDescription(
+                "Avancer de 10 secondes");
+        seekForwardButton.setOnClickListener(v -> seekBy(
+                PlayerSeekPolicy.SEEK_STEP_MS));
+        top.addView(seekForwardButton);
+
         Button audio = overlayButton("Audio");
         audio.setContentDescription("Piste et sortie audio");
         audio.setOnClickListener(v -> showAudioDialog());
         top.addView(audio);
+
+        subtitleButton = overlayButton("Sous-titres");
+        subtitleButton.setContentDescription(
+                "Choisir les sous-titres intégrés");
+        subtitleButton.setOnClickListener(
+                v -> showSubtitlesDialog());
+        top.addView(subtitleButton);
 
         Button prev = overlayButton("⏮");
         prev.setContentDescription("Chaîne précédente");
@@ -203,11 +260,14 @@ public class PlayerActivity extends Activity {
         loadingLayout = new LinearLayout(this);
         loadingLayout.setOrientation(LinearLayout.VERTICAL);
         loadingLayout.setGravity(Gravity.CENTER);
-        loadingLayout.setBackgroundColor(0x9906090E);
+        loadingLayout.setBackgroundColor(0x990A0603);
         ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(
+                android.content.res.ColorStateList
+                        .valueOf(0xFFE9B949));
         loadingLayout.addView(spinner);
         loadingText = new TextView(this);
-        loadingText.setTextColor(0xFFF7F9FC);
+        loadingText.setTextColor(0xFFFFF8EC);
         loadingText.setTextSize(17);
         loadingText.setTypeface(Typeface.create(
                 "sans-serif-medium", Typeface.NORMAL));
@@ -227,11 +287,11 @@ public class PlayerActivity extends Activity {
         errorLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
         errorLayout.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF182233, 0xFF0B0F16, 0xFF05080D}));
+                new int[]{0xFF201409, 0xFF050505, 0xFF000000}));
         errorLayout.setVisibility(View.GONE);
         errorText = new TextView(this);
-        errorText.setTextColor(0xFFF7F9FC);
-        errorText.setTextSize(17);
+        errorText.setTextColor(0xFFFFF8EC);
+        errorText.setTextSize(18);
         errorText.setLineSpacing(0, 1.3f);
         errorText.setPadding(0, 0, 0, dp(16));
         errorText.setGravity(Gravity.CENTER);
@@ -240,6 +300,7 @@ public class PlayerActivity extends Activity {
         errorButtons.setOrientation(LinearLayout.HORIZONTAL);
         errorButtons.setGravity(Gravity.CENTER);
         Button retry = overlayButton("Réessayer");
+        errorRetryButton = retry;
         retry.setOnClickListener(v -> playCurrent(false));
         errorButtons.addView(retry);
         Button nextChannel = overlayButton("Chaîne suivante");
@@ -250,6 +311,32 @@ public class PlayerActivity extends Activity {
         errorButtons.addView(backToList);
         errorLayout.addView(errorButtons);
         root.addView(errorLayout);
+
+        // Indicateur d'avance/recul : pilule centrale, fondu
+        // court, jamais focusable (le D-pad reste au lecteur).
+        seekIndicator = new TextView(this);
+        seekIndicator.setTextColor(0xFFFFF8EC);
+        seekIndicator.setTextSize(20);
+        seekIndicator.setTypeface(Typeface.DEFAULT_BOLD);
+        seekIndicator.setGravity(Gravity.CENTER);
+        seekIndicator.setPadding(dp(22), dp(12), dp(22), dp(12));
+        GradientDrawable seekBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xE62A2015, 0xE6171310});
+        seekBg.setCornerRadius(dp(999));
+        seekBg.setStroke(dp(1), 0xFF4A3A26);
+        seekIndicator.setBackground(seekBg);
+        seekIndicator.setFocusable(false);
+        seekIndicator.setClickable(false);
+        seekIndicator.setVisibility(View.GONE);
+        FrameLayout.LayoutParams seekLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.gravity = Gravity.CENTER;
+        seekIndicator.setLayoutParams(seekLp);
+        root.addView(seekIndicator);
+
         // Barre au-dessus des écrans chargement/erreur : Retour
         // reste utilisable pendant un chargement ou une erreur.
         root.addView(top);
@@ -258,6 +345,8 @@ public class PlayerActivity extends Activity {
         showTopBar(true);
         hideSystemUi();
         updateFavoriteButton();
+        updateSubtitleButton();
+        updateSeekButtons();
         progressHandler.postDelayed(progressSaver, 5000);
         try {
             if (!adoptPreviewPlayer()) {
@@ -282,7 +371,8 @@ public class PlayerActivity extends Activity {
         b.setAllCaps(false);
         b.setTextSize(15);
         b.setMinHeight(dp(48));
-        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setPadding(dp(18), dp(10), dp(18), dp(10));
+        b.setLetterSpacing(0.01f);
         b.setTypeface(Typeface.create(
                 "sans-serif-medium", Typeface.NORMAL));
         // Focus D-pad orange + contour blanc (même langage que
@@ -290,32 +380,36 @@ public class PlayerActivity extends Activity {
         StateListDrawable states = new StateListDrawable();
         GradientDrawable pressed = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFFFFC46B, 0xFFFFB84D});
-        pressed.setCornerRadius(dp(12));
-        pressed.setStroke(dp(3), 0xFFF7F9FC);
+                new int[]{0xFFF6D27A, 0xFFE8B33D});
+        pressed.setCornerRadius(dp(999));
+        pressed.setStroke(dp(3), 0xFFFFF8EC);
         states.addState(new int[]{android.R.attr.state_pressed},
                 pressed);
         GradientDrawable focused = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFFFF9A4D, 0xFFFF8A3D});
-        focused.setCornerRadius(dp(12));
-        focused.setStroke(dp(3), 0xFFF7F9FC);
+                new int[]{0xFFF2C14E, 0xFFE9B949});
+        focused.setCornerRadius(dp(999));
+        focused.setStroke(dp(3), 0xFFFFF8EC);
         states.addState(new int[]{android.R.attr.state_focused},
                 focused);
         GradientDrawable rest = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xE6232F42, 0xE61B2432});
-        rest.setCornerRadius(dp(12));
-        rest.setStroke(dp(1), 0xFF2E3D52);
+                new int[]{0xE62A2015, 0xE6171310});
+        rest.setCornerRadius(dp(999));
+        rest.setStroke(dp(1), 0xFF4A3A26);
         states.addState(new int[]{}, rest);
         b.setBackground(states);
         int[][] textStates = {
                 {android.R.attr.state_pressed},
                 {android.R.attr.state_focused}, {}};
         b.setTextColor(new android.content.res.ColorStateList(
-                textStates, new int[]{0xFF16100A, 0xFF16100A,
-                        0xFFF7F9FC}));
+                textStates, new int[]{0xFF1A1206, 0xFF1A1206,
+                        0xFFFFF8EC}));
         b.setFocusable(true);
+        // Souris utilisée avant la télécommande (Formuler) :
+        // sans ceci requestFocus() échoue en mode tactile et
+        // le D-pad ne voit aucun focus dans la barre.
+        b.setFocusableInTouchMode(true);
         b.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) showTopBar(false);
         });
@@ -358,7 +452,11 @@ public class PlayerActivity extends Activity {
         }
         player = handoff;
         titleView.setText(current.name);
-        noteRecent(current);
+        updateSubtitleButton();
+        updateSeekButtons();
+        currentPlayUrl = FluidityPolicy.preferredUrl(current);
+        lastStreamStartMs = System.currentTimeMillis();
+        deferNoteRecent(current);
         updateFavoriteButton();
         loadingText.setText("Chargement de " + current.name + "…");
         loadingLayout.setVisibility(
@@ -412,6 +510,21 @@ public class PlayerActivity extends Activity {
                 // Sélection piste audio FR/principale, pas commentaire ;
                 // journal sanitisé codec/piste (PlayerAudio).
                 lastTracks = tracks;
+                // Sous-titres Films/Séries : préférence persistée
+                // (français d'abord par défaut) ou choix manuel
+                // exact, appliqués sans redémarrer la lecture.
+                // Direct : sélection texte par défaut restaurée.
+                try {
+                    if (isSubtitleContent()) {
+                        PlayerSubtitles.applyPreference(player, tracks,
+                                PlayerSubtitles.preference(
+                                        PlayerActivity.this),
+                                manualSubtitleOverride);
+                    } else {
+                        PlayerSubtitles.clearForLive(player);
+                    }
+                } catch (Throwable ignored) {
+                }
                 PlayerAudio.Status status;
                 try {
                     status = PlayerAudio.onTracksChanged(
@@ -438,15 +551,20 @@ public class PlayerActivity extends Activity {
             @Override
             public void onPlayerError(PlaybackException error) {
                 Channel c = channels.get(index);
-                if (!triedAlt && c.altUrl != null && !c.altUrl.isEmpty()) {
-                    // Repli automatique .m3u8 -> .ts (sources Xtream),
-                    // à la même position pour un film/épisode.
+                String fallback = FluidityPolicy.fallbackUrl(c);
+                if (!triedAlt && !fallback.isEmpty()
+                        && !fallback.equals(currentPlayUrl)) {
+                    // Repli automatique une fois : direct .ts
+                    // -> .m3u8 (1.6.36), ou .m3u8 -> .ts comme
+                    // avant, à la même position film/épisode.
+                    // L'ancien flux est fermé avant le nouveau
+                    // (playUrl : stop + clearMediaItems).
                     triedAlt = true;
                     if (Library.isResumable(c) && player != null) {
                         pendingSeekMs = Math.max(0,
                                 player.getCurrentPosition());
                     }
-                    playUrl(c.altUrl);
+                    playUrl(fallback);
                     return;
                 }
                 // Code technique seul (jamais d'URL ni d'identifiant)
@@ -487,14 +605,31 @@ public class PlayerActivity extends Activity {
         loadingLayout.setVisibility(View.GONE);
         errorText.setText(message);
         errorLayout.setVisibility(View.VISIBLE);
+        // D-pad sans souris : focus d'emblée sur Réessayer
+        // (gauche/droite vers les autres actions).
+        if (errorRetryButton != null) {
+            errorRetryButton.requestFocus();
+            errorRetryButton.post(errorRetryButton::requestFocus);
+        }
     }
 
     private void playCurrent(boolean keepAlt) {
+        playCurrent(keepAlt, ++zapGeneration);
+    }
+
+    private void playCurrent(boolean keepAlt, int generation) {
+        if (generation != zapGeneration) return;
         showTopBar(false);
         if (!keepAlt) triedAlt = false;
         Channel c = channels.get(index);
+        // Retour immédiat (1.6.36) : nom + spinner dès la
+        // touche, avant toute écriture/résolution réseau.
         titleView.setText(c.name);
-        noteRecent(c);
+        updateSubtitleButton();
+        updateSeekButtons();
+        errorLayout.setVisibility(View.GONE);
+        loadingText.setText("Chargement de " + c.name + "…");
+        loadingLayout.setVisibility(View.VISIBLE);
         updateFavoriteButton();
         // Reprise film/épisode à la position enregistrée.
         pendingSeekMs = store == null ? 0 : store.resumePositionMs(c);
@@ -506,10 +641,78 @@ public class PlayerActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         }
         updateRestartButton();
-        errorLayout.setVisibility(View.GONE);
-        loadingText.setText("Chargement de " + c.name + "…");
-        loadingLayout.setVisibility(View.VISIBLE);
-        playUrl(c.url);
+        // Chaîne Stalker non résolue (zap dans le lecteur) :
+        // create_link en arrière-plan, un seul à la fois,
+        // résultat jeté si un autre zap a suivi. L'ancien
+        // flux est fermé d'abord (1 connexion).
+        if ((c.url == null || c.url.isEmpty())
+                && c.stalkerCmd != null && !c.stalkerCmd.isEmpty()) {
+            stopCurrentStream();
+            resolveStalkerAndPlay(c, generation);
+            return;
+        }
+        String url = FluidityPolicy.preferredUrl(c);
+        playUrl(url);
+        deferNoteRecent(c);
+    }
+
+    /** Ferme proprement le flux en cours avant tout nouveau
+     *  flux : le fournisseur 1 connexion libère la session
+     *  au lieu d'attendre son expiration (~10 s constatées
+     *  quand setMediaItem enchaînait sans stop). */
+    private void stopCurrentStream() {
+        if (player == null) return;
+        try {
+            player.stop();
+            player.clearMediaItems();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void resolveStalkerAndPlay(Channel c, int generation) {
+        Source source = PlaylistHolder.source;
+        if (source == null
+                || (c.sourceId != null && !c.sourceId.isEmpty()
+                        && !c.sourceId.equals(source.id))) {
+            showError("Lien de lecture à résoudre depuis la "
+                    + "liste pour cette chaîne (portail MAC). "
+                    + "Retourne à la liste et rouvre-la.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String link = StalkerClient.createLink(source, c);
+                c.url = link;
+                runOnUiThread(() -> {
+                    if (generation != zapGeneration
+                            || channels.get(index) != c) return;
+                    triedAlt = false;
+                    playUrl(FluidityPolicy.preferredUrl(c));
+                    deferNoteRecent(c);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> {
+                    if (generation != zapGeneration) return;
+                    showError("Lecture refusée par le portail "
+                            + "pour cette chaîne. Réessaie, ou "
+                            + "passe à la suivante.");
+                });
+            }
+        }, "donbonbon-zap-stalker").start();
+    }
+
+    /** Récent écrit après le démarrage du flux (600 ms),
+     *  fusionné en zap rapide : seule la chaîne finale est
+     *  écrite, jamais de chiffrement avant l'image. */
+    private void deferNoteRecent(Channel c) {
+        if (deferredStoreWrite != null) {
+            zapHandler.removeCallbacks(deferredStoreWrite);
+        }
+        deferredStoreWrite = () -> {
+            deferredStoreWrite = null;
+            noteRecent(c);
+        };
+        zapHandler.postDelayed(deferredStoreWrite, 600L);
     }
 
     private void playUrl(String url) {
@@ -520,13 +723,32 @@ public class PlayerActivity extends Activity {
             return;
         }
         audioWarned = false;
+        manualSubtitleOverride = null;
+        currentPlayUrl = url;
+        lastStreamStartMs = System.currentTimeMillis();
+        // Fermeture propre de l'ancien flux AVANT le nouveau
+        // (1 connexion) : stop + clearMediaItems, comme
+        // l'aperçu Direct le faisait déjà.
+        stopCurrentStream();
         // Nouveau flux : volume plein, forçage de piste précédent effacé.
         PlayerAudio.configure(this, player);
+        Channel c = channels.get(index);
+        MediaItem.Builder item = new MediaItem.Builder()
+                .setUri(url);
+        if (!c.vod && !c.series) {
+            // Direct HLS (repli) : bord du direct proche,
+            // sans attendre un gros tampon de segments.
+            item.setLiveConfiguration(
+                    new MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(FluidityPolicy
+                                    .LIVE_TARGET_OFFSET_MS)
+                            .build());
+        }
         if (pendingSeekMs > 0) {
-            player.setMediaItem(MediaItem.fromUri(url), pendingSeekMs);
+            player.setMediaItem(item.build(), pendingSeekMs);
             pendingSeekMs = 0;
         } else {
-            player.setMediaItem(MediaItem.fromUri(url));
+            player.setMediaItem(item.build());
         }
         player.prepare();
         PlayerAudio.ensureAudible(player);
@@ -632,6 +854,217 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    /** Films et épisodes seulement (jamais le Direct). */
+    private boolean isSubtitleContent() {
+        if (channels == null || channels.isEmpty()) return false;
+        Channel c = channels.get(index);
+        return c.vod || c.series;
+    }
+
+    private void updateSubtitleButton() {
+        if (subtitleButton == null) return;
+        boolean show = isSubtitleContent();
+        subtitleButton.setVisibility(
+                show ? View.VISIBLE : View.GONE);
+        if (show) {
+            // Smartphone étroit : « ST » pour ne pas écraser la
+            // barre ; description complète toujours.
+            boolean narrow = getResources().getConfiguration()
+                    .screenWidthDp < 600;
+            subtitleButton.setText(narrow ? "ST" : "Sous-titres");
+        }
+    }
+
+
+    /** Contenu à position (film, épisode, replay) : flèches
+     *  gauche/droite = recul/avance, jamais zapping. */
+    private boolean isSeekableContent() {
+        if (channels == null || channels.isEmpty()) return false;
+        Channel c = channels.get(index);
+        return PlayerSeekPolicy.isSeekable(
+                c.vod, c.series, c.transientPlayback);
+    }
+
+    private void updateSeekButtons() {
+        boolean show = isSeekableContent();
+        boolean narrow = getResources().getConfiguration()
+                .screenWidthDp < 600;
+        if (seekBackButton != null) {
+            seekBackButton.setVisibility(
+                    show ? View.VISIBLE : View.GONE);
+            seekBackButton.setText(narrow ? "⏪" : "⏪ 10 s");
+        }
+        if (seekForwardButton != null) {
+            seekForwardButton.setVisibility(
+                    show ? View.VISIBLE : View.GONE);
+            seekForwardButton.setText(narrow ? "⏩" : "10 s ⏩");
+        }
+    }
+
+    /** Avance/recul borné, indicateur central, progression
+     *  sauvegardée en différé (appuis répétés coalescés).
+     *  Ne rouvre pas la barre : les flèches suivantes
+     *  continuent le seek. */
+    private void seekBy(long deltaMs) {
+        if (player == null || !isSeekableContent()) return;
+        long target = PlayerSeekPolicy.targetMs(
+                player.getCurrentPosition(),
+                player.getDuration(), deltaMs);
+        player.seekTo(target);
+        if (seekIndicator != null) {
+            long duration = player.getDuration();
+            seekIndicator.setText((deltaMs < 0
+                    ? "⏪ −10 s" : "⏩ +10 s")
+                    + "  ·  " + Library.formatPosition(target)
+                    + (duration > 0
+                            ? " / " + Library.formatPosition(duration)
+                            : ""));
+            seekIndicator.animate().cancel();
+            seekIndicator.setAlpha(1f);
+            seekIndicator.setVisibility(View.VISIBLE);
+            if (hideSeekIndicator != null) {
+                seekHandler.removeCallbacks(hideSeekIndicator);
+            }
+            hideSeekIndicator = () -> {
+                if (seekIndicator == null) return;
+                seekIndicator.animate().alpha(0f)
+                        .setDuration(PlayerBarPolicy.FADE_MS)
+                        .withEndAction(() -> {
+                            seekIndicator.setVisibility(View.GONE);
+                            seekIndicator.setAlpha(1f);
+                        }).start();
+            };
+            seekHandler.postDelayed(hideSeekIndicator, 900L);
+        }
+        if (deferredSeekSave != null) {
+            seekHandler.removeCallbacks(deferredSeekSave);
+        }
+        deferredSeekSave = () -> {
+            deferredSeekSave = null;
+            saveCurrentProgress();
+            updateRestartButton();
+        };
+        seekHandler.postDelayed(deferredSeekSave, 800L);
+    }
+
+    private boolean focusInTopBar() {
+        View focused = getCurrentFocus();
+        for (View cur = focused; cur != null;
+                cur = cur.getParent() instanceof View
+                        ? (View) cur.getParent() : null) {
+            if (cur == topBar) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Choix des sous-titres intégrés (Films/Séries) : automatique
+     * (français d'abord), aucun, ou piste précise avec langue et
+     * libellé du flux. Changement immédiat, lecture en cours non
+     * redémarrée ; préférence persistée (langue choisie ou aucun)
+     * réappliquée aux prochains films/épisodes. Liste AlertDialog
+     * native : D-pad haut/bas + OK, tactile, ● = actif.
+     */
+    private void showSubtitlesDialog() {
+        if (!isSubtitleContent()) return;
+        java.util.List<PlayerSubtitles.TrackInfo> infos =
+                PlayerSubtitles.trackInfos(lastTracks);
+        String pref = PlayerSubtitles.preference(this);
+        java.util.List<String> items = new java.util.ArrayList<>();
+        items.add((SubtitleTrackChoice.isAuto(pref) ? "● " : "○ ")
+                + "Automatique (français d'abord)");
+        items.add((SubtitleTrackChoice.isOff(pref) ? "● " : "○ ")
+                + "Aucun sous-titre");
+        for (PlayerSubtitles.TrackInfo info : infos) {
+            items.add(info.label);
+        }
+        if (infos.isEmpty()) {
+            items.add("Aucune piste de sous-titres intégrée "
+                    + "détectée dans ce flux");
+        }
+        dialogOpen = true;
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Sous-titres")
+                .setItems(items.toArray(new String[0]), (dlg, which) -> {
+                    if (which == 0) {
+                        manualSubtitleOverride = null;
+                        PlayerSubtitles.setPreference(this,
+                                SubtitleTrackChoice.PREF_AUTO);
+                        PlayerSubtitles.applyPreference(player,
+                                lastTracks,
+                                SubtitleTrackChoice.PREF_AUTO, null);
+                        Toast.makeText(this,
+                                "Sous-titres : automatique "
+                                        + "(français d'abord)",
+                                Toast.LENGTH_SHORT).show();
+                    } else if (which == 1) {
+                        manualSubtitleOverride = null;
+                        PlayerSubtitles.setPreference(this,
+                                SubtitleTrackChoice.PREF_OFF);
+                        PlayerSubtitles.selectOff(player);
+                        Toast.makeText(this,
+                                "Sous-titres : aucun",
+                                Toast.LENGTH_SHORT).show();
+                    } else if (which - 2 < infos.size()) {
+                        PlayerSubtitles.TrackInfo info =
+                                infos.get(which - 2);
+                        manualSubtitleOverride =
+                                PlayerSubtitles.selectTrack(
+                                        player, info);
+                        PlayerSubtitles.setPreference(this,
+                                SubtitleTrackChoice.preferenceFor(
+                                        info.language,
+                                        info.rawLabel));
+                        Toast.makeText(this,
+                                "Sous-titres : " + info.label,
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this,
+                                "Ce flux ne contient pas de piste "
+                                        + "de sous-titres intégrée "
+                                        + "(ou pas encore détectée).",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Fermer", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            dialogOpen = false;
+            showTopBar(false);
+        });
+        dialog.show();
+        preparePlayerDialog(dialog);
+    }
+
+    /** Dialogue lecteur D-pad sans souris (1.6.40) : liste
+     *  focusable même après souris, sélection initiale,
+     *  bouton Fermer focusable en mode tactile. */
+    private void preparePlayerDialog(AlertDialog dialog) {
+        try {
+            android.widget.ListView list = dialog.getListView();
+            if (list != null) {
+                list.setFocusable(true);
+                list.setFocusableInTouchMode(true);
+                list.setChoiceMode(
+                        android.widget.ListView.CHOICE_MODE_SINGLE);
+                if (list.getAdapter() != null
+                        && list.getAdapter().getCount() > 0) {
+                    list.setSelection(0);
+                }
+                list.requestFocus();
+                list.post(list::requestFocus);
+            }
+            Button close = dialog.getButton(
+                    AlertDialog.BUTTON_NEGATIVE);
+            if (close != null) {
+                close.setFocusable(true);
+                close.setFocusableInTouchMode(true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Piste audio (choix manuel) et sortie décodage/stéréo ou
      *  passthrough HDMI. Changer de sortie recrée le lecteur
      *  (AudioSink figé à la création) à la même position. */
@@ -678,6 +1111,7 @@ public class PlayerActivity extends Activity {
             showTopBar(false);
         });
         dialog.show();
+        preparePlayerDialog(dialog);
     }
 
     private void recreatePlayerKeepingPosition() {
@@ -697,8 +1131,9 @@ public class PlayerActivity extends Activity {
         lastTracks = null;
         audioWarned = false;
         initPlayer();
-        playUrl(triedAlt && c.altUrl != null && !c.altUrl.isEmpty()
-                ? c.altUrl : c.url);
+        playUrl(currentPlayUrl.isEmpty()
+                ? FluidityPolicy.preferredUrl(c)
+                : currentPlayUrl);
         // Reprise à la position pour les films/séries ; en direct,
         // on repart du bord du flux.
         if (c.vod && position > 0) player.seekTo(position);
@@ -710,12 +1145,79 @@ public class PlayerActivity extends Activity {
     }
 
     private void zap(int delta) {
+        zapTo(index + delta, true);
+    }
+
+    /** Retour chaîne précédente (touche Last/Recall, 1.6.41). */
+    private void zapPrevious() {
+        if (channels == null || channels.isEmpty()
+                || zapStack.isEmpty()) return;
+        int target = zapStack.remove(zapStack.size() - 1);
+        zapTo(target, false);
+    }
+
+    private void zapTo(int targetIndex, boolean remember) {
         if (channels.isEmpty()) return;
-        saveCurrentProgress();
-        index = (index + delta + channels.size()) % channels.size();
+        if (remember) {
+            zapStack.add(index);
+            while (zapStack.size() > 20) zapStack.remove(0);
+        }
+        // Progression film/épisode capturée puis écrite
+        // après le zap (jamais avant le nouveau flux).
+        final Channel previous = channels.get(index);
+        final long previousPos = player == null ? 0
+                : player.getCurrentPosition();
+        final long previousDuration = player == null ? 0
+                : player.getDuration();
+        index = ((targetIndex % channels.size()) + channels.size())
+                % channels.size();
         PlaylistHolder.index = index;
-        playCurrent(false);
-        Toast.makeText(this, channels.get(index).name, Toast.LENGTH_SHORT).show();
+        Channel target = channels.get(index);
+        // Retour immédiat : nom + spinner dès la touche,
+        // même si l'ouverture est fusionnée (zap rapide).
+        titleView.setText(target.name);
+        updateSubtitleButton();
+        updateSeekButtons();
+        errorLayout.setVisibility(View.GONE);
+        loadingText.setText("Chargement de " + target.name + "…");
+        loadingLayout.setVisibility(View.VISIBLE);
+        showTopBar(false);
+        final int generation = ++zapGeneration;
+        if (pendingZap != null) {
+            zapHandler.removeCallbacks(pendingZap);
+            pendingZap = null;
+        }
+        long delay = FluidityPolicy.zapDelayMs(
+                System.currentTimeMillis(), lastStreamStartMs);
+        Runnable open = () -> {
+            pendingZap = null;
+            if (generation != zapGeneration) return;
+            playCurrent(false, generation);
+            // Écriture progression de l'élément quitté,
+            // après le démarrage du nouveau flux.
+            zapHandler.postDelayed(() -> {
+                if (store != null
+                        && Library.isResumable(previous)) {
+                    try {
+                        store.saveProgress(previous,
+                                PlaylistHolder.parentChannel,
+                                Math.max(0, previousPos),
+                                previousDuration > 0
+                                        ? previousDuration : 0);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 600L);
+        };
+        if (delay <= 0) {
+            open.run();
+        } else {
+            // Zap rapide : les chaînes intermédiaires
+            // n'ouvrent aucune connexion (1 connexion),
+            // seule la finale part après stabilisation.
+            pendingZap = open;
+            zapHandler.postDelayed(open, delay);
+        }
     }
 
     // ---------------- Barre supérieure auto-masquée (1.6.21)
@@ -777,6 +1279,46 @@ public class PlayerActivity extends Activity {
                 .start();
     }
 
+    /** Masquage immédiat (Retour, flèche bas depuis la
+     *  barre) : focus rendu à la racine, vidéo intacte. */
+    private void hideTopBarNow() {
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        if (playerView != null) {
+            try { playerView.hideController(); }
+            catch (Throwable ignored) {}
+        }
+        if (topBar == null) return;
+        topBar.animate().cancel();
+        topBarVisible = false;
+        topBar.setVisibility(View.GONE);
+        topBar.setAlpha(1f);
+        topBar.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if (rootLayout != null) rootLayout.requestFocus();
+    }
+
+    /**
+     * Retour (1.6.40) : barres visibles -> masquer seulement,
+     * la vidéo continue ; barres déjà masquées -> quitter.
+     * Erreur affichée : quitter directement.
+     */
+    @Override
+    public void onBackPressed() {
+        boolean controllerVisible = false;
+        try {
+            controllerVisible = playerView != null
+                    && playerView.isControllerFullyVisible();
+        } catch (Throwable ignored) {}
+        boolean errorVisible = errorLayout != null
+                && errorLayout.getVisibility() == View.VISIBLE;
+        if (PlayerBarPolicy.backHidesBarFirst(topBarVisible,
+                controllerVisible, errorVisible, dialogOpen)) {
+            hideTopBarNow();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -789,13 +1331,40 @@ public class PlayerActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN
                 && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            int code = event.getKeyCode();
+            // Film/épisode/replay (1.6.40) : gauche/droite
+            // reculent/avancent de 10 s, barre masquée comme
+            // visible — sauf quand le focus est dans la barre
+            // (gauche/droite y naviguent entre boutons, les
+            // boutons ±10 s y font le seek). Touches média
+            // retour/avance rapide : seek toujours.
+            if (isSeekableContent()
+                    && PlayerSeekPolicy.isSeekKey(code)
+                    && !dialogOpen) {
+                boolean dpadArrow = code
+                        == KeyEvent.KEYCODE_DPAD_LEFT
+                        || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+                if (!dpadArrow
+                        || !topBarVisible || !focusInTopBar()) {
+                    seekBy(PlayerSeekPolicy.deltaForKey(code));
+                    return true;
+                }
+            }
+            // Flèche bas depuis la barre : la masquer et
+            // rendre les flèches au lecteur (seek/zapping).
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN
+                    && topBarVisible && focusInTopBar()
+                    && !dialogOpen) {
+                hideTopBarNow();
+                return true;
+            }
             boolean wasHidden = !topBarVisible;
             showTopBar(wasHidden);
             // Barre masquée : la première touche de navigation ne
             // fait que réafficher (pas de zapping/validation
             // surprise) ; touches média/chaîne/favori agissent.
-            if (wasHidden && PlayerBarPolicy.isRevealOnlyKey(
-                    event.getKeyCode())) {
+            // Exception ci-dessus : flèches seek film/épisode.
+            if (wasHidden && PlayerBarPolicy.isRevealOnlyKey(code)) {
                 return true;
             }
         }
@@ -804,6 +1373,12 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Touche sous-titres télécommande (Captions), Films/Séries.
+        if (keyCode == KeyEvent.KEYCODE_CAPTIONS
+                && isSubtitleContent()) {
+            showSubtitlesDialog();
+            return true;
+        }
         // Touche favori télécommande (Favoris/étoile, jaune, F).
         if (keyCode == KeyEvent.KEYCODE_BOOKMARK
                 || keyCode == KeyEvent.KEYCODE_STAR
@@ -814,6 +1389,9 @@ public class PlayerActivity extends Activity {
         }
         // Navigation télécommande / D-pad
         switch (keyCode) {
+            case KeyEvent.KEYCODE_LAST_CHANNEL:
+                zapPrevious();
+                return true;
             case KeyEvent.KEYCODE_CHANNEL_UP:
             case KeyEvent.KEYCODE_MEDIA_NEXT:
                 zap(1);
@@ -823,14 +1401,17 @@ public class PlayerActivity extends Activity {
                 zap(-1);
                 return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                // Zapping gauche/droite en direct ; en film, laisser l'avance rapide.
-                if (player != null && player.isPlaying() && !channels.get(index).vod) {
+                // Zapping gauche/droite en direct seulement ;
+                // film/épisode/replay : seek (dispatchKeyEvent).
+                if (player != null && player.isPlaying()
+                        && !isSeekableContent()) {
                     zap(1);
                     return true;
                 }
                 break;
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (player != null && player.isPlaying() && !channels.get(index).vod) {
+                if (player != null && player.isPlaying()
+                        && !isSeekableContent()) {
                     zap(-1);
                     return true;
                 }
@@ -860,9 +1441,21 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        zapGeneration++;
+        if (pendingZap != null) {
+            zapHandler.removeCallbacks(pendingZap);
+            pendingZap = null;
+        }
+        if (deferredStoreWrite != null) {
+            // Récent de la chaîne finale : écrit avant sortie.
+            zapHandler.removeCallbacks(deferredStoreWrite);
+            deferredStoreWrite.run();
+            deferredStoreWrite = null;
+        }
         saveCurrentProgress();
         topBarHandler.removeCallbacks(hideTopBarRunnable);
         progressHandler.removeCallbacks(progressSaver);
+        seekHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         try {
             if (player != null) {

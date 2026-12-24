@@ -47,11 +47,19 @@ public final class Epg {
     private static final long PAST_WINDOW_MS = 7L * 24 * 60 * 60 * 1000;
     private static final int MAX_PAST_PER_CHANNEL = 400;
     private static final int MAX_PAST_TOTAL = 80_000;
+    // Guide 1.6.41 : programmes futurs bornés (48 h déjà
+    // filtrées par isRelevant), pour grille/guide 1 chaîne/
+    // rappels/recherche programmes. Plafonds durs mémoire
+    // boîtier 2 Go : 48/chaîne, 40 000 au total.
+    private static final int MAX_FUTURE_PER_CHANNEL = 48;
+    private static final int MAX_FUTURE_TOTAL = 40_000;
 
     public static class Programme {
         public long start;
         public long stop;
         public String title = "";
+        /** tvg-id (minuscules), guide/recherche 1.6.41. */
+        public String channelId = "";
     }
 
     /** Au plus deux programmes par chaîne : en cours + suivant. */
@@ -59,6 +67,7 @@ public final class Epg {
         Programme current;
         Programme next;
         final List<Programme> past = new ArrayList<>();
+        final List<Programme> future = new ArrayList<>();
         boolean coverageCounted;
     }
 
@@ -70,6 +79,7 @@ public final class Epg {
     }
 
     private int pastTotal = 0;
+    private int futureTotal = 0;
     private int coveredChannels = 0;
 
     private final Map<String, NowNext> byChannel = new HashMap<>();
@@ -309,6 +319,7 @@ public final class Epg {
             byChannel.put(channel, nn);
         }
         Programme p = new Programme();
+        p.channelId = channel == null ? "" : channel;
         p.start = start;
         p.stop = stop;
         p.title = title.length() > MAX_TITLE_CHARS
@@ -322,6 +333,12 @@ public final class Epg {
                 && nn.next != null) {
             nn.coverageCounted = true;
             coveredChannels++;
+        }
+        if (start > nowMs && !p.title.isEmpty()
+                && nn.future.size() < MAX_FUTURE_PER_CHANNEL
+                && futureTotal < MAX_FUTURE_TOTAL) {
+            nn.future.add(p);
+            futureTotal++;
         }
         if (stop != 0 && stop <= nowMs && start >= nowMs - PAST_WINDOW_MS
                 && !p.title.isEmpty()) {
@@ -347,12 +364,14 @@ public final class Epg {
         copy.cancelled = cancelled;
         copy.completeCoverage = completeCoverage;
         copy.pastTotal = pastTotal;
+        copy.futureTotal = futureTotal;
         copy.coveredChannels = coveredChannels;
         for (Map.Entry<String, NowNext> e : byChannel.entrySet()) {
             NowNext nn = new NowNext();
             nn.current = e.getValue().current;
             nn.next = e.getValue().next;
             nn.past.addAll(e.getValue().past);
+            nn.future.addAll(e.getValue().future);
             nn.coverageCounted = e.getValue().coverageCounted;
             copy.byChannel.put(e.getKey(), nn);
         }
@@ -421,6 +440,25 @@ public final class Epg {
             NowNext nn = new NowNext();
             for (Programme p : entry.getValue()) {
                 epg.scanned++;
+                if (p.channelId == null || p.channelId.isEmpty()) {
+                    p.channelId = entry.getKey().trim()
+                            .toLowerCase(Locale.ROOT);
+                }
+                if (p.start > nowMs && p.title != null
+                        && !p.title.isEmpty()
+                        && nn.future.size() < MAX_FUTURE_PER_CHANNEL
+                        && epg.futureTotal < MAX_FUTURE_TOTAL) {
+                    nn.future.add(p);
+                    epg.futureTotal++;
+                }
+                if (p.stop != 0 && p.stop <= nowMs
+                        && p.start >= nowMs - PAST_WINDOW_MS
+                        && p.title != null && !p.title.isEmpty()
+                        && nn.past.size() < MAX_PAST_PER_CHANNEL
+                        && epg.pastTotal < MAX_PAST_TOTAL) {
+                    nn.past.add(p);
+                    epg.pastTotal++;
+                }
                 if (p.start <= nowMs
                         && (p.stop == 0 || nowMs < p.stop)) {
                     if (nn.current == null
@@ -434,12 +472,50 @@ public final class Epg {
                     }
                 }
             }
-            if (nn.current != null || nn.next != null) {
+            if (nn.current != null || nn.next != null
+                    || !nn.future.isEmpty() || !nn.past.isEmpty()) {
                 epg.byChannel.put(entry.getKey().trim()
                         .toLowerCase(Locale.ROOT), nn);
             }
         }
         return epg;
+    }
+
+    /**
+     * Tous les programmes conservés d'une chaîne (passés
+     * bornés + en cours + futurs bornés), triés par début,
+     * dédoublonnés par début+titre. Guide 1.6.41 : lecture
+     * seule, aucune requête, fenêtre d'affichage bornée
+     * côté UI.
+     */
+    public List<Programme> programmes(String tvgId) {
+        List<Programme> out = new ArrayList<>();
+        if (tvgId == null || tvgId.trim().isEmpty()) return out;
+        NowNext nn = byChannel.get(
+                tvgId.trim().toLowerCase(Locale.ROOT));
+        if (nn == null) return out;
+        java.util.Set<String> seen = new HashSet<>();
+        List<Programme> all = new ArrayList<>(nn.past);
+        if (nn.current != null) all.add(nn.current);
+        if (nn.next != null) all.add(nn.next);
+        all.addAll(nn.future);
+        for (Programme p : all) {
+            if (p == null || p.title == null || p.title.isEmpty()) {
+                continue;
+            }
+            if (seen.add(p.start + "|" + p.title)) out.add(p);
+        }
+        Collections.sort(out,
+                Comparator.comparingLong((Programme p) -> p.start));
+        return out;
+    }
+
+    /** Programme en cours conservé, ou null (redémarrage). */
+    public Programme currentProgramme(String tvgId) {
+        if (tvgId == null || tvgId.trim().isEmpty()) return null;
+        NowNext nn = byChannel.get(
+                tvgId.trim().toLowerCase(Locale.ROOT));
+        return nn == null ? null : nn.current;
     }
 
     public boolean isEmpty() {

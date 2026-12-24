@@ -98,6 +98,12 @@ public final class CatalogCache {
     private final File dir;
     private volatile Journal journal;
     private SecretKey cachedKey;
+    /** Verrou clé seul (1.6.35) : une écriture de section en
+     *  cours ne bloque plus la décision/lecture cache sur
+     *  l'obtention de la clé Keystore. */
+    private final Object keyLock = new Object();
+    /** Verrou écritures/suppression (sérialisées entre elles). */
+    private final Object writeLock = new Object();
 
     public CatalogCache(Context ctx) {
         dir = new File(ctx.getFilesDir(), "catalog-cache");
@@ -149,7 +155,13 @@ public final class CatalogCache {
                 + "-" + generation + "-" + chunk + ".enc");
     }
 
-    private synchronized SecretKey getOrCreateKey() throws Exception {
+    private SecretKey getOrCreateKey() throws Exception {
+        synchronized (keyLock) {
+            return getOrCreateKeyLocked();
+        }
+    }
+
+    private SecretKey getOrCreateKeyLocked() throws Exception {
         if (cachedKey != null) return cachedKey;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
@@ -201,38 +213,132 @@ public final class CatalogCache {
 
     // ------------------------------------------------ Lecture
 
+    /** Résultat de la décision cache (probe, 1.6.35). */
+    public static final class Probe {
+        /** absent / illisible / vide / present. */
+        public String status = "absent";
+        public CatalogCacheCodec.Meta meta;
+        public boolean legacyPresent;
+        public long fileBytes;
+        public long durationMs;
+        public int totalCount;
+        public int sectionsWithChunks;
+    }
+
     /**
-     * Catalogue local de la source. Absent/illisible = retour
-     * immédiat (bornes vérifiées avant tout décodage), une
-     * section illisible n'invalide pas les autres.
+     * Décision cache rapide, avant toute lecture de chunks :
+     * meta décodée (petit fichier borné) + stat des chunks.
+     * Absent/illisible/vide se décident ici, en millisecondes,
+     * pour enchaîner immédiatement la connexion sans phase
+     * cache longue (régression Formuler 1.6.34 : budget 90 s
+     * armé sur la seule présence d'un fichier).
      */
-    public ReadResult read(String sourceId) {
+    public Probe probe(String sourceId) {
         long started = System.currentTimeMillis();
-        ReadResult result = new ReadResult();
+        Probe probe = new Probe();
         try {
             File metaFile = metaFileFor(sourceId);
-            if (metaFile.isFile()) {
-                result.present = true;
-                result.fileBytes = metaFile.length();
-                CatalogCacheCodec.Meta meta = readMeta(
-                        metaFile, sourceId);
-                if (meta != null) {
-                    readV2(sourceId, meta, result);
-                    result.durationMs =
-                            System.currentTimeMillis() - started;
-                    return result;
+            boolean metaPresent = metaFile.isFile()
+                    && metaFile.length() > IV_BYTES
+                    && metaFile.length() <= MAX_META_FILE_BYTES;
+            File legacy = legacyFileFor(sourceId);
+            probe.legacyPresent = legacy.isFile()
+                    && legacy.length() > IV_BYTES
+                    && legacy.length() <= MAX_LEGACY_FILE_BYTES;
+            if (metaPresent) {
+                probe.fileBytes = metaFile.length();
+                probe.meta = readMeta(metaFile, sourceId);
+            } else if (probe.legacyPresent) {
+                probe.fileBytes = legacy.length();
+            }
+            if (probe.meta != null) {
+                for (int section = 0;
+                        section < CatalogCacheCodec.SECTIONS;
+                        section++) {
+                    CatalogCacheCodec.SectionMeta sectionMeta =
+                            probe.meta.sections[section];
+                    if (sectionMeta == null) continue;
+                    if (section != CatalogCacheCodec
+                            .SECTION_EPISODES) {
+                        probe.totalCount += Math.max(0,
+                                sectionMeta.count);
+                    }
+                    if (sectionMeta.count > 0
+                            && sectionChunksPresent(sourceId,
+                                    sectionMeta)) {
+                        probe.sectionsWithChunks++;
+                    }
                 }
-                // Meta illisible : repli ancien format si présent,
-                // sinon illisible tout de suite (pas d'attente).
-                log("cache lecture ok=non statut=meta-illisible"
-                        + " octets=" + result.fileBytes);
+            }
+            probe.status = CatalogCacheCodec.cacheDecision(
+                    metaPresent, probe.meta != null,
+                    probe.legacyPresent, probe.totalCount,
+                    probe.sectionsWithChunks);
+        } catch (Throwable e) {
+            probe.status = "illisible";
+            probe.meta = null;
+        }
+        probe.durationMs = System.currentTimeMillis() - started;
+        log(LoadWatchdog.cacheDecisionLogLine(probe.status,
+                probe.durationMs, probe.fileBytes));
+        return probe;
+    }
+
+    private boolean sectionChunksPresent(String sourceId,
+            CatalogCacheCodec.SectionMeta sectionMeta) {
+        for (int chunk = 0; chunk < sectionMeta.chunks;
+                chunk++) {
+            File file = chunkFileFor(sourceId,
+                    sectionMeta.section,
+                    sectionMeta.generation, chunk);
+            if (!file.isFile() || file.length() <= IV_BYTES
+                    || file.length() > MAX_CHUNK_FILE_BYTES) {
+                return false;
+            }
+        }
+        return sectionMeta.chunks > 0;
+    }
+
+    /** Lecture sans date limite explicite (compatibilité). */
+    public ReadResult read(String sourceId) {
+        return read(sourceId, 0L);
+    }
+
+    /**
+     * Catalogue local de la source, décision d'abord :
+     * absent/illisible/vide = retour immédiat sans lire un
+     * chunk ; présent = lecture par section bornée par la
+     * date limite absolue (deadlineMs, 0 = aucune) et par
+     * des lignes bornées, une section illisible/lente
+     * n'invalide pas les autres.
+     */
+    public ReadResult read(String sourceId, long deadlineMs) {
+        long started = System.currentTimeMillis();
+        ReadResult result = new ReadResult();
+        Probe probe = probe(sourceId);
+        result.present = !"absent".equals(probe.status);
+        result.fileBytes = probe.fileBytes;
+        if (LoadWatchdog.cacheDecisionConnectNow(probe.status)) {
+            result.status = probe.status;
+            result.usable = false;
+            result.snapshot = null;
+            result.durationMs =
+                    System.currentTimeMillis() - started;
+            return result;
+        }
+        try {
+            if (probe.meta != null) {
+                readV2(sourceId, probe.meta, result, deadlineMs);
+                result.durationMs =
+                        System.currentTimeMillis() - started;
+                return result;
             }
             File legacy = legacyFileFor(sourceId);
             if (legacy.isFile()) {
                 result.present = true;
                 result.fileBytes = legacy.length();
                 CatalogCacheCodec.Snapshot snapshot =
-                        readLegacy(legacy, sourceId);
+                        readLegacy(legacy, sourceId, deadlineMs);
                 result.snapshot = snapshot;
                 result.usable = CatalogCacheCodec
                         .isUsableComplete(snapshot, sourceId);
@@ -270,7 +376,7 @@ public final class CatalogCache {
 
     private void readV2(String sourceId,
                         CatalogCacheCodec.Meta meta,
-                        ReadResult result) {
+                        ReadResult result, long deadlineMs) {
         CatalogCacheCodec.Snapshot snapshot =
                 new CatalogCacheCodec.Snapshot();
         snapshot.sourceId = sourceId;
@@ -285,7 +391,7 @@ public final class CatalogCache {
             if (sectionMeta == null) continue;
             long sectionStarted = System.currentTimeMillis();
             boolean ok = readSection(sourceId, sectionMeta,
-                    snapshot);
+                    snapshot, deadlineMs);
             totalBytes += sectionMeta.fileBytes;
             if (ok) {
                 anyOk = true;
@@ -330,7 +436,8 @@ public final class CatalogCache {
      *  l'appelant, autres sections conservées). */
     private boolean readSection(String sourceId,
             CatalogCacheCodec.SectionMeta sectionMeta,
-            CatalogCacheCodec.Snapshot snapshot) {
+            CatalogCacheCodec.Snapshot snapshot,
+            long deadlineMs) {
         int[] counters = {0, 0};
         for (int chunk = 0; chunk < sectionMeta.chunks; chunk++) {
             File file = chunkFileFor(sourceId, sectionMeta.section,
@@ -342,7 +449,7 @@ public final class CatalogCache {
             try (BufferedReader reader = openDecryptedGzip(file)) {
                 if (!CatalogCacheCodec.decodeChunk(reader, sourceId,
                         sectionMeta.section, chunk, snapshot,
-                        counters)) {
+                        counters, deadlineMs)) {
                     return false;
                 }
             } catch (Throwable e) {
@@ -380,7 +487,8 @@ public final class CatalogCache {
     /** Ancien format v1 : un fichier, déchiffrement en flux,
      *  décodage ligne par ligne (déjà borné). */
     private CatalogCacheCodec.Snapshot readLegacy(File file,
-                                                  String sourceId) {
+                                                  String sourceId,
+                                                  long deadlineMs) {
         try {
             if (file.length() <= IV_BYTES
                     || file.length() > MAX_LEGACY_FILE_BYTES) {
@@ -400,7 +508,7 @@ public final class CatalogCache {
                                      StandardCharsets.UTF_8),
                              32768)) {
                     return CatalogCacheCodec.decodeStream(
-                            reader, sourceId);
+                            reader, sourceId, deadlineMs);
                 }
             }
         } catch (Throwable e) {
@@ -478,7 +586,14 @@ public final class CatalogCache {
      * Section vide (hors épisodes) : jamais d'écrasement
      * d'un cache utile par du vide.
      */
-    public synchronized boolean writeSection(
+    public boolean writeSection(
+            CatalogCacheCodec.Snapshot snapshot, int section) {
+        synchronized (writeLock) {
+            return writeSectionLocked(snapshot, section);
+        }
+    }
+
+    private boolean writeSectionLocked(
             CatalogCacheCodec.Snapshot snapshot, int section) {
         long started = System.currentTimeMillis();
         int count = CatalogCacheCodec.sectionCount(
@@ -759,7 +874,13 @@ public final class CatalogCache {
     }
 
     /** Efface tout le cache d'une source supprimée (v2 + v1). */
-    public synchronized void remove(String sourceId) {
+    public void remove(String sourceId) {
+        synchronized (writeLock) {
+            removeLocked(sourceId);
+        }
+    }
+
+    private void removeLocked(String sourceId) {
         try {
             String prefix = hashFor(sourceId);
             File[] files = dir.listFiles();

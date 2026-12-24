@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.32 (versionCode 40)
+- Version : 1.6.41 (versionCode 49)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,91 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.41
+
+- Retour racine : confirmation « Quitter l'application ?
+  Oui / Non » (D-pad, Non par défaut) ; filtres/onglet
+  d'abord. Catégories Direct toutes séparées et
+  sélectionnables (bug Z10 « Toutes » seul corrigé :
+  catégories arrivées après les chaînes + carte
+  fournisseur + id normalisés), groupes épinglés/masqués.
+- Guide TV grille légère bornée + guide 1 chaîne,
+  décalage horaire EPG réglable, catchup depuis le guide
+  et redémarrage du programme en cours si le fournisseur
+  propose le replay (1 connexion, aucun contournement).
+- Recherche universelle source active
+  (chaînes/films/séries/programmes EPG) + historique,
+  chaîne précédente + historique de zapping (touche
+  Last dans le lecteur), PIN parental hashé
+  (chaîne/catégorie, aperçu bloqué), watchlist/rappels
+  locaux, thèmes d'accent sur fond noir premium.
+- Sauvegarde/restauration chiffrées par mot de passe
+  utilisateur (PBKDF2 + AES-GCM, fichier/USB) : sources,
+  favoris, récents, réglages, aucun identifiant en clair.
+- Non inclus (1 connexion/stockage) : enregistrement,
+  timeshift local, PiP, multi-sources, DVB.
+
+## Nouveauté 1.6.37
+
+- Affiches Films/Séries : URL TMDB en taille utile (plus
+  « original »), redirections http↔https/relatives suivies,
+  4 téléchargements bornés, visibles/focus jamais bloqués
+  par la pause lecture/catalogue (marge seule différée),
+  échecs réessayés par raison (jamais définitifs), cache
+  disque persistant en JPEG réduit, journal compteurs
+  sanitisé sans URL.
+- Position exacte Films/Séries au retour fiche/favori/
+  lecture : rangée catégorie, index horizontal/vertical,
+  focus item, recherche/catégorie/tri/année/filtre et
+  scrolls restaurés ; favori depuis la fiche sans reset.
+
+## Nouveauté 1.6.36
+
+- Fluidité : zapping direct plus rapide (flux .ts préféré
+  au .m3u8 avec repli automatique, fermeture propre de
+  l'ancien flux avant le nouveau, buffers de démarrage
+  courts, zap rapide fusionné sans ouvrir les chaînes
+  intermédiaires, nom + spinner immédiats, résolution
+  Stalker au zap dans le lecteur). Aucun préchargement de
+  flux voisin : 1 connexion respectée.
+- Films <-> Séries : rangées recalculées ~15-30x plus
+  vite (verdict catégorie fourre-tout mis en cache par
+  libellé), résultat de liste en cache (retour instantané),
+  squelette immédiat à la bascule d'onglet.
+- Affiches : cache disque persistant borné (32 Mio boîtier
+  faible / 64 Mio sinon), priorité focus > visibles >
+  marge, concurrence bornée 2/3, pause réseau pendant
+  catalogue/aperçu/lecture sans bloquer le cache disque,
+  placeholder initiales immédiat, échecs réessayés après
+  5 min, annulation hors écran conservée.
+- Connexion : pourcentage progressif par étapes réelles
+  conservé (1.6.35), flux Direct demandé avant ses
+  catégories (chaînes utilisables plus tôt, Films/Séries
+  en arrière-plan séquentiel), index du cache complété en
+  arrière-plan après affichage, journal sanitisé des
+  durées par étape (cache/auth/Direct/Films/Séries).
+  Aucune actualisation automatique ni parallèle ajoutée.
+
+## Nouveauté 1.6.35
+
+- Connexion/cache boîtier : décision cache (absent,
+  illisible ou vide) immédiate par la meta, enchaînement
+  direct sur la connexion avec son compte à rebours de
+  15 s conservé ; lecture d'un cache présent bornée à
+  12 s (plus d'attente de 90 s), lignes et délais bornés.
+- Un chargement bloqué, annulé ou arrêté par le watchdog
+  est abandonné immédiatement (fil interrompu, sockets
+  fermés, porte fournisseur libérée) : Réessayer, secours
+  et sortie/rentrée repartent tout de suite sur un fil
+  neuf, sans attendre la fin du fil zombie.
+- Barre de connexion à pourcentage global évolutif :
+  étapes réelles (cache, connexion réussie, Direct,
+  Films, Séries), octets/éléments reçus, progression
+  monotone bornée avant 100, 100 seulement à la fin ;
+  attente serveur expliquée dans le libellé.
+- Cache utilisable affiché sans reconnexion automatique,
+  Actualiser manuel seul pour rouvrir une connexion.
 
 ## Nouveauté 1.6.32
 

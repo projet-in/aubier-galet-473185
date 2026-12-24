@@ -18,6 +18,10 @@ public final class PlaylistHolder {
     /** Série parente des épisodes en lecture (récents/reprise
      *  rattachés à la série), null hors épisodes. */
     public static Channel parentChannel;
+    /** Source de la liste en lecture (mémoire seulement,
+     *  jamais Intent/journal) : résolution create_link
+     *  Stalker au zapping dans le lecteur (1.6.36). */
+    public static Source source;
 
     private PlaylistHolder() {}
 }

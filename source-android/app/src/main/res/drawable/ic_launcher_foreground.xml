@@ -10,7 +10,7 @@
         android:pathData="M24,30 h60 a6,6 0 0,1 6,6 v34 a6,6 0 0,1 -6,6 h-60 a6,6 0 0,1 -6,-6 v-34 a6,6 0 0,1 6,-6 z" />
     <!-- Bouton lecture -->
     <path
-        android:fillColor="#FF8A3D"
+        android:fillColor="#C1272D"
         android:pathData="M46,42 L70,53 L46,64 z" />
     <!-- Pied -->
     <path

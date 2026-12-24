@@ -313,48 +313,115 @@ public final class CatalogFetch {
     // détruite pouvait encore charger pendant que la nouvelle
     // rouvrait une connexion : panneau à 1 connexion saturé,
     // sessions non libérées, 401/429 en cascade.
-    private static final java.util.concurrent.Semaphore
-            PROVIDER_GATE = new java.util.concurrent.Semaphore(1, true);
+    //
+    // 1.6.35 : porte à propriétaire + génération, reprenable.
+    // Avant (Semaphore), un fil zombie abandonné par le
+    // watchdog gardait le permis jusqu'à sa fin réelle : la
+    // demande suivante attendait dans acquireProviderGate
+    // jusqu'à son propre watchdog, en boucle. Désormais
+    // abandonProviderGate() (watchdog/annulation/secours/
+    // sortie, après fermeture des sockets et interruption)
+    // invalide le propriétaire : la demande suivante entre
+    // immédiatement, et la libération tardive du zombie est
+    // un no-op qui ne peut pas ouvrir la porte à un tiers
+    // pendant que le nouveau propriétaire travaille.
+    private static final Object PROVIDER_LOCK = new Object();
+    private static Object providerOwner;
+    private static long providerGeneration;
+    private static final ThreadLocal<Object> PROVIDER_TOKEN =
+            new ThreadLocal<>();
     private static final ThreadLocal<Integer> PROVIDER_DEPTH =
             ThreadLocal.withInitial(() -> 0);
 
     /** Une requête fournisseur est-elle en cours (autre fil) ? */
     public static boolean providerRequestInFlight() {
-        return PROVIDER_GATE.availablePermits() <= 0
-                && PROVIDER_DEPTH.get() <= 0;
+        synchronized (PROVIDER_LOCK) {
+            return providerOwner != null
+                    && providerOwner != PROVIDER_TOKEN.get();
+        }
+    }
+
+    /** Génération courante de la porte (journal/tests). */
+    public static long providerGateGeneration() {
+        synchronized (PROVIDER_LOCK) {
+            return providerGeneration;
+        }
+    }
+
+    /**
+     * Abandon forcé du propriétaire courant : la prochaine
+     * requête entre sans attendre la fin du fil zombie.
+     * À appeler après fermeture des sockets ouverts et
+     * interruption du fil abandonné. Rend true si un
+     * propriétaire a été invalidé.
+     */
+    public static boolean abandonProviderGate() {
+        synchronized (PROVIDER_LOCK) {
+            if (providerOwner == null) return false;
+            providerOwner = null;
+            providerGeneration++;
+            PROVIDER_LOCK.notifyAll();
+            return true;
+        }
     }
 
     private static void acquireProviderGate(
             BooleanSupplier cancelled) throws CancelledException {
-        if (PROVIDER_DEPTH.get() > 0) {
-            // Réentrance même fil : pas d'auto-blocage.
-            PROVIDER_DEPTH.set(PROVIDER_DEPTH.get() + 1);
-            return;
+        Object token = PROVIDER_TOKEN.get();
+        synchronized (PROVIDER_LOCK) {
+            if (token != null && token == providerOwner
+                    && PROVIDER_DEPTH.get() > 0) {
+                // Réentrance même fil, toujours propriétaire.
+                PROVIDER_DEPTH.set(PROVIDER_DEPTH.get() + 1);
+                return;
+            }
+            // Ancien propriétaire abandonné (ou jamais entré) :
+            // profondeur périmée effacée, acquisition normale.
+            PROVIDER_DEPTH.set(0);
+            PROVIDER_TOKEN.remove();
         }
         while (true) {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 throw new CancelledException();
             }
-            try {
-                if (PROVIDER_GATE.tryAcquire(200,
-                        java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new CancelledException();
+            }
+            synchronized (PROVIDER_LOCK) {
+                if (providerOwner == null) {
+                    Object mine = new Object();
+                    providerOwner = mine;
+                    providerGeneration++;
+                    PROVIDER_TOKEN.set(mine);
                     PROVIDER_DEPTH.set(1);
                     return;
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new CancelledException();
+                try {
+                    PROVIDER_LOCK.wait(200L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new CancelledException();
+                }
             }
         }
     }
 
     private static void releaseProviderGate() {
         int depth = PROVIDER_DEPTH.get();
-        if (depth <= 1) {
-            PROVIDER_DEPTH.set(0);
-            PROVIDER_GATE.release();
-        } else {
+        if (depth > 1) {
             PROVIDER_DEPTH.set(depth - 1);
+            return;
+        }
+        PROVIDER_DEPTH.set(0);
+        Object token = PROVIDER_TOKEN.get();
+        PROVIDER_TOKEN.remove();
+        synchronized (PROVIDER_LOCK) {
+            // Libération tardive d'un zombie abandonné : no-op,
+            // le nouveau propriétaire garde la porte.
+            if (token != null && token == providerOwner) {
+                providerOwner = null;
+                PROVIDER_LOCK.notifyAll();
+            }
         }
     }
 

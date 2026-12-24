@@ -591,4 +591,84 @@ public final class Store {
         e.positionMs = 0;
         writeEntries(KEY_RECENTS, map);
     }
+
+    // ---- Fonctions TV 1.6.41 (non sensibles sauf PIN hashé) ----
+    // Groupes épinglés/masqués/verrouillés, chaînes verrouillées,
+    // historiques, watchlist : listes de chaînes courtes en
+    // préférences locales (clés hashées / noms de groupes,
+    // jamais d'URL ni d'identifiant fournisseur).
+
+    public String stringPref(String key, String fallback) {
+        try {
+            String v = plain.getString("f1641_" + key, fallback);
+            return v == null ? fallback : v;
+        } catch (ClassCastException e) {
+            return fallback;
+        }
+    }
+
+    public void setStringPref(String key, String value) {
+        plain.edit().putString("f1641_" + key,
+                value == null ? "" : value).apply();
+    }
+
+    public int intPref(String key, int fallback) {
+        try {
+            return plain.getInt("f1641_" + key, fallback);
+        } catch (ClassCastException e) {
+            return fallback;
+        }
+    }
+
+    public void setIntPref(String key, int value) {
+        plain.edit().putInt("f1641_" + key, value).apply();
+    }
+
+    /** Liste persistée (une entrée par ligne, bornée par l'appelant). */
+    public java.util.List<String> listPref(String key) {
+        java.util.List<String> out = new ArrayList<>();
+        String raw = stringPref(key, "");
+        if (raw.isEmpty()) return out;
+        for (String line : raw.split("\n", -1)) {
+            if (!line.trim().isEmpty()) out.add(line.trim());
+        }
+        return out;
+    }
+
+    public void setListPref(String key, java.util.List<String> values) {
+        StringBuilder sb = new StringBuilder();
+        if (values != null) {
+            for (String v : values) {
+                if (v == null || v.trim().isEmpty()) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(v.trim().replace('\n', ' '));
+            }
+        }
+        setStringPref(key, sb.toString());
+    }
+
+    // Sauvegarde chiffrée 1.6.41 : JSON brut local (sources,
+    // favoris, récents) lu/écrit tel quel ; le chiffrement par
+    // mot de passe utilisateur est fait par TvFeatures avant
+    // toute écriture fichier/USB. Jamais de clair sur disque
+    // externe.
+    public String sourcesJson() {
+        return crypto.getEncrypted(KEY_SOURCES, "[]");
+    }
+
+    public String favoritesJson() {
+        return crypto.getEncrypted(KEY_FAVS, "[]");
+    }
+
+    public String recentsJson() {
+        return crypto.getEncrypted(KEY_RECENTS, "[]");
+    }
+
+    public void restoreJson(String sources, String favorites,
+                            String recents) {
+        if (sources != null) crypto.putEncrypted(KEY_SOURCES, sources);
+        if (favorites != null) crypto.putEncrypted(KEY_FAVS, favorites);
+        if (recents != null) crypto.putEncrypted(KEY_RECENTS, recents);
+        reloadFavoritesRecents();
+    }
 }

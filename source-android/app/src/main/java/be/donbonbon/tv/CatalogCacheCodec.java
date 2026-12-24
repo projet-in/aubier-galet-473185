@@ -78,6 +78,123 @@ public final class CatalogCacheCodec {
      *  journalisée, les autres sont conservées. */
     public static final long MAX_SECTION_CHARS =
             128L * 1024 * 1024;
+    /** Longueur maximale d'une ligne cache (1.6.35) : les
+     *  champs écrits sont bornés à l'écriture (somme très
+     *  inférieure) ; une ligne sans fin (gzip corrompu/bombe)
+     *  est rejetée dès ce plafond au lieu d'être accumulée
+     *  par readLine() jusqu'à épuisement mémoire/délai. */
+    public static final int MAX_LINE_CHARS = 262_144;
+
+    /**
+     * Décision cache avant lecture des chunks (1.6.35),
+     * logique pure : absent / illisible / vide sortent
+     * immédiatement vers la connexion, présent plausible
+     * seul entre en lecture bornée.
+     *
+     * @param metaPresent fichier meta v2 présent
+     * @param metaReadable meta décodée et de la bonne source
+     * @param legacyPresent ancien fichier v1 plausible
+     * @param totalCount entrées direct+films+séries de la meta
+     * @param sectionsWithChunks sections dont tous les chunks
+     *        sont présents avec une taille plausible
+     */
+    public static String cacheDecision(boolean metaPresent,
+                                       boolean metaReadable,
+                                       boolean legacyPresent,
+                                       int totalCount,
+                                       int sectionsWithChunks) {
+        if (!metaPresent && !legacyPresent) return "absent";
+        if (!metaReadable) {
+            // Meta illisible mais ancien format présent :
+            // lecture v1 bornée en repli, sinon illisible.
+            return legacyPresent ? "present" : "illisible";
+        }
+        if (totalCount <= 0) return "vide";
+        if (sectionsWithChunks <= 0) return "illisible";
+        return "present";
+    }
+
+    /**
+     * Lecteur de lignes borné + deadline (1.6.35) : remplace
+     * BufferedReader.readLine() sans borne dans le décodage
+     * cache. Rend null à EOF, lève IllegalStateException si
+     * ligne trop longue, deadline dépassée ou fil interrompu
+     * (abandon watchdog/annulation) — l'appelant rejette la
+     * section/le cache et enchaîne immédiatement.
+     */
+    static final class BoundedLines {
+        private final java.io.BufferedReader reader;
+        private final long deadlineMs;
+        private final char[] buffer = new char[8192];
+        private int pos;
+        private int end;
+        private boolean eof;
+
+        BoundedLines(java.io.BufferedReader reader,
+                     long deadlineMs) {
+            this.reader = reader;
+            this.deadlineMs = deadlineMs;
+        }
+
+        private void checkDeadline() {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("interrompu");
+            }
+            if (deadlineMs > 0
+                    && System.currentTimeMillis() > deadlineMs) {
+                throw new IllegalStateException("delai-cache");
+            }
+        }
+
+        String readLine() throws java.io.IOException {
+            checkDeadline();
+            StringBuilder line = null;
+            while (true) {
+                if (pos >= end) {
+                    if (eof) {
+                        return line == null ? null
+                                : line.toString();
+                    }
+                    checkDeadline();
+                    end = reader.read(buffer);
+                    pos = 0;
+                    if (end < 0) {
+                        eof = true;
+                        end = 0;
+                        return line == null ? null
+                                : line.toString();
+                    }
+                }
+                int start = pos;
+                while (pos < end && buffer[pos] != '\n') {
+                    pos++;
+                }
+                int length = pos - start;
+                if (length > 0) {
+                    if (line == null) {
+                        line = new StringBuilder(
+                                Math.min(length, 1024));
+                    }
+                    if (line.length() + length
+                            > MAX_LINE_CHARS) {
+                        throw new IllegalStateException(
+                                "ligne-cache-trop-longue");
+                    }
+                    line.append(buffer, start, length);
+                }
+                if (pos < end && buffer[pos] == '\n') {
+                    pos++;
+                    String result = line == null ? ""
+                            : line.toString();
+                    if (result.endsWith("\r")) {
+                        result = result.substring(
+                                0, result.length() - 1);
+                    }
+                    return result;
+                }
+            }
+        }
+    }
 
     public static int maxEntries(int section) {
         switch (section) {
@@ -383,8 +500,20 @@ public final class CatalogCacheCodec {
             java.io.BufferedReader reader, String expectedSourceId,
             int section, int chunkIndex, Snapshot snapshot,
             int[] counters) {
+        return decodeChunk(reader, expectedSourceId, section,
+                chunkIndex, snapshot, counters, 0L);
+    }
+
+    /** Comme ci-dessus, avec date limite absolue de lecture
+     *  (0 = aucune) et lignes bornées (1.6.35). */
+    public static boolean decodeChunk(
+            java.io.BufferedReader reader, String expectedSourceId,
+            int section, int chunkIndex, Snapshot snapshot,
+            int[] counters, long deadlineMs) {
         try {
-            String first = reader.readLine();
+            BoundedLines lines =
+                    new BoundedLines(reader, deadlineMs);
+            String first = lines.readLine();
             if (first == null) return false;
             long chunkChars = first.length() + 1L;
             String[] head = first.split("\t", -1);
@@ -400,7 +529,7 @@ public final class CatalogCacheCodec {
             int chunkCategories = 0;
             boolean seenEnd = false;
             String line;
-            while ((line = reader.readLine()) != null) {
+            while ((line = lines.readLine()) != null) {
                 chunkChars += line.length() + 1L;
                 if (chunkChars > MAX_CHUNK_CHARS + 65_536L) {
                     return false;
@@ -634,9 +763,19 @@ public final class CatalogCacheCodec {
      */
     public static Snapshot decodeStream(java.io.BufferedReader reader,
                                   String expectedSourceId) {
+        return decodeStream(reader, expectedSourceId, 0L);
+    }
+
+    /** Comme ci-dessus, avec date limite absolue de lecture
+     *  (0 = aucune) et lignes bornées (1.6.35). */
+    public static Snapshot decodeStream(java.io.BufferedReader reader,
+                                  String expectedSourceId,
+                                  long deadlineMs) {
         try {
+            BoundedLines lines =
+                    new BoundedLines(reader, deadlineMs);
             long totalChars = 0;
-            String first = reader.readLine();
+            String first = lines.readLine();
             if (first == null) return null;
             totalChars += first.length() + 1;
             String[] head = first.split("\t", -1);
@@ -654,7 +793,7 @@ public final class CatalogCacheCodec {
             int categories = 0;
             boolean seenEnd = false;
             String line;
-            while ((line = reader.readLine()) != null) {
+            while ((line = lines.readLine()) != null) {
                 totalChars += line.length() + 1;
                 if (totalChars > MAX_CHARS) return null;
                 if (line.isEmpty()) continue;

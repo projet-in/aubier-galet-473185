@@ -1,4 +1,5 @@
 import be.donbonbon.tv.AudioTrackChoice;
+import be.donbonbon.tv.SubtitleTrackChoice;
 import be.donbonbon.tv.CatalogFilter;
 import be.donbonbon.tv.CatalogLayout;
 import be.donbonbon.tv.PhoneLayout;
@@ -31,10 +32,15 @@ import be.donbonbon.tv.SeriesSeasons;
 import be.donbonbon.tv.UpdateChecker;
 import be.donbonbon.tv.VideoLayout;
 import be.donbonbon.tv.PlayerBarPolicy;
+import be.donbonbon.tv.PlayerSeekPolicy;
+import be.donbonbon.tv.PlayerSubtitleStyle;
 import be.donbonbon.tv.ResumeChoice;
 import be.donbonbon.tv.SafeStartup;
 import be.donbonbon.tv.CatalogRestorePolicy;
 import be.donbonbon.tv.XtreamUrls;
+import be.donbonbon.tv.FluidityPolicy;
+import be.donbonbon.tv.CatalogPosition;
+import be.donbonbon.tv.TvFeatures;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -89,11 +95,14 @@ public class TestMain {
         testRefonteStructure();
         testSourceCredentials();
         testAudioTrackChoice();
+        testSubtitleTrackChoice();
         testSourceImport();
         testMixedJsonTypes();
         testAuthSimulation1613();
         testVideoLayout();
         testPlayerBar1621();
+        testPlayer1640();
+        testTv1641();
         testSafeStartupBoitier1618();
         testLibraryFavorisRecents1620();
         testResumeChoice1622();
@@ -117,6 +126,9 @@ public class TestMain {
         testSections1632();
         testSession1633();
         testCache1634();
+        testConnexionCache1635();
+        testFluidite1636();
+        testAffichesPosition1637();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -1931,12 +1943,14 @@ public class TestMain {
                 light.posterWidth == 120 && light.posterHeight == 180
                         && light.rgb565
                         && light.decodedPosterBytes() == 43_200);
-        check("Affiches léger: 1 fil, file 16, téléchargement <= 384 Kio",
-                light.threads == 1 && light.queueCapacity == 16
-                        && light.posterMaxBytes == 384 * 1024);
-        check("Affiches léger: caches 2 Mio mémoire / 8 Mio disque",
-                light.memoryCacheBytes == 2 * 1024 * 1024
-                        && light.diskCacheBytes == 8 * 1024 * 1024);
+        // 1.6.36 : concurrence bornée 2 + pause réseau,
+        // cache disque persistant 32 Mio.
+        check("Affiches léger 1.6.37: 4 fils, plafond 1 Mio",
+                light.threads == 4 && light.queueCapacity == 48
+                        && light.posterMaxBytes == 1024 * 1024);
+        check("Affiches léger: caches 3 Mio mémoire / 32 Mio disque",
+                light.memoryCacheBytes == 3 * 1024 * 1024
+                        && light.diskCacheBytes == 32 * 1024 * 1024);
         check("Affiches léger 1.6.27: fenêtre recyclée bornée",
                 light.heroReuseOnly && light.maxCards == 168
                         && light.initialRows == 2
@@ -1946,7 +1960,7 @@ public class TestMain {
                         && light.maxCategory == Integer.MAX_VALUE);
         check("Affiches normal: inchangé smartphone/tablette",
                 !normal.light && normal.posterWidth == 260
-                        && normal.threads == 1 && normal.maxCards == 288
+                        && normal.threads == 4 && normal.maxCards == 288
                         && !normal.rgb565 && !normal.heroReuseOnly);
 
         // Échantillonnage : ne plus décoder au double de la cible.
@@ -2009,7 +2023,7 @@ public class TestMain {
         check("Affiches: déclencheurs visibilité/focus/défilement",
                 main.contains("requestVisiblePosters()")
                         && main.contains("schedulePosterScan()")
-                        && main.contains("requestPoster(slot)"));
+                        && main.contains("requestPoster(slot,"));
         check("Affiches: annulation hors écran + déduplication",
                 main.contains("cancelPosterRequest(slot)")
                         && main.contains("imageInFlight"));
@@ -3261,8 +3275,8 @@ public class TestMain {
                 "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
         String player = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
-        check("Refonte: aperçu débouncé 900 ms, un seul flux",
-                main.contains("PREVIEW_DELAY_MS = 900")
+        check("Refonte: aperçu débouncé 550 ms, un seul flux",
+                main.contains("PREVIEW_DELAY_MS = 550")
                         && main.contains("schedulePreview(")
                         && main.contains("stopPreview()"));
         check("Refonte: passation du lecteur d'aperçu au plein écran",
@@ -4217,7 +4231,7 @@ public class TestMain {
         check("Menu latéral 1.6.23: items dans l'ordre", ordered);
         check("Menu latéral 1.6.23: focus visible initial",
                 main.contains("styleSideMenuButton(b, hasFocus)")
-                        && main.contains("panelBackground(0xFFFF9A4D, ACCENT, TEXT, 3, 12)")
+                        && main.contains("panelBackground(0xFFF2C14E, ACCENT, TEXT, 3, 999)")
                         && main.contains("b.setFocusableInTouchMode(true)")
                         && main.contains("sideMenu.bringToFront()")
                         && main.contains("sideMenu.post(() -> {")
@@ -4785,7 +4799,7 @@ public class TestMain {
                         && main.contains("tout accessible au défilement")
                         && main.contains("!req.catalog"));
         check("Fenêtre 1.6.27 UI: fonds unis boîtier faible",
-                main.contains("solidCard(0xFF182130, LINE, 1)"));
+                main.contains("solidCard(0xFF1B140D, 0xFF4A3A26, 1)"));
     }
 
 
@@ -5628,7 +5642,7 @@ public class TestMain {
                                 "armWatchdogPhase(\"catalogue\"")
                         && main.contains("networkLoadsInFlight")
                         && main.contains(
-                                "pendingLoadAfterCurrent")
+                                "abandonCurrentLoad(")
                         && main.contains(
                                 "aucune reconnexion automatique")
                         && main.contains(
@@ -5723,14 +5737,17 @@ public class TestMain {
                         && main.contains("catalogCacheIo")
                         && main.contains("section echec section=")
                         && stalker.contains("result.liveComplete"));
-        check("Direct 1.6.32: 1 essai chaînes/catégories, "
-                        + "ordre catégories avant flux par section",
-                xtream.indexOf("get_live_categories")
-                        < xtream.indexOf("get_live_streams")
-                        && xtream.indexOf("get_live_streams")
-                        < xtream.indexOf("get_vod_categories")
-                        && xtream.indexOf("get_series_categories")
-                        < xtream.indexOf("loadSeries(s, null")
+        // 1.6.36 : flux avant catégories par section
+        // (essentiel d'abord), séquentiel Direct/Films/Séries.
+        check("Direct 1.6.36: 1 essai, flux avant catégories",
+                xtream.indexOf("get_live_streams")
+                        < xtream.indexOf("get_live_categories")
+                        && xtream.indexOf("get_live_categories")
+                                < xtream.indexOf("get_vod_streams")
+                        && xtream.indexOf("get_vod_streams")
+                                < xtream.indexOf("get_vod_categories")
+                        && xtream.indexOf("get_vod_categories")
+                                < xtream.indexOf("loadSeries(s, null")
                         && xtream.contains("DEADLINE_LIVE_MS")
                         && xtream.contains("category_ids"));
         check("Compte à rebours 1.6.32: affiché, sortie zéro "
@@ -5818,7 +5835,7 @@ public class TestMain {
                         + "cooldown persisté, sockets fermés",
                 main.contains("automatique-cache-seul")
                         && main.contains("loadActiveSourceExplicit()")
-                        && main.contains("GLOBAL_CATALOG_LOAD")
+                        && main.contains("GLOBAL_LOAD")
                         && main.contains("Net.closeAllOpen()")
                         && main.contains(
                                 "cancelCatalogLoadForPlayback()")
@@ -6164,6 +6181,882 @@ public class TestMain {
                         && main.contains("journalPreviousSession")
                         && main.contains("SessionMarker")
                         && !main.contains("pendingCacheSnapshot;"));
+    }
+
+    /** 1.6.35 : cache absent/illisible/vide = connexion
+     *  immédiate sans watchdog 90 s ; fil bloqué abandonné,
+     *  reprise immédiate, zombie sans effet ; sortie/rentrée. */
+    private static void testConnexionCache1635() throws Exception {
+        // Décision cache exacte : absent / illisible / vide /
+        // présent, aucun budget cache pour les trois premiers.
+        check("Cache 1.6.35: décision absent/illisible/vide/présent",
+                "absent".equals(CatalogCacheCodec.cacheDecision(
+                        false, false, false, 0, 0))
+                        && "illisible".equals(CatalogCacheCodec
+                                .cacheDecision(true, false,
+                                        false, 0, 0))
+                        && "vide".equals(CatalogCacheCodec
+                                .cacheDecision(true, true,
+                                        false, 0, 0))
+                        && "illisible".equals(CatalogCacheCodec
+                                .cacheDecision(true, true,
+                                        false, 42127, 0))
+                        && "present".equals(CatalogCacheCodec
+                                .cacheDecision(true, true,
+                                        false, 42127, 2))
+                        && "present".equals(CatalogCacheCodec
+                                .cacheDecision(false, false,
+                                        true, 0, 0)));
+        check("Cache 1.6.35: aucun watchdog 90 s, connexion 15 s gardée",
+                be.donbonbon.tv.LoadWatchdog.CACHE_READ_MS
+                        <= 15_000L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cachePhaseBudgetMs(false) == 0L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cacheDecisionBudgetMs("absent") == 0L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cacheDecisionBudgetMs("illisible")
+                                == 0L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cacheDecisionBudgetMs("vide") == 0L
+                        && be.donbonbon.tv.LoadWatchdog
+                                .cacheDecisionConnectNow("absent")
+                        && be.donbonbon.tv.LoadWatchdog
+                                .CONNECTION_MS == 15_000L
+                        && !be.donbonbon.tv.LoadWatchdog
+                                .sectionAutoRetryAllowed(1L));
+        String decision = be.donbonbon.tv.LoadWatchdog
+                .cacheDecisionLogLine("absent", 3L, 0L);
+        check("Cache 1.6.35: journal décision sanitisé",
+                decision.contains("statut=absent")
+                        && decision.contains(
+                                "action=connexion-immediate")
+                        && decision.contains("budget_s=0")
+                        && !decision.contains("http"));
+
+        // Ligne cache sans fin : rejetée au plafond, vite,
+        // pas accumulée jusqu'au watchdog.
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < 400_000; i++) huge.append('x');
+        long lineStarted = System.currentTimeMillis();
+        CatalogCacheCodec.Snapshot hugeSnap =
+                new CatalogCacheCodec.Snapshot();
+        hugeSnap.sourceId = "source-1635";
+        boolean hugeOk = CatalogCacheCodec.decodeChunk(
+                new java.io.BufferedReader(
+                        new java.io.StringReader(huge.toString())),
+                "source-1635", CatalogCacheCodec.SECTION_FILMS,
+                0, hugeSnap, new int[]{0, 0},
+                System.currentTimeMillis() + 10_000L);
+        check("Cache 1.6.35: ligne illisible rejetée vite",
+                !hugeOk && System.currentTimeMillis()
+                        - lineStarted < 2_000L);
+        // Deadline déjà dépassée : sortie immédiate.
+        long deadlineStarted = System.currentTimeMillis();
+        boolean deadlineOk = CatalogCacheCodec.decodeChunk(
+                new java.io.BufferedReader(
+                        new java.io.StringReader(
+                                "DONBONBON-CATALOG-2\t1\t0\t"
+                                        + "source-1635\t1\n")),
+                "source-1635", CatalogCacheCodec.SECTION_FILMS,
+                0, hugeSnap, new int[]{0, 0},
+                System.currentTimeMillis() - 1L);
+        check("Cache 1.6.35: deadline lecture = sortie immédiate",
+                !deadlineOk && System.currentTimeMillis()
+                        - deadlineStarted < 2_000L);
+
+        // Coordinateur : fil bloqué abandonné, reprise
+        // immédiate, fin zombie sans effet sur le nouveau.
+        be.donbonbon.tv.LoadCoordinator coordinator =
+                new be.donbonbon.tv.LoadCoordinator();
+        Object ownerA = new Object();
+        Object ownerB = new Object();
+        be.donbonbon.tv.LoadCoordinator.Handle first =
+                coordinator.tryAcquire("cache", 1_000L, ownerA);
+        check("Chargement 1.6.35: single-flight propriétaire",
+                first != null && coordinator.isBusy()
+                        && coordinator.tryAcquire("connexion",
+                                1_100L, ownerB) == null);
+        be.donbonbon.tv.LoadCoordinator.Handle abandoned =
+                coordinator.abandonCurrent();
+        be.donbonbon.tv.LoadCoordinator.Handle second =
+                coordinator.tryAcquire("connexion", 1_200L,
+                        ownerB);
+        check("Chargement 1.6.35: abandon = reprise immédiate",
+                abandoned == first && second != null
+                        && coordinator.isCurrent(second)
+                        && !coordinator.isCurrent(first));
+        boolean zombieAccounted = coordinator.finish(first);
+        check("Chargement 1.6.35: fin zombie sans effet",
+                coordinator.isCurrent(second)
+                        && coordinator.current() == second);
+        check("Chargement 1.6.35: comptabilité unique",
+                zombieAccounted
+                        && !coordinator.finish(first)
+                        && coordinator.finish(second)
+                        && !coordinator.isBusy()
+                        && !coordinator.finish(second));
+        // Sortie/rentrée : abandon à la sortie, nouvelle
+        // activité propriétaire tout de suite.
+        be.donbonbon.tv.LoadCoordinator.Handle exitLoad =
+                coordinator.tryAcquire("catalogue", 2_000L,
+                        ownerA);
+        coordinator.abandon(exitLoad);
+        be.donbonbon.tv.LoadCoordinator.Handle reenter =
+                coordinator.tryAcquire("cache", 2_100L, ownerB);
+        check("Chargement 1.6.35: sortie/rentrée sans zombie",
+                reenter != null && coordinator.isCurrent(reenter)
+                        && coordinator.finish(reenter));
+        String abandonLog = be.donbonbon.tv.LoadCoordinator
+                .abandonLogLine(first,
+                        "watchdog-cache http://serveur.invalid/u/p",
+                        91_000L, true, 2);
+        check("Chargement 1.6.35: journal abandon sanitisé",
+                abandonLog.contains("abandon fil")
+                        && abandonLog.contains("phase=cache")
+                        && abandonLog.contains(
+                                "reprise=immediate")
+                        && !abandonLog.contains("serveur.invalid")
+                        && !abandonLog.contains("/u/p"));
+
+        // Porte fournisseur : propriétaire bloqué abandonné,
+        // la demande suivante entre sans attendre sa fin ;
+        // sa libération tardive ne rouvre pas la porte.
+        java.util.concurrent.CountDownLatch holderInside =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseHolder =
+                new java.util.concurrent.CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            try {
+                CatalogFetch.runExclusive(null, () -> {
+                    holderInside.countDown();
+                    releaseHolder.await(10,
+                            java.util.concurrent.TimeUnit
+                                    .SECONDS);
+                    return null;
+                });
+            } catch (Exception ignored) {
+            }
+        });
+        holder.setDaemon(true);
+        holder.start();
+        holderInside.await(5,
+                java.util.concurrent.TimeUnit.SECONDS);
+        check("Porte 1.6.35: requête en cours détectée",
+                CatalogFetch.providerRequestInFlight());
+        CatalogFetch.abandonProviderGate();
+        long gateStarted = System.currentTimeMillis();
+        String gateResult = CatalogFetch.runExclusive(null,
+                () -> "repris");
+        check("Porte 1.6.35: reprise sans attendre le zombie",
+                "repris".equals(gateResult)
+                        && System.currentTimeMillis()
+                                - gateStarted < 2_000L);
+        releaseHolder.countDown();
+        holder.join(5_000L);
+        check("Porte 1.6.35: libération zombie sans effet",
+                !holder.isAlive()
+                        && !CatalogFetch
+                                .providerRequestInFlight()
+                        && "ok".equals(CatalogFetch.runExclusive(
+                                null, () -> "ok")));
+
+        // Pourcentage global évolutif (demande David) :
+        // étapes réelles cache -> connexion -> sections,
+        // monotone, borné avant 100, 100 seulement fini.
+        CatalogLoadProgress overall = new CatalogLoadProgress();
+        overall.reset();
+        int p0 = overall.overallPercent();
+        overall.cacheDone();
+        int pCache = overall.overallPercent();
+        overall.beginConnection();
+        int pConnStart = overall.overallPercent();
+        overall.updateConnection("connexion à la source",
+                0, -1, 0);
+        int pConnWaiting = overall.overallPercent();
+        String waitingLabel = overall.overallStepLabel(
+                System.currentTimeMillis() + 5_000L);
+        overall.updateConnection("connexion à la source",
+                2_000, 4_000, 0);
+        int pConnBytes = overall.overallPercent();
+        overall.connectionDone();
+        int pConnected = overall.overallPercent();
+        overall.begin(CatalogLoadProgress.DIRECT);
+        overall.update(CatalogLoadProgress.DIRECT,
+                "réception des chaînes", 1, 1, 0, -1, 0);
+        int pDirectStage = overall.overallPercent();
+        overall.update(CatalogLoadProgress.DIRECT,
+                "réception des chaînes", 1, 1, 0, -1, 3_000);
+        int pDirectItems = overall.overallPercent();
+        overall.update(CatalogLoadProgress.DIRECT,
+                "réception des chaînes", 1, 1, 0, -1, 30_000);
+        int pDirectMany = overall.overallPercent();
+        overall.done(CatalogLoadProgress.DIRECT, 30_000);
+        int pDirectDone = overall.overallPercent();
+        overall.begin(CatalogLoadProgress.FILMS);
+        overall.update(CatalogLoadProgress.FILMS,
+                "réception des films", 1, 1, 5_000_000,
+                10_000_000, 20_000);
+        int pFilms = overall.overallPercent();
+        overall.done(CatalogLoadProgress.FILMS, 42_127);
+        overall.begin(CatalogLoadProgress.SERIES);
+        overall.update(CatalogLoadProgress.SERIES,
+                "réception des séries", 1, 1, 0, -1, 13_686);
+        int pSeries = overall.overallPercent();
+        check("Progression 1.6.35: étapes réelles monotones",
+                p0 == 0 && pCache == 5 && pConnStart > pCache
+                        && pConnWaiting >= pConnStart
+                        && pConnBytes > pConnWaiting
+                        && pConnected == 20
+                        && pDirectStage > pConnected
+                        && pDirectItems > pDirectStage
+                        && pDirectMany > pDirectItems
+                        && pDirectDone == 45
+                        && pFilms > pDirectDone
+                        && pSeries > pFilms
+                        && pSeries < 100);
+        check("Progression 1.6.35: attente expliquée, pas figée muette",
+                waitingLabel.contains("Connexion")
+                        || waitingLabel.contains("attente"));
+        overall.done(CatalogLoadProgress.SERIES, 13_686);
+        check("Progression 1.6.35: 100 seulement fini",
+                overall.overallPercent() == 100
+                        && overall.overallStepLabel(
+                                System.currentTimeMillis())
+                                .contains("Connexion réussie"));
+        // Taille inconnue : éléments seuls, jamais 100 avant fin.
+        CatalogLoadProgress unknown = new CatalogLoadProgress();
+        unknown.reset();
+        unknown.cacheDone();
+        unknown.beginConnection();
+        unknown.connectionDone();
+        unknown.begin(CatalogLoadProgress.FILMS);
+        unknown.update(CatalogLoadProgress.FILMS,
+                "réception des films", 1, 1, 0, -1, 1_000_000);
+        check("Progression 1.6.35: taille inconnue bornée <100",
+                unknown.overallPercent() < 100
+                        && unknown.overallPercent() > 20);
+        // Réessai : octets remis à zéro, % ne recule pas.
+        int beforeRetry = unknown.overallPercent();
+        unknown.update(CatalogLoadProgress.FILMS,
+                "réception des films", 1, 1, 0, -1, 0);
+        check("Progression 1.6.35: monotone malgré réessai",
+                unknown.overallPercent() >= beforeRetry);
+
+        // Structure MainActivity : plus d'attente zombie,
+        // abandon partout, fil dédié, cache borné.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String cache = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/CatalogCache.java"));
+        check("Connexion 1.6.35 structure: reprise forcée, "
+                        + "aucune attente fil zombie",
+                main.contains("GLOBAL_LOAD")
+                        && main.contains("abandonCurrentLoad(")
+                        && main.contains("startLoadThread(")
+                        && main.contains("reprise immediate")
+                        && !main.contains(
+                                "pendingLoadAfterCurrent")
+                        && !main.contains("chargement en attente "
+                                + "fin du fil")
+                        && !main.contains("GLOBAL_CATALOG_LOAD")
+                        && main.contains(
+                                "watchdog-cache")
+                        && main.contains(
+                                "connexion-immediate sans-cache"));
+        check("Cache 1.6.35 structure: probe, deadline, "
+                        + "verrous séparés",
+                cache.contains("Probe probe(")
+                        && cache.contains("cacheDecision(")
+                        && main.contains("catalogCache.read(source.id,")
+                        && cache.contains("keyLock")
+                        && cache.contains("writeLock")
+                        && main.contains("CACHE_READ_MS")
+                        && main.contains("applied.await(15")
+                        && main.contains("overallPercent()")
+                        && main.contains("Connexion réussie"));
+    }
+
+    // ------------------------------------------------ Fluidité 1.6.36
+    private static void testFluidite1636() throws Exception {
+        // Zap isolé immédiat, zap rapide fusionné.
+        check("Fluidité 1.6.36: zap isolé immédiat",
+                FluidityPolicy.zapDelayMs(10_000L, 0L) == 0L
+                        && FluidityPolicy.zapDelayMs(
+                                10_000L, 5_000L) == 0L);
+        check("Fluidité 1.6.36: zap rapide stabilisé",
+                FluidityPolicy.zapDelayMs(10_200L, 10_000L)
+                        == FluidityPolicy.RAPID_ZAP_SETTLE_MS);
+        // Direct Xtream : .ts préféré, .m3u8 en repli.
+        Channel live = new Channel();
+        live.url = "http://exemple.invalid/live/u/p/1.m3u8";
+        live.altUrl = "http://exemple.invalid/live/u/p/1.ts";
+        check("Fluidité 1.6.36: direct .ts préféré",
+                FluidityPolicy.preferredUrl(live)
+                        .endsWith(".ts")
+                        && FluidityPolicy.fallbackUrl(live)
+                                .endsWith(".m3u8"));
+        Channel film = new Channel();
+        film.vod = true;
+        film.url = "http://exemple.invalid/movie/u/p/2.mkv";
+        film.altUrl = "http://exemple.invalid/movie/u/p/2.ts";
+        check("Fluidité 1.6.36: film inchangé",
+                FluidityPolicy.preferredUrl(film)
+                        .endsWith(".mkv"));
+        Channel hlsOnly = new Channel();
+        hlsOnly.url = "http://exemple.invalid/live/3.m3u8";
+        check("Fluidité 1.6.36: HLS seul sans repli",
+                FluidityPolicy.preferredUrl(hlsOnly)
+                        .endsWith(".m3u8")
+                        && FluidityPolicy.fallbackUrl(hlsOnly)
+                                .isEmpty());
+        // Buffers/délais bornés sous les défauts ExoPlayer.
+        check("Fluidité 1.6.36: buffers démarrage courts",
+                FluidityPolicy.BUFFER_FOR_PLAYBACK_MS < 2_500
+                        && FluidityPolicy
+                                .BUFFER_AFTER_REBUFFER_MS < 5_000
+                        && FluidityPolicy.BUFFER_MAX_MS
+                                <= 30_000);
+        // Clé cache liste : paramètres et catalogue comptent.
+        String k1 = FluidityPolicy.listCacheKey("series", "",
+                "", "recent", 0, false, 60, 111, 1000, 5L, 7L);
+        String k2 = FluidityPolicy.listCacheKey("series", "",
+                "", "recent", 0, false, 60, 222, 1000, 5L, 7L);
+        String k3 = FluidityPolicy.listCacheKey("films", "",
+                "", "recent", 0, false, 60, 111, 1000, 5L, 7L);
+        check("Fluidité 1.6.36: clé cache liste discriminante",
+                !k1.equals(k2) && !k1.equals(k3));
+        // Rangées : fourre-tout/genre inchangés, cache interne.
+        java.util.List<Channel> series = new java.util.ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            Channel c = new Channel();
+            c.name = "Serie " + i;
+            c.group = "[FR] Autres";
+            c.genre = "Action, Drame";
+            c.series = true;
+            c.seriesId = "" + i;
+            series.add(c);
+        }
+        java.util.List<CatalogRows.Row> rows =
+                CatalogRows.build(series, List.of(), List.of(),
+                        null);
+        check("Fluidité 1.6.36: rangées genre conservées",
+                rows.size() == 1
+                        && "Action".equals(rows.get(0).title)
+                        && rows.get(0).items.size() == 200);
+        // Affiches : priorités, initiales, cache persistant.
+        check("Fluidité 1.6.36: priorités affiches",
+                PosterPolicy.PRIORITY_FOCUS
+                        < PosterPolicy.PRIORITY_VISIBLE
+                        && PosterPolicy.PRIORITY_VISIBLE
+                                < PosterPolicy.PRIORITY_MARGIN
+                        && PosterPolicy.light().threads == 4
+                        && PosterPolicy.normal().threads == 4
+                        && PosterPolicy.light().diskCacheBytes
+                                >= 32 * 1024 * 1024);
+        check("Fluidité 1.6.36: initiales placeholder",
+                "AB".equals(PosterPolicy.initials(
+                        "Alpha Bravo"))
+                        && "?".equals(PosterPolicy.initials("")));
+        // Journal durées sanitisé.
+        String timing = FluidityPolicy.connectionTimingLogLine(
+                100L, 200L, 300L, 400L, 500L, 600L);
+        check("Fluidité 1.6.36: journal durées sanitisé",
+                timing.contains("auth_ms=200")
+                        && timing.contains("direct_ms=300")
+                        && !timing.contains("http"));
+        // Structure : stop/clear zap, squelette, pause
+        // affiches, Direct avant catégories, pourcentage.
+        String base = "app/src/main/java/be/donbonbon/tv/";
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(base + "MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of(base + "PlayerActivity.java"));
+        String xtream = java.nio.file.Files.readString(
+                java.nio.file.Path.of(base + "XtreamClient.java"));
+        check("Fluidité 1.6.36 structure: zap stop/clear+fusion",
+                player.contains("stopCurrentStream()")
+                        && player.contains("zapDelayMs")
+                        && player.contains("deferNoteRecent"));
+        check("Fluidité 1.6.36 structure: squelette+cache liste",
+                main.contains("showCatalogSkeleton")
+                        && main.contains("listResultCache"));
+        check("Fluidité 1.6.36 structure: affiches pause/persistant",
+                main.contains("posterNetworkPaused()")
+                        && main.contains("getFilesDir()")
+                        && main.contains("PriorityBlockingQueue"));
+        check("Fluidité 1.6.36 structure: Direct avant catégories",
+                xtream.indexOf("get_live_streams")
+                        < xtream.indexOf("get_live_categories"));
+        check("Connexion 1.6.36 structure: pourcentage+durées",
+                main.contains("overallPercent()")
+                        && main.contains("connectionTimingLogLine"));
+    }
+
+    // ---- Affiches + position exacte (1.6.37 / 1.7.34) ----
+    private static void testAffichesPosition1637()
+            throws IOException {
+        // TMDB original/http -> https taille utile.
+        check("Affiches 1.6.37: TMDB original -> w185 https",
+                "https://image.tmdb.org/t/p/w185/abc.jpg".equals(
+                        PosterPolicy.imageUrlFor(
+                        "http://image.tmdb.org/t/p/original/abc.jpg",
+                        120)));
+        check("Affiches 1.6.37: TMDB w500 -> w342 normal",
+                "https://image.tmdb.org/t/p/w342/abc.jpg".equals(
+                        PosterPolicy.imageUrlFor(
+                        "https://image.tmdb.org/t/p/w500/abc.jpg",
+                        260)));
+        check("Affiches 1.6.37: sans schéma et // normalisés",
+                "https://image.tmdb.org/t/p/w185/abc.jpg".equals(
+                        PosterPolicy.imageUrlFor(
+                        "image.tmdb.org/t/p/original/abc.jpg", 120))
+                        && "https://cdn.exemple.fr/a b.jpg"
+                                .replace(" ", "%20").equals(
+                        PosterPolicy.imageUrlFor(
+                                "//cdn.exemple.fr/a b.jpg", 120)));
+        check("Affiches 1.6.37: relatif seul non chargeable ici",
+                PosterPolicy.imageUrlFor("/a.jpg", 120).isEmpty()
+                        && PosterPolicy.imageUrlFor("", 120)
+                                .isEmpty()
+                        && !PosterPolicy.isLoadableImageUrl(null));
+        // Réessais jamais définitifs, délais par raison.
+        check("Affiches 1.6.37: réessai transitoire 2s/8s/30s",
+                PosterPolicy.retryDelayMs("delai", 1, 0) == 1_000L
+                        && PosterPolicy.retryDelayMs("delai", 2, 0)
+                                == 4_000L
+                        && PosterPolicy.retryDelayMs("http-5xx", 3, 0)
+                                == 30_000L);
+        check("Affiches 1.6.37: 404 réessayé plus tard, pas définitif",
+                PosterPolicy.retryDelayMs("http-404", 1, 0)
+                        == 30_000L
+                        && PosterPolicy.retryDelayMs("http-404", 9, 0)
+                                == 600_000L);
+        check("Affiches 1.6.37: 429 Retry-After borné",
+                PosterPolicy.retryDelayMs("http-429", 1, 45_000L)
+                        == 45_000L
+                        && PosterPolicy.retryDelayMs("http-429", 1,
+                                9_999_999L) == 120_000L);
+        check("Affiches 1.6.37: raisons sanitisées",
+                "http-404".equals(PosterPolicy.failureReason(
+                        null, 404, false, false))
+                        && "trop-grande".equals(
+                                PosterPolicy.failureReason(
+                                        null, 200, true, false))
+                        && "delai".equals(PosterPolicy
+                                .failureReason(
+                                new java.net.SocketTimeoutException(),
+                                0, false, false)));
+        java.util.Map<String, Long> failures =
+                new java.util.HashMap<>();
+        failures.put("http-404", 3L);
+        failures.put("delai", 2L);
+        String stats = PosterPolicy.statsLogLine(40, 5, 10, 20,
+                1, 5, failures, 7, 4);
+        check("Affiches 1.6.37: journal compteurs sans URL",
+                stats.contains("demandees=40")
+                        && stats.contains("cache_disque=10")
+                        && stats.contains("echec_http-404=3")
+                        && stats.contains("file=7")
+                        && !stats.contains("http://")
+                        && !stats.contains("https://")
+                        && !stats.contains("tmdb"));
+        // Redirections Net : relative, protocole, hôte.
+        check("Net 1.6.37: redirection relative résolue",
+                "http://exemple.fr/img/a.jpg".equals(
+                        Net.resolveRedirect(
+                                "http://exemple.fr/x/y",
+                                "/img/a.jpg")));
+        check("Net 1.6.37: redirection http->https résolue",
+                "https://exemple.fr/a.jpg".equals(
+                        Net.resolveRedirect(
+                                "http://exemple.fr/a.jpg",
+                                "https://exemple.fr/a.jpg")));
+        // Position exacte : rangée/item par titre+clé malgré
+        // rangée spéciale déplacée, paramètres discriminants.
+        java.util.List<Channel> films =
+                new java.util.ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            films.add(film("Film" + i, "Action", i + 1));
+        }
+        java.util.List<CatalogRows.Row> rows =
+                CatalogRows.build(films, null, null, null);
+        CatalogPosition pos = new CatalogPosition();
+        pos.tab = "films";
+        pos.category = "";
+        pos.query = "test";
+        pos.sort = "recent";
+        pos.year = 0;
+        pos.favoritesOnly = false;
+        pos.rowTitle = rows.get(rows.size() - 1).title;
+        pos.rowIndex = rows.size() - 1;
+        pos.itemIndex = 17;
+        pos.itemKey = rows.get(rows.size() - 1).items.get(17)
+                .key();
+        pos.scrollY = 1234;
+        pos.rowScrollX.put(pos.rowTitle, 2345);
+        check("Position 1.6.37: paramètres identiques = restauration",
+                pos.matches("films", "", "test", "recent", 0,
+                        false)
+                        && !pos.matches("films", "", "autre",
+                                "recent", 0, false)
+                        && !pos.matches("series", "", "test",
+                                "recent", 0, false)
+                        && !pos.matches("films", "Action", "test",
+                                "recent", 0, false));
+        int resolvedRow = pos.resolveRow(rows);
+        check("Position 1.6.37: rangée+item exacts retrouvés",
+                resolvedRow == rows.size() - 1
+                        && pos.resolveItem(rows.get(resolvedRow))
+                                == 17
+                        && pos.scrollXFor(pos.rowTitle) == 2345
+                        && pos.scrollY == 1234);
+        // Item disparu : repli index borné, jamais crash.
+        pos.itemKey = "cle-disparue";
+        pos.itemIndex = 999;
+        check("Position 1.6.37: item disparu = index borné",
+                pos.resolveItem(rows.get(resolvedRow))
+                        == rows.get(resolvedRow).items.size() - 1);
+        // Structure MainActivity.
+        String base = "app/src/main/java/be/donbonbon/tv/";
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(base + "MainActivity.java"));
+        String net = java.nio.file.Files.readString(
+                java.nio.file.Path.of(base + "Net.java"));
+        check("Affiches 1.6.37 structure: visibles jamais différées",
+                main.contains("PRIORITY_MARGIN\n                && posterNetworkPaused()")
+                        || main.contains("priority >= PosterPolicy.PRIORITY_MARGIN"));
+        check("Affiches 1.6.37 structure: promotion priorité+réessai",
+                main.contains("Promotion de priorité")
+                        && main.contains("retryDelayMs")
+                        && main.contains("journalPosterStats")
+                        && main.contains("encodeForDiskCache"));
+        check("Net 1.6.37 structure: redirections manuelles",
+                net.contains("resolveRedirect")
+                        && net.contains("setInstanceFollowRedirects(false)"));
+        check("Affiches 1.6.38: variantes fallback bornées",
+                PosterPolicy.imageVariants(
+                        "https://image.tmdb.org/t/p/original/a.jpg",
+                        120).size() >= 3
+                        && PosterPolicy.imageVariants(
+                        "http://exemple.fr/a.jpg", 120).size() == 2);
+        check("Favori 1.6.38 structure: en place sans rebuild",
+                main.contains("updateCatalogFavoriteInPlace")
+                        && main.contains("frozenCatalogPosition")
+                        && main.contains("getGlobalVisibleRect")
+                        && main.contains("hasVisiblePosterPending"));
+        check("Position 1.6.37 structure: capture/restauration",
+                main.contains("captureCatalogPosition()")
+                        && main.contains("restoreCatalogFocus()")
+                        && main.contains("restorableCatalogPosition()")
+                        && main.contains("catalogPositions"));
+    }
+
+    // ---------------- Sous-titres Films/Séries (1.6.39)
+
+    private static void testSubtitleTrackChoice() throws IOException {
+        String[] langs = {"en", "fr", "es"};
+        String[] labels = {"English", "Français", "Español"};
+        int[] roles = {128, 128, 128};
+        int[] sels = {1, 0, 0};
+        boolean[] sup = {true, true, true};
+        check("Sous-titres: auto = français d'abord",
+                SubtitleTrackChoice.bestIndex(langs, labels, roles,
+                        sels, sup, "auto") == 1);
+        check("Sous-titres: aucun = aucune piste",
+                SubtitleTrackChoice.bestIndex(langs, labels, roles,
+                        sels, sup, "off") == -1);
+        check("Sous-titres: préférence langue persistée appliquée",
+                SubtitleTrackChoice.bestIndex(langs, labels, roles,
+                        sels, sup, "es") == 2);
+        check("Sous-titres: langue absente = aucun, pas de repli",
+                SubtitleTrackChoice.bestIndex(langs, labels, roles,
+                        sels, sup, "de") == -1);
+        check("Sous-titres: auto sans FR = piste par défaut",
+                SubtitleTrackChoice.bestIndex(
+                        new String[]{"en", "es"},
+                        new String[]{"English", "Español"},
+                        roles, new int[]{1, 0},
+                        new boolean[]{true, true}, "auto") == 0);
+        check("Sous-titres: auto sans FR ni défaut = aucun",
+                SubtitleTrackChoice.bestIndex(
+                        new String[]{"en", "es"},
+                        new String[]{"English", "Español"},
+                        roles, new int[]{0, 0},
+                        new boolean[]{true, true}, "auto") == -1);
+        check("Sous-titres: FR complet avant FR forcé",
+                SubtitleTrackChoice.bestIndex(
+                        new String[]{"fr", "fr"},
+                        new String[]{"Forced", "Français"},
+                        roles, new int[]{2, 0},
+                        new boolean[]{true, true}, "auto") == 1);
+        check("Sous-titres: libellé langue en français",
+                SubtitleTrackChoice.displayLabel("fr", "VFF", 128, 1,
+                        true, true, "application/x-subrip")
+                        .startsWith("Français — VFF")
+                        && SubtitleTrackChoice.displayLabel("en", "", 128,
+                                0, true, false, "text/vtt")
+                                .startsWith("Anglais"));
+        check("Sous-titres: préférence à persister normalisée",
+                SubtitleTrackChoice.preferenceFor("fr-FR", "x")
+                        .equals("fr")
+                        && SubtitleTrackChoice.preferenceFor("", "VOSTFR")
+                                .equals("label:vostfr"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        String subs = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerSubtitles.java"));
+        check("Sous-titres structure: bouton Films/Séries + dialogue",
+                player.contains("showSubtitlesDialog()")
+                        && player.contains("isSubtitleContent()")
+                        && player.contains("KEYCODE_CAPTIONS")
+                        && player.contains("Automatique (français d'abord)")
+                        && player.contains("Aucun sous-titre"));
+        check("Sous-titres structure: à chaud + persistance",
+                subs.contains("setTrackTypeDisabled")
+                        && subs.contains("setOverrideForType")
+                        && subs.contains("donbonbon_subtitles")
+                        && player.contains("applyPreference"));
+    }
+
+    // ---------------- Lecteur/D-pad/fluidité (1.6.40)
+
+    private static void testPlayer1640() throws IOException {
+        // Retour : masquer d'abord, quitter ensuite.
+        check("Retour lecteur: barre visible = masquer d'abord",
+                PlayerBarPolicy.backHidesBarFirst(true, false, false, false)
+                        && PlayerBarPolicy.backHidesBarFirst(
+                                false, true, false, false));
+        check("Retour lecteur: barres masquées = quitter",
+                !PlayerBarPolicy.backHidesBarFirst(
+                        false, false, false, false));
+        check("Retour lecteur: erreur/dialogue = immédiat",
+                !PlayerBarPolicy.backHidesBarFirst(true, true, true, false)
+                        && !PlayerBarPolicy.backHidesBarFirst(
+                                true, true, false, true));
+        // Seek flèches film/épisode/replay, jamais Direct.
+        check("Seek: film/épisode/replay oui, direct non",
+                PlayerSeekPolicy.isSeekable(true, false, false)
+                        && PlayerSeekPolicy.isSeekable(false, true, false)
+                        && PlayerSeekPolicy.isSeekable(false, false, true)
+                        && !PlayerSeekPolicy.isSeekable(false, false, false));
+        check("Seek: flèches et média = ±10 s",
+                PlayerSeekPolicy.SEEK_STEP_MS == 10_000L
+                        && PlayerSeekPolicy.deltaForKey(21) == -10_000L
+                        && PlayerSeekPolicy.deltaForKey(22) == 10_000L
+                        && PlayerSeekPolicy.deltaForKey(89) == -10_000L
+                        && PlayerSeekPolicy.deltaForKey(90) == 10_000L
+                        && PlayerSeekPolicy.deltaForKey(23) == 0L);
+        check("Seek: bornes début/fin/durée inconnue",
+                PlayerSeekPolicy.targetMs(5_000, 3_600_000, -10_000) == 0
+                        && PlayerSeekPolicy.targetMs(
+                                3_595_000, 3_600_000, 10_000) == 3_599_000
+                        && PlayerSeekPolicy.targetMs(60_000, 0, 10_000)
+                                == 70_000
+                        && PlayerSeekPolicy.targetMs(60_000, 3_600_000, -10_000)
+                                == 50_000);
+        // Sous-titres : blanc, contour noir, aucun rectangle.
+        check("Sous-titres style: blanc/contour noir/transparent",
+                PlayerSubtitleStyle.FOREGROUND_ARGB == 0xFFFFFFFF
+                        && PlayerSubtitleStyle.EDGE_ARGB == 0xFF000000
+                        && PlayerSubtitleStyle.BACKGROUND_ARGB == 0
+                        && PlayerSubtitleStyle.WINDOW_ARGB == 0
+                        && PlayerSubtitleStyle.EDGE_TYPE_OUTLINE == 1);
+        // Fluidité navigation rapide.
+        check("Fluidité: scroll instantané si focus rapproché",
+                FluidityPolicy.focusScrollInstant(1_000, 1_100)
+                        && !FluidityPolicy.focusScrollInstant(1_000, 2_000)
+                        && !FluidityPolicy.focusScrollInstant(0, 1_100)
+                        && FluidityPolicy.HERO_DEBOUNCE_MS > 0
+                        && FluidityPolicy.HERO_DEBOUNCE_MS <= 250);
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String subs = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerSubtitles.java"));
+        check("Lecteur structure: retour deux temps + seek + boutons",
+                player.contains("onBackPressed()")
+                        && player.contains("backHidesBarFirst")
+                        && player.contains("hideTopBarNow()")
+                        && player.contains("seekBy(")
+                        && player.contains("Reculer de 10 secondes")
+                        && player.contains("Avancer de 10 secondes"));
+        check("Sous-titres structure: style imposé sans fond",
+                subs.contains("setApplyEmbeddedStyles(false)")
+                        && subs.contains("EDGE_TYPE_OUTLINE")
+                        && player.contains("PlayerSubtitles.applyStyle")
+                        && main.contains("PlayerSubtitles.applyStyle"));
+        check("D-pad structure: connexion grille + boutons tactiles",
+                main.contains("wireLoadingFocus")
+                        && main.contains("isLoadingButton")
+                        && main.contains("prepareDialogButtons")
+                        && main.contains("showStyledDialog"));
+        check("Fluidité structure: hero coalescé + capture allégée",
+                main.contains("updateHeroForFocus")
+                        && main.contains("captureCatalogFocusPosition")
+                        && main.contains("focusScrollInstant"));
+    }
+    // ---------------- Fonctions TV (1.6.41)
+    private static void testTv1641() throws Exception {
+        // Catégories Direct : carte fournisseur incluse (bug Z10),
+        // épinglées d'abord, masquées exclues.
+        Channel fr = new Channel("Chaîne FR", "https://exemple.invalid/fr", "", "France", "fr1");
+        Channel be = new Channel("Chaîne BE", "https://exemple.invalid/be", "", "", "be1");
+        Channel sport = new Channel("Sport", "https://exemple.invalid/sp", "", "Sport", "sp1");
+        java.util.List<String> items = TvFeatures.categoryItems(
+                java.util.Arrays.asList(fr, be, sport),
+                java.util.Arrays.asList("Belgique", "France"),
+                java.util.Arrays.asList("Sport"),
+                new java.util.HashSet<>(java.util.Arrays.asList("France")));
+        check("Catégories Direct: Toutes+épinglée+fournisseur, masquée exclue",
+                items.equals(java.util.Arrays.asList(
+                        "Toutes les catégories", "Sport", "Belgique")));
+        java.util.List<Channel> ordered = new java.util.ArrayList<>(
+                java.util.Arrays.asList(fr, sport, be));
+        TvFeatures.sortPinnedFirst(ordered,
+                java.util.Arrays.asList("Sport"));
+        check("Groupes épinglés: tri stable en tête",
+                ordered.get(0) == sport && ordered.get(1) == fr);
+        // Retour racine.
+        check("Retour: racine=confirmation, filtres/onglet avant",
+                TvFeatures.backAction("direct", "", "", false, false)
+                        == TvFeatures.BackAction.CONFIRM_QUIT
+                && TvFeatures.backAction("direct", "x", "", false, false)
+                        == TvFeatures.BackAction.CLEAR_FILTERS
+                && TvFeatures.backAction("films", "", "", false, false)
+                        == TvFeatures.BackAction.GO_DIRECT
+                && TvFeatures.backAction("direct", "", "", true, false)
+                        == TvFeatures.BackAction.CLOSE_MENU);
+        // Guide / catchup / redémarrage / décalage.
+        long now = 1_700_000_000_000L;
+        check("Guide: états passé/en cours/futur",
+                TvFeatures.programmeState(now - 7200_000, now - 3600_000, now)
+                        == TvFeatures.ProgrammeState.PAST
+                && TvFeatures.programmeState(now - 1800_000, now + 1800_000, now)
+                        == TvFeatures.ProgrammeState.CURRENT
+                && TvFeatures.programmeState(now + 3600_000, now + 7200_000, now)
+                        == TvFeatures.ProgrammeState.FUTURE);
+        check("Catchup: fenêtre archive + redémarrage en cours",
+                TvFeatures.canCatchup(true, 7, now - 86400_000L, now)
+                && !TvFeatures.canCatchup(true, 7, now - 8 * 86400_000L, now)
+                && !TvFeatures.canCatchup(false, 7, now - 3600_000, now)
+                && TvFeatures.canRestart(true, now - 600_000, now + 600_000, now)
+                && !TvFeatures.canRestart(true, now - 7200_000, now - 3600_000, now));
+        check("EPG décalage: borné ±12h pas 30min",
+                TvFeatures.clampEpgOffsetMinutes(9999) == 720
+                && TvFeatures.clampEpgOffsetMinutes(44) == 30
+                && TvFeatures.shiftedMs(now, 60) == now + 3600_000L);
+        int[] win = TvFeatures.guideWindow(500, 250, 60);
+        check("Guide: fenêtre bornée centrée",
+                win[1] - win[0] == 60 && win[0] <= 250 && win[1] > 250);
+        // EPG futurs conservés bornés + programmes().
+        StringBuilder xml = new StringBuilder("<tv>");
+        long base = System.currentTimeMillis();
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyyMMddHHmmss Z");
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        for (int i = -2; i < 5; i++) {
+            long st = base + i * 3600_000L;
+            xml.append("<programme start=\"").append(fmt.format(new java.util.Date(st)))
+               .append("\" stop=\"").append(fmt.format(new java.util.Date(st + 3600_000L)))
+               .append("\" channel=\"fr1\"><title>Programme ").append(i)
+               .append("</title></programme>");
+        }
+        xml.append("</tv>");
+        Epg epg = Epg.parse(new java.io.StringReader(xml.toString()),
+                new java.util.HashSet<>(java.util.Arrays.asList("fr1")),
+                base, 0, null, true, null);
+        check("EPG guide: passé+en cours+futurs conservés",
+                epg.programmes("fr1").size() >= 6
+                && epg.currentProgramme("fr1") != null);
+        // Recherche universelle + historique.
+        Channel film = new Channel("Film Alpha", "https://exemple.invalid/f.mp4", "", "Films", "");
+        film.vod = true;
+        Channel serie = new Channel("Série Alpha", "https://exemple.invalid/s", "", "Séries", "");
+        serie.series = true;
+        java.util.List<TvFeatures.SearchHit> hits =
+                TvFeatures.universalSearch("alpha",
+                        java.util.Arrays.asList(fr),
+                        java.util.Arrays.asList(film),
+                        java.util.Arrays.asList(serie), epg);
+        check("Recherche universelle: film+série",
+                hits.size() == 2);
+        java.util.List<TvFeatures.SearchHit> progHits =
+                TvFeatures.universalSearch("programme 3",
+                        java.util.Arrays.asList(fr),
+                        java.util.Arrays.asList(),
+                        java.util.Arrays.asList(), epg);
+        check("Recherche universelle: programme EPG",
+                progHits.size() == 1
+                && "Programme".equals(progHits.get(0).kind));
+        check("Historique recherche: dédoublonné borné",
+                TvFeatures.addSearchHistory(
+                        java.util.Arrays.asList("Alpha", "beta"), "alpha")
+                        .equals(java.util.Arrays.asList("alpha", "beta")));
+        // Zapping.
+        java.util.List<String> zap = TvFeatures.pushZap(
+                TvFeatures.pushZap(java.util.Arrays.asList(), "a"), "b");
+        check("Zapping: précédente + pas de doublon",
+                "a".equals(TvFeatures.previousZapKey(zap, "b"))
+                && TvFeatures.pushZap(zap, "b").size() == 2);
+        // PIN parental hashé.
+        String salt = TvFeatures.newSalt();
+        String hash = TvFeatures.pinHash(salt, "1234");
+        check("PIN: format + hash salé + verrou groupe/chaîne",
+                TvFeatures.validPinFormat("1234")
+                && !TvFeatures.validPinFormat("12a4")
+                && TvFeatures.pinMatches(salt, hash, "1234")
+                && !TvFeatures.pinMatches(salt, hash, "9999")
+                && !hash.contains("1234")
+                && TvFeatures.isLocked(fr,
+                        new java.util.HashSet<>(),
+                        new java.util.HashSet<>(java.util.Arrays.asList("France"))));
+        // Sauvegarde chiffrée : aller-retour, mauvais mot de passe,
+        // aucun clair.
+        String plain = "{\"sources\":[{\"password\":\"secret-factice\"}]}";
+        String encrypted = TvFeatures.encryptBackup(plain, "motdepasse-test");
+        boolean wrongFails = false;
+        try {
+            TvFeatures.decryptBackup(encrypted, "mauvais-mot-de-passe");
+        } catch (Exception e) { wrongFails = true; }
+        check("Sauvegarde chiffrée: round-trip, clair absent, mauvais mdp rejeté",
+                encrypted.startsWith("DBB1:")
+                && !encrypted.contains("secret-factice")
+                && plain.equals(TvFeatures.decryptBackup(
+                        encrypted, "motdepasse-test"))
+                && wrongFails);
+        // Watchlist/rappel/thème.
+        String entry = TvFeatures.watchlistEntry("k1", "Chaîne FR",
+                "Programme", now + 300_000);
+        check("Watchlist/rappel/thème",
+                TvFeatures.parseWatchlistEntry(entry).length == 4
+                && TvFeatures.reminderDue(now + 300_000, now, 600_000)
+                && !TvFeatures.reminderDue(now - 1, now, 600_000)
+                && TvFeatures.clampTheme(99) == 0
+                && TvFeatures.themeAccent(0) == 0xFFE9B949);
+        // Structure UI 1.6.41.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        check("Structure 1.6.41: guide/recherche/PIN/sauvegarde/retour",
+                main.contains("showGuideDialog()")
+                && main.contains("showUniversalSearchDialog()")
+                && main.contains("confirmQuit()")
+                && main.contains("Quitter l'application ?")
+                && main.contains("encryptBackup")
+                && main.contains("liveCategories.values()")
+                && player.contains("KEYCODE_LAST_CHANNEL")
+                && player.contains("zapPrevious()"));
     }
 
 }

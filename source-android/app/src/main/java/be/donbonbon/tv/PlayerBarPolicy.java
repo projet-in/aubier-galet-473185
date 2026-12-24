@@ -25,6 +25,22 @@ public final class PlayerBarPolicy {
         return playing && !loading && !error && !dialogOpen;
     }
 
+    /**
+     * Retour lecteur (1.6.40 / store 1.7.37) : si la barre du
+     * haut ou les contrôles Media3 sont visibles, le premier
+     * Retour ne fait que les masquer (la vidéo continue) ;
+     * le Retour suivant, barres déjà masquées, quitte.
+     * Écran d'erreur ou dialogue ouvert : Retour garde son
+     * rôle immédiat (quitter / fermer le dialogue).
+     */
+    public static boolean backHidesBarFirst(boolean topBarVisible,
+                                            boolean controllerVisible,
+                                            boolean errorVisible,
+                                            boolean dialogOpen) {
+        if (errorVisible || dialogOpen) return false;
+        return topBarVisible || controllerVisible;
+    }
+
     /** Barre masquée : ces touches ne font que la réafficher
      *  (navigation/validation), sans zapping ni action surprise.
      *  Les touches média, chaîne +/- et favori agissent normalement. */

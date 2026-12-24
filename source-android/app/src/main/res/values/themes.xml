@@ -2,27 +2,27 @@
 <resources>
     <style name="Theme.DonbonbonTV" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/bg_app</item>
-        <item name="android:colorAccent">#FF8A3D</item>
-        <item name="android:statusBarColor">#0B0F16</item>
-        <item name="android:navigationBarColor">#0B0F16</item>
-        <item name="android:textColorPrimary">#F7F9FC</item>
-        <item name="android:textColorSecondary">#C2CDDA</item>
+        <item name="android:colorAccent">#E9B949</item>
+        <item name="android:statusBarColor">#050505</item>
+        <item name="android:navigationBarColor">#050505</item>
+        <item name="android:textColorPrimary">#FFF8EC</item>
+        <item name="android:textColorSecondary">#CBBFA9</item>
         <item name="android:alertDialogTheme">@style/Theme.DonbonbonTV.Dialog</item>
     </style>
     <!-- Tous les AlertDialog (listes, fiche, sources, reprise) :
-         panneau dégradé arrondi, titre clair, boutons orange
+         panneau dégradé arrondi, titre clair, boutons or
          lisibles TV/mobile. Le focus D-pad des boutons de liste
          reste stylé en code (contour blanc). -->
     <style name="Theme.DonbonbonTV.Dialog" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/bg_dialog</item>
-        <item name="android:colorAccent">#FF8A3D</item>
-        <item name="android:textColorPrimary">#F7F9FC</item>
-        <item name="android:textColorSecondary">#C2CDDA</item>
-        <item name="android:divider">#2E3D52</item>
+        <item name="android:colorAccent">#E9B949</item>
+        <item name="android:textColorPrimary">#FFF8EC</item>
+        <item name="android:textColorSecondary">#CBBFA9</item>
+        <item name="android:divider">#4A3A26</item>
         <item name="android:buttonBarButtonStyle">@style/Theme.DonbonbonTV.DialogButton</item>
     </style>
     <style name="Theme.DonbonbonTV.DialogButton" parent="android:Widget.Material.Button.Borderless.Colored">
-        <item name="android:textColor">#FF8A3D</item>
+        <item name="android:textColor">#E9B949</item>
         <item name="android:textSize">16sp</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:paddingLeft">16dp</item>
