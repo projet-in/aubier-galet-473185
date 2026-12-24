@@ -325,10 +325,21 @@ public class MainActivity extends Activity {
     private String pendingBackupEncrypted = "";
     private String pendingRestoreEncrypted = "";
     private int guideWindowStart = -1;
+    // 1.6.42 : grille EPG 2D (page/décalage horaire bornés),
+    // étoile Direct au focus D-pad explicite, appui long OK,
+    // apprentissage touche Favori, appui long alimentation.
+    private int guideGridPage = -1;
+    private int guideGridShiftSlots = 0;
+    private int directStarFocusPos = -1;
+    private long okDownMs = 0;
+    private boolean okLongHandled = false;
+    private boolean learnFavoriteKey = false;
+    private long powerDownMs = 0;
+    private boolean powerLongHandled = false;
     private final java.util.Set<String> remindersShown =
             new java.util.HashSet<>();
-    private String sortFilms = CatalogFilter.SORT_RECENT;
-    private String sortSeries = CatalogFilter.SORT_RECENT;
+    private String sortFilms = CatalogFilter.SORT_DEFAULT;
+    private String sortSeries = CatalogFilter.SORT_DEFAULT;
     private int yearFilms = CatalogFilter.YEAR_ALL;
     private int yearSeries = CatalogFilter.YEAR_ALL;
     private boolean updatingCatalogControls = false;
@@ -647,6 +658,25 @@ public class MainActivity extends Activity {
     private boolean restoringCatalogPosition;
     private boolean buildingCatalogRows;
     private int catalogDialogOpen;
+    // Anti-blocage catalogue inactif (1.6.42) : reprise sans
+    // reconstruction si l'écran Films/Séries construit est
+    // déjà à jour, timers/affiches en pause hors premier
+    // plan, watchdogs liste/images. Voir IdleCatalogPolicy.
+    private boolean playerReturnPending;
+    private long pausedAtMs;
+    private long lastReminderCheckMs;
+    private boolean catalogUiBuilt;
+    private String catalogUiKey = "";
+    private int lastConfigWidthDp;
+    private int lastConfigHeightDp;
+    private int lastConfigOrientation;
+    private int lastAppliedListGeneration = -1;
+    private String listWatchdogRetriedKey = "";
+    private long listWatchdogRetriedAtMs;
+    // Ouverture chaîne après longue inactivité (1.6.42).
+    private long lastInteractionMs;
+    private boolean longIdlePending;
+    private boolean playerLaunchInFlight;
     /** Snapshot gelé pendant fiche/favori (1.6.38). */
     private CatalogPosition frozenCatalogPosition;
     private boolean activityResumed;
@@ -715,11 +745,36 @@ public class MainActivity extends Activity {
                     }
                 });
         try {
+            Configuration startConfig =
+                    getResources().getConfiguration();
+            lastConfigWidthDp = startConfig.screenWidthDp;
+            lastConfigHeightDp = startConfig.screenHeightDp;
+            lastConfigOrientation = startConfig.orientation;
+        } catch (Throwable ignored) {
+        }
+        try {
             store = new Store(this);
             catalogCache = new CatalogCache(this);
             catalogCache.setJournal(this::journalCatalog);
             sortFilms = store.catalogSort("films");
             sortSeries = store.catalogSort("series");
+            // Défaut 1.6.42 (une fois) : l'ancien défaut
+            // « Derniers ajouts » devient « Sortie récente »
+            // (dernier sorti d'abord par catégorie). Un tri
+            // différent choisi par l'utilisateur est conservé ;
+            // après migration, re-choisir Ajout récent reste
+            // possible et persistant.
+            if (store.intPref("sort_release_default_1642", 0) == 0) {
+                if (CatalogFilter.SORT_RECENT.equals(sortFilms)) {
+                    sortFilms = CatalogFilter.SORT_DEFAULT;
+                    store.setCatalogSort("films", sortFilms);
+                }
+                if (CatalogFilter.SORT_RECENT.equals(sortSeries)) {
+                    sortSeries = CatalogFilter.SORT_DEFAULT;
+                    store.setCatalogSort("series", sortSeries);
+                }
+                store.setIntPref("sort_release_default_1642", 1);
+            }
             yearFilms = store.catalogYear("films");
             yearSeries = store.catalogYear("series");
             int theme = TvFeatures.clampTheme(
@@ -816,18 +871,50 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
-        // Le lecteur écrit favoris/récents/reprise via sa propre
-        // instance : relire avant tout réaffichage (1.6.20).
+        // Anti-blocage (1.6.42) : favoris/récents relus (le
+        // lecteur écrit via sa propre instance), mais un
+        // simple réveil après inactivité (TV/HDMI/dialogue
+        // système) ne reconstruit PAS Films/Séries déjà
+        // affichés : rangées, affiches, position exacte et
+        // focus restent tels quels, aucun rescan catalogue,
+        // aucune reconnexion (1 connexion). Reconstruction
+        // seulement si paramètres changés, favoris/récents
+        // changés ou retour du lecteur.
+        long stampBefore = favoritesRecentsStamp();
         if (store != null) store.reloadFavoritesRecents();
-        // Pendant le chargement bloquant, aucun rendu de liste ni
-        // aperçu au retour au premier plan.
+        boolean dataChanged =
+                stampBefore != favoritesRecentsStamp();
+        boolean returningPlayer = playerReturnPending;
+        playerReturnPending = false;
+        playerLaunchInFlight = false;
+        PlaylistHolder.freshSingleAttempt = false;
+        if (pausedAtMs > 0 && IdleCatalogPolicy
+                .longIdleBeforeOpen(0,
+                        System.currentTimeMillis() - pausedAtMs,
+                        System.currentTimeMillis())) {
+            longIdlePending = true;
+        }
+        pausedAtMs = 0;
         if (!loadGate.isBlocking()) {
             try {
-                // Retour lecture/fiche : refreshList reconstruit
-                // les rangées, buildCatalogRows restaure la
-                // position exacte (1.6.37), puis affiches
-                // visibles relancées (réessais échus inclus).
-                refreshList();
+                boolean sameParams = catalogUiBuilt
+                        && catalogUiKey.equals(
+                                currentCatalogUiKey());
+                if (IdleCatalogPolicy.resumeNeedsRefresh(
+                        isCatalogTab(), sameParams,
+                        dataChanged, returningPlayer)) {
+                    refreshList();
+                } else if (isCatalogTab()) {
+                    // Écran conservé : focus récupéré s'il a
+                    // été perdu pendant la veille (carte
+                    // recyclée/null = D-pad mort), puis un
+                    // seul scan d'affiches visibles.
+                    ensureCatalogFocusAfterResume();
+                } else if ("direct".equals(tab)) {
+                    // Direct : aperçu relancé (arrêté en
+                    // onPause), liste non reconstruite.
+                    schedulePreviewForSelection();
+                }
                 schedulePosterScan();
             } catch (Throwable e) {
                 journalStartup("reprise", e);
@@ -839,7 +926,7 @@ public class MainActivity extends Activity {
             pendingLoadFailureDialog = null;
             pending.run();
         }
-        // Retour des réglages « installer des apps inconnues » :
+        // Retour des réglages « installer des apps inconnues » : 
         // si l'autorisation vient d'être accordée, lancer l'installeur.
         try {
             if (pendingUpdateApk != null && canInstallPackages()) {
@@ -852,12 +939,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Empreinte favoris/récents de la source active. */
+    private long favoritesRecentsStamp() {
+        if (store == null) return 0L;
+        try {
+            return entriesStamp(store.favoritesForSource(
+                    activeSourceId())) * 31L
+                    + entriesStamp(store.recentsForSource(
+                            activeSourceId()));
+        } catch (Throwable e) {
+            return 0L;
+        }
+    }
+
+    /** Clé de l'écran catalogue construit (paramètres +
+     *  identité/taille du catalogue de l'onglet). */
+    private String currentCatalogUiKey() {
+        List<Channel> base = "series".equals(tab) ? series : vod;
+        return tab + "|" + category + "|" + query + "|"
+                + currentSort() + "|" + currentYear() + "|"
+                + favoritesOnlyCurrent() + "|"
+                + System.identityHashCode(base) + "|"
+                + base.size() + "|" + activeSourceId();
+    }
+
+    /** Focus D-pad récupéré après veille si perdu/invisible :
+     *  position exacte d'abord, sinon carte focalisée connue,
+     *  sinon première carte construite. Jamais de rebuild. */
+    private void ensureCatalogFocusAfterResume() {
+        View focused = getCurrentFocus();
+        if (focused != null && focused.isShown()) return;
+        if (restoreCatalogFocus()) return;
+        View card = catalogCardByKey.get(catalogFocusedKey);
+        if (card != null && card.isShown()) {
+            card.requestFocus();
+            return;
+        }
+        for (CatalogRowState st : catalogRowStates) {
+            if (!st.built || st.row.items.isEmpty()) continue;
+            View first = catalogCardAt(st, 0);
+            if (first != null) {
+                first.requestFocus();
+                return;
+            }
+        }
+    }
+
     @Override
     protected void onPause() {
         // Position exacte avant lecture plein écran (1.6.37).
         captureCatalogPosition();
         journalPosterStats();
         activityResumed = false;
+        pausedAtMs = System.currentTimeMillis();
+        // Anti-blocage (1.6.42) : aucun timer d'affiche,
+        // retry, hero ou recherche ne continue écran éteint /
+        // app en arrière-plan ; les demandes d'image pas
+        // encore commencées sont retirées de la file (les
+        // cartes redemanderont les visibles au retour, un
+        // seul scan). Les téléchargements commencés finissent
+        // bornés dans le cache, sans relancer de scan.
+        posterHandler.removeCallbacksAndMessages(null);
+        posterScanScheduled = false;
+        posterRetryScheduledAt = 0;
+        pendingHeroRender = null;
+        searchHandler.removeCallbacksAndMessages(null);
+        cancelQueuedPosterRequests();
         // Une seule connexion flux à la fois : l'aperçu s'arrête dès
         // que l'écran n'est plus au premier plan (plein écran,
         // dialogue système, autre app). Il repart au retour via
@@ -865,6 +1012,22 @@ public class MainActivity extends Activity {
         try { stopPreview(); }
         catch (Throwable e) { journalStartup("pause-apercu", e); }
         super.onPause();
+    }
+
+    /** Retire de la file les images pas encore commencées
+     *  et réarme leurs cartes (reprise = visibles seules). */
+    private void cancelQueuedPosterRequests() {
+        if (logoIo == null) return;
+        for (ImageRequest request
+                : new ArrayList<>(imageInFlight.values())) {
+            if (request.started) continue;
+            if (logoIo.remove(request)) {
+                imageInFlight.remove(request.cacheKey);
+                for (PosterSlot slot : request.slots) {
+                    slot.requested = false;
+                }
+            }
+        }
     }
 
     /** Mode léger affiches : RAM faible + écran TV compact ou
@@ -1046,6 +1209,14 @@ public class MainActivity extends Activity {
         super.onTrimMemory(level);
         // Boîtier faible : libérer affiches et aperçu dès la pression.
         if (logoCache != null) logoCache.evictAll();
+        // Anti-blocage (1.6.42) : file d'images en attente et
+        // cache de résultats liste libérés aussi, sans
+        // reconstruire l'écran (les cartes visibles
+        // redemanderont leurs affiches au prochain scan).
+        cancelQueuedPosterRequests();
+        synchronized (listResultCache) {
+            listResultCache.clear();
+        }
         if (level >= TRIM_MEMORY_RUNNING_LOW) stopPreview();
     }
 
@@ -1067,6 +1238,23 @@ public class MainActivity extends Activity {
         // activer le mode léger affiches (jamais l'inverse en
         // cours de session, les tailles de cache/fil restent
         // celles du démarrage).
+        // Anti-blocage (1.6.42) : réveil HDMI/TV renotifiant
+        // la même géométrie = aucun rebuild catalogue.
+        if (IdleCatalogPolicy.sameGeometry(
+                lastConfigWidthDp, lastConfigHeightDp,
+                lastConfigOrientation,
+                newConfig.screenWidthDp,
+                newConfig.screenHeightDp,
+                newConfig.orientation)
+                && catalogUiBuilt) {
+            if (rootLayout != null) {
+                rootLayout.requestApplyInsets();
+            }
+            return;
+        }
+        lastConfigWidthDp = newConfig.screenWidthDp;
+        lastConfigHeightDp = newConfig.screenHeightDp;
+        lastConfigOrientation = newConfig.orientation;
         PosterPolicy detected = detectPosterPolicy();
         if (detected.light && !posterPolicy.light) {
             posterPolicy = detected;
@@ -1573,20 +1761,20 @@ public class MainActivity extends Activity {
         sortSpinner = new Spinner(this);
         installTopBarFocus(sortSpinner, this::styleTopBarSpinners);
         sortSpinner.setPopupBackgroundDrawable(panelBackground());
-        sortSpinner.setContentDescription("Tri des films et séries");
+        sortSpinner.setContentDescription(
+                "Tri des films et séries : sortie récente par"
+                + " défaut, ajout récent ou ancien, année"
+                + " récente ou ancienne, A à Z, note");
         sortSpinner.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        sortSpinner.setAdapter(makeSpinnerAdapter(java.util.Arrays.asList(
-                "Tri : Derniers ajouts",
-                "Tri : Année récente",
-                "Tri : Année ancienne",
-                "Tri : A → Z",
-                "Tri : Note"),
+        sortSpinner.setAdapter(makeSpinnerAdapter(
+                java.util.Arrays.asList(CatalogFilter.SORT_LABELS),
                 () -> sortSpinner.getSelectedItemPosition()));
         sortSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View view,
                                        int pos, long id) {
                 if (updatingCatalogControls || !isCatalogTab()) return;
+                captureCatalogPosition();
                 setCurrentSort(sortValueAt(pos));
                 styleTopBarSpinners();
                 displayLimit = PAGE_SIZE;
@@ -1599,7 +1787,8 @@ public class MainActivity extends Activity {
         yearSpinner = new Spinner(this);
         installTopBarFocus(yearSpinner, this::styleTopBarSpinners);
         yearSpinner.setPopupBackgroundDrawable(panelBackground());
-        yearSpinner.setContentDescription("Filtre par année");
+        yearSpinner.setContentDescription(
+                "Filtre par année de sortie");
         yearSpinner.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         yearSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -1607,6 +1796,7 @@ public class MainActivity extends Activity {
                                        int pos, long id) {
                 if (updatingCatalogControls || !isCatalogTab()
                         || pos < 0 || pos >= yearOptionValues.size()) return;
+                captureCatalogPosition();
                 setCurrentYear(yearOptionValues.get(pos));
                 styleTopBarSpinners();
                 displayLimit = PAGE_SIZE;
@@ -2025,7 +2215,7 @@ public class MainActivity extends Activity {
             categorySpinner.setSelected(active);
         }
         if (sortSpinner != null) {
-            boolean active = !CatalogFilter.SORT_RECENT
+            boolean active = !CatalogFilter.SORT_DEFAULT
                     .equals(currentSort());
             sortSpinner.setBackground(topBarFieldBackground(active));
             sortSpinner.setSelected(active);
@@ -2055,6 +2245,7 @@ public class MainActivity extends Activity {
         // cache, au lieu de garder les anciennes rangées
         // figées pendant le calcul.
         skeletonOnNextCatalogList = tabChanged && isCatalogTab();
+        directStarFocusPos = -1;
         if (query == null || query.isEmpty()) phoneSearchOpen = false;
         applyPhoneChrome();
         category = "";
@@ -2413,9 +2604,10 @@ public class MainActivity extends Activity {
                         .screenWidthDp;
                 searchField.setLayoutParams(tvCatalogLine
                         ? new LinearLayout.LayoutParams(
-                                dp(Math.max(170,
-                                        Math.min(300,
-                                                (int) (screenW * 0.30)))),
+                                dp(PhoneLayout
+                                        .catalogFilterWidthsDp(
+                                                screenW, false,
+                                                true)[0]),
                                 dp(42))
                         : new LinearLayout.LayoutParams(
                                 0, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2435,19 +2627,29 @@ public class MainActivity extends Activity {
             styleTopBarButton(phoneSearchButton, activeSearch);
         }
         if (tabsLayout != null) {
-            tabsLayout.setVisibility(phone || isWideLayout()
-                    ? View.GONE : View.VISIBLE);
+            // 1.6.42 : smartphone = barre basse seule, jamais
+            // d'onglets haut en doublon (PhoneLayout).
+            tabsLayout.setVisibility(PhoneLayout.showTopTabs(
+                    phone, isWideLayout())
+                    ? View.VISIBLE : View.GONE);
         }
-        bottomNavLayout.setVisibility(phone
+        bottomNavLayout.setVisibility(PhoneLayout.showBottomNav(phone)
                 ? View.VISIBLE : View.GONE);
         updateBottomNavStyles();
-        // Filtres : une ligne sur smartphone (catégorie + tri +
-        // année, défilante) et en catalogue boîtier/TV
-        // (recherche + catégorie + tri + année, largeurs
-        // proportionnelles pour tenir dans l'écran), empilés
-        // pleine largeur sinon (Direct, tablette portrait).
-        boolean oneLine = phone || tvCatalogLine;
+        // Filtres (1.6.42, tri restauré visible) :
+        // boîtier/TV catalogue une ligne aux largeurs
+        // proportionnelles bornées à l'écran (tri/année
+        // toujours visibles, plus hors champ à droite) ;
+        // smartphone catalogue empilé (catégorie pleine
+        // largeur, tri + année côte à côte pleine largeur,
+        // tactiles) ; smartphone Direct une ligne défilante ;
+        // tablette portrait empilé pleine largeur.
+        boolean phoneCatalog = phone && isCatalogTab();
+        boolean oneLine = tvCatalogLine
+                || (phone && !phoneCatalog);
         int screenW = getResources().getConfiguration().screenWidthDp;
+        int[] filterWidths = PhoneLayout.catalogFilterWidthsDp(
+                screenW, phone, tvCatalogLine);
         if (filtersRow != null) {
             filtersRow.setOrientation(oneLine
                     ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
@@ -2457,12 +2659,15 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (categorySpinner != null) {
-            categorySpinner.setLayoutParams(phone
+            categorySpinner.setLayoutParams(phoneCatalog
+                    ? new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(42))
+                    : phone
                     ? new LinearLayout.LayoutParams(dp(168), dp(42))
                     : tvCatalogLine
-                    ? new LinearLayout.LayoutParams(dp(Math.max(150,
-                            Math.min(260, (int) (screenW * 0.25)))),
-                            dp(42))
+                    ? new LinearLayout.LayoutParams(
+                            dp(filterWidths[2]), dp(42))
                     : new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2471,13 +2676,18 @@ public class MainActivity extends Activity {
             favoritesFilterButton.setLayoutParams(phone
                     ? new LinearLayout.LayoutParams(dp(118), dp(42))
                     : tvCatalogLine
-                    ? new LinearLayout.LayoutParams(dp(128), dp(42))
+                    ? new LinearLayout.LayoutParams(
+                            dp(filterWidths[1]), dp(42))
                     : new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             dp(42)));
             favoritesFilterButton.setTextSize(phone ? 13 : 14);
         }
         if (catalogFiltersLayout != null) {
+            // Visible Films/Séries, masqué sinon : jamais
+            // dépendant d'un autre rafraîchissement.
+            catalogFiltersLayout.setVisibility(isCatalogTab()
+                    ? View.VISIBLE : View.GONE);
             catalogFiltersLayout.setLayoutParams(oneLine
                     ? new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2487,24 +2697,22 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (sortSpinner != null) {
-            sortSpinner.setLayoutParams(phone
-                    ? new LinearLayout.LayoutParams(dp(168), dp(42))
-                    : tvCatalogLine
-                    ? new LinearLayout.LayoutParams(dp(Math.max(140,
-                            Math.min(230, (int) (screenW * 0.22)))),
-                            dp(42))
+            sortSpinner.setFocusable(true);
+            sortSpinner.setFocusableInTouchMode(true);
+            sortSpinner.setLayoutParams(tvCatalogLine
+                    ? new LinearLayout.LayoutParams(
+                            dp(filterWidths[3]), dp(42))
                     : new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                            0, dp(42), 1f));
         }
         if (yearSpinner != null) {
-            yearSpinner.setLayoutParams(phone
-                    ? new LinearLayout.LayoutParams(dp(132), dp(42))
-                    : tvCatalogLine
-                    ? new LinearLayout.LayoutParams(dp(Math.max(105,
-                            Math.min(170, (int) (screenW * 0.15)))),
-                            dp(42))
+            yearSpinner.setFocusable(true);
+            yearSpinner.setFocusableInTouchMode(true);
+            yearSpinner.setLayoutParams(tvCatalogLine
+                    ? new LinearLayout.LayoutParams(
+                            dp(filterWidths[4]), dp(42))
                     : new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                            0, dp(42), 1f));
         }
         // Grande affiche fixe : jamais sur smartphone, les rangées
         // remontent ; détail seulement au toucher d'une affiche.
@@ -3347,6 +3555,8 @@ public class MainActivity extends Activity {
                     finishAffinity();
                 })
                 .setNegativeButton("Non", null)
+                .setNeutralButton("↻ Redémarrer l'app",
+                        (d, w) -> restartApp1642())
                 .create();
         dialog.show();
         // Focus initial sur Non (choix sûr), gauche/droite D-pad
@@ -3401,6 +3611,8 @@ public class MainActivity extends Activity {
                             + "de lecture utilisable dans ta source.");
             return;
         }
+        if (playerLaunchInFlight) return;
+        playerLaunchInFlight = true;
         stopPreview();
         java.util.List<Channel> playlist = new ArrayList<>();
         for (Channel c : live) {
@@ -3420,8 +3632,11 @@ public class MainActivity extends Activity {
         PlaylistHolder.index = index;
         store.addRecent(channel);
         recordZap(channel);
-        cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        if (!prepareFreshChannelOpen(channel)) {
+            cancelCatalogLoadForPlayback();
+        }
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     private void goPreviousChannel() {
@@ -3496,7 +3711,13 @@ public class MainActivity extends Activity {
      * (passé catchup, en cours redémarrage, futur rappel).
      * Données EPG déjà chargées, aucun scan bloquant.
      */
+    /** Guide TV (1.6.42) : grille 2D par défaut. */
     private void showGuideDialog() {
+        showGuideGridDialog();
+    }
+
+    /** Guide maintenant/suivant 1.6.41, conservé. */
+    private void showGuideNowNextDialog() {
         checkWatchlistReminders();
         if (live.isEmpty()) {
             showErrorDialog("Guide TV",
@@ -4167,8 +4388,14 @@ public class MainActivity extends Activity {
     /** Rappels locaux : à l'ouverture/retour, programme < 10 min. */
     private void checkWatchlistReminders() {
         if (store == null) return;
+        // Anti-blocage (1.6.42) : au plus un contrôle/minute,
+        // jamais de travail répété écran catalogue inactif.
+        long nowMs = System.currentTimeMillis();
+        if (!IdleCatalogPolicy.reminderCheckDue(
+                lastReminderCheckMs, nowMs)) return;
+        lastReminderCheckMs = nowMs;
         try {
-            long now = System.currentTimeMillis();
+            long now = nowMs;
             for (String entry : store.listPref("watchlist")) {
                 String[] parts = TvFeatures.parseWatchlistEntry(entry);
                 if (parts == null) continue;
@@ -4433,10 +4660,10 @@ public class MainActivity extends Activity {
                 }
                 store.setCatalogSort("films",
                         settings.optString("sortFilms",
-                                CatalogFilter.SORT_RECENT));
+                                CatalogFilter.SORT_DEFAULT));
                 store.setCatalogSort("series",
                         settings.optString("sortSeries",
-                                CatalogFilter.SORT_RECENT));
+                                CatalogFilter.SORT_DEFAULT));
                 store.setCatalogYear("films",
                         settings.optInt("yearFilms",
                                 CatalogFilter.YEAR_ALL));
@@ -4475,6 +4702,1044 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------ 1.6.42
+    // Grille EPG 2D, groupes favoris HD, tuner DVB-T USB
+    // honnête, touche Favori apprise, étoile Direct D-pad,
+    // appui long OK/alimentation, arrêt/redémarrage app.
+    // Tout est local et borné : aucun réseau ajouté, aucune
+    // seconde connexion, favoris manuels jamais écrasés.
+
+    /**
+     * Touches 1.6.42 avant le reste de dispatchKeyEvent.
+     * Retourne true si la touche est consommée ici.
+     */
+    private boolean handleRemoteKeys1642(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        // Apprentissage touche Favori : prochaine touche
+        // apprenable = touche favori persistée ; Retour annule.
+        if (learnFavoriteKey) {
+            if (!down) return true;
+            if (code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_ESCAPE) {
+                learnFavoriteKey = false;
+                Toast.makeText(this,
+                        "Apprentissage annulé", Toast.LENGTH_SHORT)
+                        .show();
+                return true;
+            }
+            if (RemoteKeys.isLearnable(code)) {
+                learnFavoriteKey = false;
+                if (store != null) {
+                    store.setIntPref("favorite_key_code", code);
+                }
+                Toast.makeText(this, "★ Touche Favori apprise"
+                        + " (code " + code + ") : elle bascule"
+                        + " désormais le favori de la chaîne"
+                        + " sélectionnée.", Toast.LENGTH_LONG).show();
+                return true;
+            }
+            Toast.makeText(this, "Cette touche est réservée"
+                    + " (navigation/Retour/volume). Appuie sur"
+                    + " le bouton Favori/étoile de la"
+                    + " télécommande, ou Retour pour annuler.",
+                    Toast.LENGTH_LONG).show();
+            return true;
+        }
+        // Appui long alimentation (si le système l'expose à
+        // l'app) : menu arrêt/redémarrage de l'APPLICATION.
+        // Android interdit à une app d'éteindre le boîtier :
+        // on ne prétend jamais le faire. Appui court : laissé
+        // au système (veille), non consommé.
+        if (RemoteKeys.isPowerKey(code)) {
+            if (down && event.getRepeatCount() == 0) {
+                powerDownMs = System.currentTimeMillis();
+                powerLongHandled = false;
+                return false;
+            }
+            if (down && !powerLongHandled
+                    && (event.isLongPress()
+                            || RemoteKeys.isLongPress(powerDownMs,
+                                    System.currentTimeMillis(),
+                                    RemoteKeys.LONG_POWER_MS))) {
+                powerLongHandled = true;
+                showAppControlDialog();
+                return true;
+            }
+            return powerLongHandled;
+        }
+        // Étoile Direct au focus D-pad explicite.
+        if (directStarFocusPos >= 0 && "direct".equals(tab)) {
+            if (handleDirectStarKey(event)) return true;
+        }
+        // Droite depuis la liste Direct : focus étoile de la
+        // chaîne sélectionnée, sans lancer la lecture.
+        if (down && event.getRepeatCount() == 0
+                && code == KeyEvent.KEYCODE_DPAD_RIGHT
+                && "direct".equals(tab) && !sideMenuOpen()
+                && getCurrentFocus() == listView) {
+            int pos = listView.getSelectedItemPosition();
+            if (pos < 0) pos = directSelectedPos;
+            if (pos >= 0 && pos < displayed.size()
+                    && displayed.get(pos).isFavoriteable()) {
+                directStarFocusPos = pos;
+                directSelectedPos = pos;
+                if (adapter != null) adapter.notifyDataSetChanged();
+                Toast.makeText(this, "★ Étoile : OK = favori,"
+                        + " Haut/Bas = chaîne, Gauche = retour"
+                        + " liste", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+        }
+        // Appui long OK en Direct : favori sans lancer.
+        // L'appui court garde son rôle (plein écran) : on ne
+        // consomme que lorsque le seuil long est franchi, et
+        // l'appui long tactile existant reste inchangé.
+        if (RemoteKeys.isOkKey(code) && "direct".equals(tab)
+                && !sideMenuOpen()
+                && getCurrentFocus() == listView) {
+            if (down && event.getRepeatCount() == 0) {
+                okDownMs = System.currentTimeMillis();
+                okLongHandled = false;
+                return false;
+            }
+            if (down && !okLongHandled
+                    && (event.isLongPress()
+                            || RemoteKeys.isLongPress(okDownMs,
+                                    System.currentTimeMillis(),
+                                    RemoteKeys.LONG_OK_MS))) {
+                int pos = listView.getSelectedItemPosition();
+                if (pos < 0) pos = directSelectedPos;
+                if (pos >= 0 && pos < displayed.size()) {
+                    okLongHandled = true;
+                    toggleFavoriteUi(displayed.get(pos), null);
+                    return true;
+                }
+            }
+            if (!down && okLongHandled) {
+                okLongHandled = false;
+                return true; // ne pas lancer après le favori
+            }
+            if (down && okLongHandled) return true;
+        }
+        // Journal sanitisé touche inconnue (diagnostic code
+        // vendeur, ex. Favori Formuler) : codes seulement.
+        if (down && event.getRepeatCount() == 0
+                && !RemoteKeys.isKnownKey(code)
+                && !isFavoriteKey(code) && store != null) {
+            Log.i("DonbonbonKeys",
+                    RemoteKeys.unknownKeyLogLine(code,
+                            event.getScanCode()));
+            store.setIntPref("last_unknown_key_code", code);
+            store.setIntPref("last_unknown_scan_code",
+                    event.getScanCode());
+        }
+        return false;
+    }
+
+    /** Touches quand l'étoile Direct a le focus D-pad. */
+    private boolean handleDirectStarKey(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (!down) {
+            return RemoteKeys.isOkKey(code);
+        }
+        if (event.getRepeatCount() > 0
+                && code != KeyEvent.KEYCODE_DPAD_UP
+                && code != KeyEvent.KEYCODE_DPAD_DOWN) {
+            return true;
+        }
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_BACK:
+            case KeyEvent.KEYCODE_ESCAPE:
+                directStarFocusPos = -1;
+                if (adapter != null) adapter.notifyDataSetChanged();
+                if (listView != null) listView.requestFocus();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                // Deuxième Droite : bouton favori de l'aperçu
+                // (focus réel) ou panneau aperçu.
+                directStarFocusPos = -1;
+                if (adapter != null) adapter.notifyDataSetChanged();
+                if (previewFavoriteButton != null
+                        && previewFavoriteButton.getVisibility()
+                                == View.VISIBLE) {
+                    previewFavoriteButton.requestFocus();
+                } else if (previewPanel != null) {
+                    previewPanel.requestFocus();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN: {
+                int delta = code == KeyEvent.KEYCODE_DPAD_UP
+                        ? -1 : 1;
+                int pos = Math.max(0, Math.min(
+                        displayed.size() - 1,
+                        directStarFocusPos + delta));
+                directStarFocusPos = pos;
+                directSelectedPos = pos;
+                if (listView != null) listView.setSelection(pos);
+                if (adapter != null) adapter.notifyDataSetChanged();
+                return true;
+            }
+            default:
+                if (RemoteKeys.isOkKey(code)) {
+                    int pos = directStarFocusPos;
+                    if (pos >= 0 && pos < displayed.size()) {
+                        toggleFavoriteUi(displayed.get(pos), null);
+                    }
+                    return true;
+                }
+                if (isFavoriteKey(code)) {
+                    int pos = directStarFocusPos;
+                    if (pos >= 0 && pos < displayed.size()) {
+                        toggleFavoriteUi(displayed.get(pos), null);
+                    }
+                    return true;
+                }
+                return false;
+        }
+    }
+
+    // ---- Arrêt / redémarrage application (pas le boîtier) ----
+
+    private void showAppControlDialog() {
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("⏹ Arrêter la lecture (aperçu) et revenir"
+                + " à la liste");
+        actions.add(() -> {
+            stopPreview();
+            directStarFocusPos = -1;
+            if (listView != null) listView.requestFocus();
+            Toast.makeText(this, "Lecture arrêtée",
+                    Toast.LENGTH_SHORT).show();
+        });
+        labels.add("↻ Redémarrer l'application proprement");
+        actions.add(this::restartApp1642);
+        labels.add("⏻ Forcer l'arrêt de l'application");
+        actions.add(this::confirmForceStopApp1642);
+        labels.add("À propos de l'alimentation du boîtier");
+        actions.add(() -> showErrorDialog("Alimentation",
+                "Android ne permet pas à une application"
+                + " d'éteindre ou de redémarrer le boîtier :"
+                + " l'appui long alimentation reste géré par"
+                + " le système quand il ne l'expose pas à"
+                + " l'app. Ici, tu peux arrêter la lecture,"
+                + " redémarrer Donbonbon TV ou forcer son"
+                + " arrêt, sans toucher au boîtier."));
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Arrêt / redémarrage — Donbonbon TV")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null));
+    }
+
+    /** Redémarrage propre : nouvelle tâche Main, ancienne fermée. */
+    private void restartApp1642() {
+        try {
+            // Récupération propre : flux, catalogue et sockets
+            // fermés avant relance, boîtier non redémarré.
+            stopPreview();
+            cancelCatalogLoading();
+            Net.closeAllOpen();
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(intent);
+            finishAffinity();
+        } catch (Throwable e) {
+            Toast.makeText(this, "Redémarrage impossible :"
+                    + " ferme et rouvre l'application.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmForceStopApp1642() {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Forcer l'arrêt ?")
+                .setMessage("Donbonbon TV va se fermer"
+                        + " complètement (le boîtier reste"
+                        + " allumé). Sources, favoris et réglages"
+                        + " sont conservés ; rouvre l'app depuis"
+                        + " l'écran d'accueil.")
+                .setPositiveButton("Forcer l'arrêt", (d, w) -> {
+                    try {
+                        stopPreview();
+                        cancelCatalogLoading();
+                        Net.closeAllOpen();
+                        finishAffinity();
+                    } catch (Throwable ignored) {
+                    }
+                    // Arrêt du processus de l'app seulement,
+                    // après fermeture des activités.
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                android.os.Process.killProcess(
+                                        android.os.Process.myPid());
+                            }, 300L);
+                })
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.show();
+        prepareDialogButtons(dialog,
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE));
+    }
+
+    // ---- Touche Favori : apprentissage + diagnostic ----
+
+    private void showFavoriteKeyDialog() {
+        int learned = store == null ? 0
+                : store.intPref("favorite_key_code", 0);
+        int unknown = store == null ? 0
+                : store.intPref("last_unknown_key_code", 0);
+        int scan = store == null ? 0
+                : store.intPref("last_unknown_scan_code", 0);
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("Apprendre la touche Favori de ma"
+                + " télécommande");
+        actions.add(() -> {
+            learnFavoriteKey = true;
+            Toast.makeText(this, "Appuie maintenant sur le"
+                    + " bouton Favori/étoile de la"
+                    + " télécommande (Retour pour annuler).",
+                    Toast.LENGTH_LONG).show();
+        });
+        if (learned > 0) {
+            labels.add("Oublier la touche apprise (code "
+                    + learned + ")");
+            actions.add(() -> {
+                store.setIntPref("favorite_key_code", 0);
+                Toast.makeText(this, "Touche apprise oubliée",
+                        Toast.LENGTH_SHORT).show();
+                showFavoriteKeyDialog();
+            });
+        }
+        labels.add("Codes reconnus d'office");
+        actions.add(() -> showErrorDialog("Touche Favori",
+                "Reconnus sans apprentissage : Favori/étoile"
+                + " standard (BOOKMARK 174), étoile (17),"
+                + " étoile pavé (155), bouton jaune (185),"
+                + " touche F (34)"
+                + (learned > 0
+                        ? ", plus ta touche apprise (code "
+                                + learned + ")"
+                        : "")
+                + ".\n\nEn Direct : étoile au focus avec"
+                + " Droite puis OK, appui long OK, appui long"
+                + " tactile, ou touche Favori — sans lancer"
+                + " la lecture et sans souris."
+                + (unknown > 0
+                        ? "\n\nDernière touche inconnue vue :"
+                                + " code " + unknown + ", scan "
+                                + scan + " (journal sanitisé,"
+                                + " aucune donnée personnelle)."
+                        : "\n\nAucune touche inconnue vue pour"
+                                + " l'instant.")));
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Touche Favori télécommande")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null));
+    }
+
+    // ---- Groupes favoris HD préprogrammés ----
+
+    private java.util.List<Channel> favoriteGroupChannels(
+            String groupId) {
+        java.util.List<Channel> out = new ArrayList<>();
+        if (store == null) return out;
+        for (String key : store.listPref(FavoriteGroups.prefKey(
+                activeSourceId(), groupId))) {
+            Channel c = channelByKey.get(key);
+            if (c != null && !out.contains(c)) out.add(c);
+        }
+        return out;
+    }
+
+    private void regenerateFavoriteGroups(boolean announce) {
+        java.util.Map<String, java.util.List<Channel>> groups =
+                FavoriteGroups.generate(live);
+        StringBuilder summary = new StringBuilder();
+        for (String groupId : FavoriteGroups.GROUP_IDS) {
+            java.util.List<Channel> channels = groups.get(groupId);
+            if (store != null) {
+                store.setListPref(FavoriteGroups.prefKey(
+                        activeSourceId(), groupId),
+                        FavoriteGroups.keysOf(channels));
+            }
+            if (summary.length() > 0) summary.append(" · ");
+            summary.append(FavoriteGroups.labelOf(groupId))
+                    .append(" : ").append(channels.size());
+        }
+        if (announce) {
+            Toast.makeText(this, "Groupes HD générés — "
+                    + summary + " (HD/FHD strict dans le nom,"
+                    + " SD et 4K exclus ; favoris manuels"
+                    + " intacts)", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showFavoriteGroupsDialog() {
+        if (live.isEmpty()) {
+            showErrorDialog("Groupes favoris HD",
+                    "Aucune chaîne chargée pour l'instant :"
+                    + " connecte une source d'abord.");
+            return;
+        }
+        // Première ouverture : génération immédiate depuis
+        // le catalogue actif (aucun réseau).
+        boolean anyGenerated = false;
+        for (String groupId : FavoriteGroups.GROUP_IDS) {
+            if (store != null && !store.listPref(
+                    FavoriteGroups.prefKey(activeSourceId(),
+                            groupId)).isEmpty()) {
+                anyGenerated = true;
+            }
+        }
+        if (!anyGenerated) regenerateFavoriteGroups(false);
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        for (String groupId : FavoriteGroups.GROUP_IDS) {
+            final String gid = groupId;
+            int count = favoriteGroupChannels(gid).size();
+            labels.add("★ " + FavoriteGroups.labelOf(gid)
+                    + " — " + count + " chaîne(s) : voir");
+            actions.add(() -> showFavoriteGroupList(gid));
+            labels.add("➕ Tout ajouter aux favoris : "
+                    + FavoriteGroups.labelOf(gid)
+                    + " (" + count + ")");
+            actions.add(() -> addFavoriteGroupToFavorites(gid));
+        }
+        labels.add("↻ Régénérer les 3 groupes depuis le"
+                + " catalogue");
+        actions.add(() -> {
+            regenerateFavoriteGroups(true);
+            showFavoriteGroupsDialog();
+        });
+        labels.add("Effacer les groupes (favoris manuels"
+                + " conservés)");
+        actions.add(() -> {
+            for (String groupId : FavoriteGroups.GROUP_IDS) {
+                if (store != null) {
+                    store.setListPref(FavoriteGroups.prefKey(
+                            activeSourceId(), groupId),
+                            new ArrayList<>());
+                }
+            }
+            Toast.makeText(this, "Groupes effacés ; tes"
+                    + " favoris manuels sont conservés.",
+                    Toast.LENGTH_LONG).show();
+        });
+        labels.add("Règles HD strict");
+        actions.add(() -> showErrorDialog("Groupes HD strict",
+                "France HD / Belgique HD / Sport HD, depuis"
+                + " le catalogue de la source active.\n\n"
+                + "• Qualité dans le NOM de la chaîne : HD,"
+                + " FHD, Full HD ou 1080 seulement.\n"
+                + "• SD exclu même si la catégorie dit HD ;"
+                + " 4K/UHD/2160 exclus (HD strictement).\n"
+                + "• France/Belgique/Sport d'après la"
+                + " catégorie ou le nom (FR/BE/Sport…).\n"
+                + "• Groupes persistés par source,"
+                + " régénération sans doublons, ajout en"
+                + " masse sans jamais retirer un favori"
+                + " manuel."));
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Groupes favoris HD (source active)")
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void showFavoriteGroupList(String groupId) {
+        java.util.List<Channel> channels =
+                favoriteGroupChannels(groupId);
+        if (channels.isEmpty()) {
+            showErrorDialog(FavoriteGroups.labelOf(groupId),
+                    "Aucune chaîne HD stricte trouvée dans ce"
+                    + " groupe pour la source active (nom sans"
+                    + " HD/FHD/1080, ou SD/4K). Régénère après"
+                    + " une actualisation du catalogue si ta"
+                    + " source a changé.");
+            return;
+        }
+        String[] labels = new String[channels.size()];
+        for (int i = 0; i < channels.size(); i++) {
+            Channel c = channels.get(i);
+            labels[i] = (store != null && store.isFavorite(c)
+                    ? "★ " : "☆ ") + c.name
+                    + (c.group == null || c.group.isEmpty()
+                            ? "" : "  •  " + c.group);
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle(FavoriteGroups.labelOf(groupId)
+                        + " — " + channels.size() + " chaîne(s)")
+                .setItems(labels, (d, which) ->
+                        openChannel1641(channels.get(which)))
+                .setPositiveButton("Tout ajouter aux favoris",
+                        (d, w) -> addFavoriteGroupToFavorites(
+                                groupId))
+                .setNegativeButton("Fermer", null));
+    }
+
+    private void addFavoriteGroupToFavorites(String groupId) {
+        java.util.List<Channel> channels =
+                favoriteGroupChannels(groupId);
+        int added = store == null ? 0
+                : store.addFavoritesBulk(channels);
+        if (adapter != null) adapter.notifyDataSetChanged();
+        updatePreviewFavoriteButton();
+        Toast.makeText(this, "★ "
+                + FavoriteGroups.labelOf(groupId) + " : "
+                + added + " favori(s) ajouté(s), "
+                + (channels.size() - added)
+                + " déjà favori(s). Aucun favori manuel"
+                + " retiré.", Toast.LENGTH_LONG).show();
+    }
+
+    // ---- Tuner DVB-T USB / entrées TV système ----
+
+    private void showDvbDialog() {
+        // Entrées TV système (Android TV Input Framework).
+        java.util.List<android.media.tv.TvInputInfo> inputs =
+                new ArrayList<>();
+        boolean tunerPresent = false;
+        boolean passthroughPresent = false;
+        try {
+            android.media.tv.TvInputManager manager =
+                    (android.media.tv.TvInputManager)
+                            getSystemService(
+                                    android.content.Context
+                                            .TV_INPUT_SERVICE);
+            if (manager != null) {
+                java.util.List<android.media.tv.TvInputInfo> list =
+                        manager.getTvInputList();
+                if (list != null) inputs.addAll(list);
+            }
+        } catch (Throwable ignored) {
+            // Service absent (smartphone) : verdict honnête.
+        }
+        for (android.media.tv.TvInputInfo info : inputs) {
+            try {
+                if (info.getType() == DvbTuner.TYPE_TUNER) {
+                    tunerPresent = true;
+                }
+                if (info.isPassthroughInput()) {
+                    passthroughPresent = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // Périphériques USB (détection seulement, aucun
+        // numéro de série lu, aucune permission demandée).
+        java.util.List<String> usbLabels = new ArrayList<>();
+        int knownUsb = 0;
+        int otherUsb = 0;
+        try {
+            android.hardware.usb.UsbManager usb =
+                    (android.hardware.usb.UsbManager)
+                            getSystemService(
+                                    android.content.Context
+                                            .USB_SERVICE);
+            if (usb != null && usb.getDeviceList() != null) {
+                for (android.hardware.usb.UsbDevice device
+                        : usb.getDeviceList().values()) {
+                    String known = DvbTuner.knownUsbTunerName(
+                            device.getVendorId(),
+                            device.getProductId());
+                    if (!known.isEmpty()) {
+                        knownUsb++;
+                        usbLabels.add("📡 " + known + " ("
+                                + DvbTuner.usbIdLabel(
+                                        device.getVendorId(),
+                                        device.getProductId())
+                                + ")");
+                    } else {
+                        otherUsb++;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        DvbTuner.Verdict verdict = DvbTuner.verdict(
+                tunerPresent, passthroughPresent,
+                knownUsb, otherUsb);
+        StringBuilder message = new StringBuilder();
+        switch (verdict) {
+            case TUNER_INPUT_PRESENT:
+                message.append("Une entrée tuner système est"
+                        + " présente sur cet appareil : elle"
+                        + " peut être ouverte ci-dessous"
+                        + " (lecture par le système/fabricant,"
+                        + " pas par Donbonbon TV).");
+                break;
+            case USB_KNOWN_NO_DRIVER:
+                message.append("Stick DVB-T USB reconnu, mais"
+                        + " aucune entrée TV système ne le"
+                        + " pilote : Android ne fournit pas de"
+                        + " pilote DVB-T générique aux"
+                        + " applications, Donbonbon TV ne peut"
+                        + " donc pas lire ce tuner directement."
+                        + " Il faudrait le pilote/app du"
+                        + " fabricant du boîtier ou du stick,"
+                        + " qui exposerait une entrée TV"
+                        + " système ; elle apparaîtra alors"
+                        + " ici et sera lançable.");
+                break;
+            case PASSTHROUGH_ONLY:
+                message.append("Entrées TV système présentes"
+                        + " (HDMI/passthrough), mais aucun tuner"
+                        + " DVB-T : ce modèle ne semble pas"
+                        + " équipé TNT, ou le stick USB n'est"
+                        + " pas piloté par le système.");
+                break;
+            case USB_UNKNOWN:
+                message.append("Périphérique(s) USB présent(s)"
+                        + " mais aucun tuner DVB-T connu ni"
+                        + " entrée TV système : lecture TNT"
+                        + " impossible depuis Donbonbon TV sur"
+                        + " ce modèle en l'état.");
+                break;
+            default:
+                message.append("Aucun tuner DVB-T ni entrée TV"
+                        + " système détectés : ce modèle ne"
+                        + " semble pas équipé TNT. Brancher un"
+                        + " stick USB ne suffit pas sans pilote"
+                        + " du fabricant exposant une entrée"
+                        + " TV système.");
+                break;
+        }
+        if (!usbLabels.isEmpty()) {
+            message.append("\n\nUSB détecté :");
+            for (String label : usbLabels) {
+                message.append("\n").append(label);
+            }
+        }
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        for (android.media.tv.TvInputInfo info : inputs) {
+            final android.media.tv.TvInputInfo input = info;
+            String label;
+            try {
+                CharSequence name = input.loadLabel(this);
+                label = (name == null ? "Entrée TV"
+                        : name.toString())
+                        + " — " + DvbTuner.inputTypeLabel(
+                                input.getType())
+                        + (input.isPassthroughInput()
+                                ? " (passthrough)" : "");
+            } catch (Throwable e) {
+                label = "Entrée TV — "
+                        + DvbTuner.inputTypeLabel(input.getType());
+            }
+            labels.add("▶ Ouvrir : " + label);
+            actions.add(() -> launchTvInput1642(input));
+        }
+        if (labels.isEmpty()) {
+            labels.add("Aucune entrée TV système à ouvrir");
+            actions.add(() -> Toast.makeText(this,
+                    "Aucune entrée TV système sur cet appareil",
+                    Toast.LENGTH_LONG).show());
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeLabel(message.toString(), 15, TEXT));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Tuner DVB-T USB / entrées TV")
+                .setView(scroll)
+                .setNegativeButton("Fermer", null)
+                .create();
+        Button firstInputButton = null;
+        for (int i = 0; i < labels.size(); i++) {
+            final int which = i;
+            Button b = makeButton(labels.get(i));
+            if (firstInputButton == null) firstInputButton = b;
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            b.setOnClickListener(v -> {
+                dialog.dismiss();
+                actions.get(which).run();
+            });
+            box.addView(b);
+        }
+        dialog.show();
+        prepareDialogButtons(dialog, firstInputButton);
+    }
+
+    /** Lance une entrée TV système quand Android le permet. */
+    private void launchTvInput1642(
+            android.media.tv.TvInputInfo info) {
+        try {
+            if (info.isPassthroughInput()) {
+                Intent intent = new Intent(Intent.ACTION_VIEW,
+                        android.media.tv.TvContract
+                                .buildChannelUriForPassthroughInput(
+                                        info.getId()));
+                startActivity(intent);
+                return;
+            }
+            Intent setup = info.createSetupIntent();
+            if (setup != null) {
+                startActivity(setup);
+                return;
+            }
+            // Tuner sans écran de réglage exposé : ouverture
+            // via le sélecteur d'entrées du système si présent.
+            Intent view = new Intent(Intent.ACTION_VIEW,
+                    android.media.tv.TvContract
+                            .buildChannelsUriForInput(info.getId()));
+            startActivity(view);
+        } catch (Throwable e) {
+            showErrorDialog("Entrée TV",
+                    "Le système refuse d'ouvrir cette entrée"
+                    + " depuis Donbonbon TV. Ouvre-la depuis"
+                    + " le menu Entrées/Source de la"
+                    + " télécommande du boîtier ou de la TV.");
+        }
+    }
+
+    // ---- Grille EPG 2D chaînes × heures ----
+
+    private java.util.List<Channel> guideChannels1642() {
+        java.util.List<Channel> channels = new ArrayList<>();
+        for (Channel c : live) {
+            if (TvFeatures.isHidden(c.group, hiddenGroups())) {
+                continue;
+            }
+            if ("direct".equals(tab) && !category.isEmpty()
+                    && !category.equals(
+                            c.group == null ? "" : c.group.trim())) {
+                continue;
+            }
+            channels.add(c);
+        }
+        if (channels.isEmpty()) channels = new ArrayList<>(live);
+        return channels;
+    }
+
+    private String gridTimeLabel(long ms) {
+        int offset = store == null ? 0
+                : store.intPref("epg_offset_min", 0);
+        return new java.text.SimpleDateFormat("HH:mm",
+                java.util.Locale.FRENCH).format(
+                new java.util.Date(
+                        TvFeatures.shiftedMs(ms, offset)));
+    }
+
+    /**
+     * Grille 2D fenêtrée : 12 chaînes/page, fenêtre 4 h,
+     * cellules proportionnelles focusables D-pad
+     * (gauche/droite programme, haut/bas chaîne), OK =
+     * action programme existante (direct/catchup/rappel).
+     * Aucun chargement complet, aucun réseau, aucune image.
+     */
+    private void showGuideGridDialog() {
+        checkWatchlistReminders();
+        if (live.isEmpty()) {
+            showErrorDialog("Guide TV",
+                    "Aucune chaîne chargée pour l'instant.");
+            return;
+        }
+        java.util.List<Channel> channels = guideChannels1642();
+        int focusIndex = previewChannel == null ? 0
+                : Math.max(0, channels.indexOf(previewChannel));
+        if (guideGridPage < 0) {
+            guideGridPage = EpgGrid.pageOfIndex(focusIndex);
+        }
+        int[] page = EpgGrid.pageWindow(channels.size(),
+                guideGridPage);
+        guideGridPage = page[2];
+        long now = System.currentTimeMillis();
+        long windowStart = EpgGrid.windowStartMs(now,
+                guideGridShiftSlots);
+        final int pxPerMinute = 3;
+        final int channelWidthDp = 150;
+        final int timelineWidthDp = 240 * pxPerMinute;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        // Barre d'actions grille (D-pad/tactile).
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button prevChannels = makeButton("◀ Chaînes");
+        prevChannels.setEnabled(page[2] > 0);
+        Button nextChannels = makeButton("Chaînes ▶");
+        nextChannels.setEnabled(page[2] < page[3]);
+        Button earlier = makeButton("−2 h");
+        Button nowButton = makeButton("Maintenant");
+        Button later = makeButton("+2 h");
+        Button nowNextButton = makeButton("Maintenant/suivant");
+        Button offsetButton = makeButton("Décalage…");
+        actions.addView(prevChannels);
+        actions.addView(nextChannels);
+        actions.addView(earlier);
+        actions.addView(nowButton);
+        actions.addView(later);
+        actions.addView(nowNextButton);
+        actions.addView(offsetButton);
+        HorizontalScrollView actionsScroll =
+                new HorizontalScrollView(this);
+        actionsScroll.setFocusable(false);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        actionsScroll.addView(actions);
+        root.addView(actionsScroll);
+
+        HorizontalScrollView hScroll = new HorizontalScrollView(this);
+        hScroll.setFocusable(false);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        hScroll.addView(grid);
+        ScrollView vScroll = new ScrollView(this);
+        vScroll.setFocusable(false);
+        vScroll.addView(hScroll);
+        int gridHeightDp = Math.max(220, Math.min(430,
+                getResources().getConfiguration().screenHeightDp
+                        - 190));
+        root.addView(vScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(gridHeightDp)));
+
+        // En-tête heures.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        TextView corner = makeLabel("Chaîne \\ Heure", 13, MUTED);
+        corner.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(channelWidthDp), dp(36)));
+        header.addView(corner);
+        FrameLayout headerTimeline = new FrameLayout(this);
+        headerTimeline.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(timelineWidthDp), dp(36)));
+        for (int slot = 0; slot < EpgGrid.slotCount(); slot++) {
+            long slotMs = windowStart + slot * EpgGrid.SLOT_MS;
+            TextView label = makeLabel(gridTimeLabel(slotMs),
+                    13, AMBER);
+            FrameLayout.LayoutParams lp =
+                    new FrameLayout.LayoutParams(
+                            dp(30 * pxPerMinute), dp(36));
+            lp.leftMargin = dp(slot * 30 * pxPerMinute);
+            label.setLayoutParams(lp);
+            headerTimeline.addView(label);
+        }
+        header.addView(headerTimeline);
+        grid.addView(header);
+
+        java.util.List<Button> channelButtons = new ArrayList<>();
+        java.util.List<java.util.List<Button>> rowCells =
+                new ArrayList<>();
+        for (int i = page[0]; i < page[1]; i++) {
+            Channel channel = channels.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            Button channelButton = makeButton(
+                    (isChannelLocked(channel) ? "🔒 " : "")
+                            + channel.name);
+            channelButton.setId(View.generateViewId());
+            channelButton.setTextSize(14);
+            channelButton.setSingleLine(true);
+            channelButton.setEllipsize(
+                    android.text.TextUtils.TruncateAt.END);
+            channelButton.setLayoutParams(
+                    new LinearLayout.LayoutParams(
+                            dp(channelWidthDp), dp(54)));
+            channelButton.setContentDescription(
+                    "Guide de la chaîne " + channel.name);
+            channelButton.setOnClickListener(
+                    v -> showChannelGuide(channel));
+            row.addView(channelButton);
+            channelButtons.add(channelButton);
+
+            FrameLayout timeline = new FrameLayout(this);
+            timeline.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(timelineWidthDp), dp(54)));
+            java.util.List<EpgGrid.Cell> cells = EpgGrid.cells(
+                    epg == null ? null
+                            : epg.programmes(channel.tvgId),
+                    windowStart);
+            java.util.List<Button> cellButtons = new ArrayList<>();
+            if (cells.isEmpty()) {
+                TextView empty = makeLabel(
+                        "Guide indisponible pour cette chaîne",
+                        13, MUTED);
+                empty.setLayoutParams(new FrameLayout.LayoutParams(
+                        dp(timelineWidthDp), dp(54)));
+                timeline.addView(empty);
+            }
+            for (EpgGrid.Cell cell : cells) {
+                Epg.Programme programme = cell.programme;
+                TvFeatures.ProgrammeState state =
+                        TvFeatures.programmeState(programme.start,
+                                programme.stop, now);
+                String icon = state
+                        == TvFeatures.ProgrammeState.CURRENT
+                        ? "▶ " : state
+                                == TvFeatures.ProgrammeState.PAST
+                                ? "↺ " : "🔔 ";
+                Button cellButton = makeButton(icon
+                        + gridTimeLabel(programme.start)
+                        + " " + programme.title);
+                cellButton.setId(View.generateViewId());
+                cellButton.setTextSize(13);
+                cellButton.setSingleLine(true);
+                cellButton.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                cellButton.setGravity(Gravity.START
+                        | Gravity.CENTER_VERTICAL);
+                cellButton.setContentDescription(
+                        programme.title + ", "
+                        + programmeTimeLabel(programme)
+                        + ", " + channel.name);
+                int widthDp = Math.max(54,
+                        cell.widthMinutes() * pxPerMinute - 4);
+                FrameLayout.LayoutParams lp =
+                        new FrameLayout.LayoutParams(
+                                dp(widthDp), dp(50));
+                lp.leftMargin = dp(cell.offsetMinutes(windowStart)
+                        * pxPerMinute + 2);
+                lp.topMargin = dp(2);
+                cellButton.setLayoutParams(lp);
+                // Programme en cours distinct, focus visible
+                // via le style bouton standard au focus.
+                if (state == TvFeatures.ProgrammeState.CURRENT) {
+                    styleTopBarButton(cellButton, true);
+                    cellButton.setOnFocusChangeListener(
+                            (v, hasFocus) -> styleTopBarButton(
+                                    cellButton, true));
+                }
+                cellButton.setOnClickListener(v ->
+                        onGuideProgramme(channel, programme));
+                timeline.addView(cellButton);
+                cellButtons.add(cellButton);
+            }
+            rowCells.add(cellButtons);
+            row.addView(timeline);
+            grid.addView(row);
+        }
+
+        // Navigation D-pad explicite 2D, bornée.
+        for (int r = 0; r < channelButtons.size(); r++) {
+            Button channelButton = channelButtons.get(r);
+            java.util.List<Button> cells = rowCells.get(r);
+            Button upChannel = channelButtons.get(
+                    Math.max(0, r - 1));
+            Button downChannel = channelButtons.get(Math.min(
+                    channelButtons.size() - 1, r + 1));
+            channelButton.setNextFocusUpId(r == 0
+                    ? nowButton.getId() : upChannel.getId());
+            channelButton.setNextFocusDownId(downChannel.getId());
+            channelButton.setNextFocusLeftId(channelButton.getId());
+            channelButton.setNextFocusRightId(cells.isEmpty()
+                    ? channelButton.getId() : cells.get(0).getId());
+            for (int c = 0; c < cells.size(); c++) {
+                Button cell = cells.get(c);
+                cell.setNextFocusLeftId(c == 0
+                        ? channelButton.getId()
+                        : cells.get(c - 1).getId());
+                cell.setNextFocusRightId(
+                        cells.get(Math.min(cells.size() - 1,
+                                c + 1)).getId());
+                java.util.List<Button> upRow = rowCells.get(
+                        Math.max(0, r - 1));
+                java.util.List<Button> downRow = rowCells.get(
+                        Math.min(rowCells.size() - 1, r + 1));
+                cell.setNextFocusUpId(r == 0 ? nowButton.getId()
+                        : upRow.isEmpty()
+                                ? channelButtons.get(r - 1).getId()
+                                : upRow.get(Math.min(c,
+                                        upRow.size() - 1)).getId());
+                cell.setNextFocusDownId(downRow.isEmpty()
+                        ? channelButtons.get(Math.min(
+                                channelButtons.size() - 1,
+                                r + 1)).getId()
+                        : downRow.get(Math.min(c,
+                                downRow.size() - 1)).getId());
+            }
+        }
+        for (Button b : new Button[]{prevChannels, nextChannels,
+                earlier, nowButton, later, nowNextButton,
+                offsetButton}) {
+            b.setId(View.generateViewId());
+            if (!channelButtons.isEmpty()) {
+                b.setNextFocusDownId(
+                        channelButtons.get(0).getId());
+            }
+        }
+
+        String title = "Guide TV — grille "
+                + gridTimeLabel(windowStart) + "–"
+                + gridTimeLabel(windowStart + EpgGrid.WINDOW_MS)
+                + " · chaînes " + (page[0] + 1) + "–" + page[1]
+                + " / " + channels.size()
+                + (epg == null || epg.isEmpty()
+                        ? " (guide non chargé)" : "");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(root)
+                .setNegativeButton("Fermer", (d, w) -> {
+                    guideGridPage = -1;
+                    guideGridShiftSlots = 0;
+                })
+                .create();
+        prevChannels.setOnClickListener(v -> {
+            guideGridPage = Math.max(0, page[2] - 1);
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        nextChannels.setOnClickListener(v -> {
+            guideGridPage = Math.min(page[3], page[2] + 1);
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        earlier.setOnClickListener(v -> {
+            guideGridShiftSlots = Math.max(
+                    EpgGrid.MIN_SHIFT_SLOTS,
+                    guideGridShiftSlots - 4);
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        later.setOnClickListener(v -> {
+            guideGridShiftSlots = Math.min(
+                    EpgGrid.MAX_SHIFT_SLOTS,
+                    guideGridShiftSlots + 4);
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        nowButton.setOnClickListener(v -> {
+            guideGridShiftSlots = 0;
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        nowNextButton.setOnClickListener(v -> {
+            dialog.dismiss();
+            showGuideNowNextDialog();
+        });
+        offsetButton.setOnClickListener(v -> {
+            dialog.dismiss();
+            showEpgOffsetDialog();
+        });
+        dialog.show();
+        prepareDialogButtons(dialog, null);
+        // Focus initial : chaîne en aperçu de la page, sinon
+        // première chaîne. Jamais de souris requise.
+        Button initial = channelButtons.isEmpty() ? nowButton
+                : channelButtons.get(Math.max(0, Math.min(
+                        channelButtons.size() - 1,
+                        focusIndex - page[0])));
+        initial.requestFocus();
+        initial.post(initial::requestFocus);
+    }
+
     private void showSettingsDialog() {
         // 1.6.41 : réglages TV type MyTVOnline, tous locaux,
         // aucun réseau, aucune reconnexion déclenchée ici.
@@ -4490,8 +5755,18 @@ public class MainActivity extends Activity {
             refreshList();
             showSettingsDialog();
         });
-        labels.add("Guide TV (grille des programmes)");
+        labels.add("Guide TV (grille 2D chaînes × heures)");
         actions.add(this::showGuideDialog);
+        labels.add("Guide maintenant / suivant");
+        actions.add(this::showGuideNowNextDialog);
+        labels.add("Groupes favoris HD (France / Belgique / Sport)");
+        actions.add(this::showFavoriteGroupsDialog);
+        labels.add("Touche Favori télécommande (apprendre / diagnostic)");
+        actions.add(this::showFavoriteKeyDialog);
+        labels.add("Tuner DVB-T USB / entrées TV système");
+        actions.add(this::showDvbDialog);
+        labels.add("Arrêter / redémarrer l'application");
+        actions.add(this::showAppControlDialog);
         labels.add("Recherche universelle (chaînes/films/séries/programmes)");
         actions.add(this::showUniversalSearchDialog);
         labels.add("Chaîne précédente / historique de zapping");
@@ -4550,6 +5825,20 @@ public class MainActivity extends Activity {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            noteUserInteraction();
+            // Récupération sans redémarrer le boîtier : Menu
+            // ouvre toujours arrêt/redémarrage de l'APP, même
+            // pendant un chargement bloquant ou après veille.
+            int recoveryCode = event.getKeyCode();
+            if ((recoveryCode == KeyEvent.KEYCODE_MENU
+                    || recoveryCode == KeyEvent.KEYCODE_SETTINGS)
+                    && event.getRepeatCount() == 0
+                    && loadGate.isBlocking()) {
+                showAppControlDialog();
+                return true;
+            }
+        }
         if (loadGate.isBlocking()) {
             View focused = getCurrentFocus();
             int code = event.getKeyCode();
@@ -4630,6 +5919,10 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+        // 1.6.42 : apprentissage touche Favori, appui long
+        // alimentation, étoile Direct D-pad, appui long OK,
+        // journal sanitisé des touches inconnues.
+        if (handleRemoteKeys1642(event)) return true;
         // Menu latéral ouvert (1.6.23) : piège D-pad/OK/Retour
         // avant la vue au focus, même si elle est derrière le
         // menu. Fermé : touche Menu ouvre ici aussi, sans
@@ -4668,6 +5961,9 @@ public class MainActivity extends Activity {
      *  (1.6.12) qui doivent rester touchables. */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            noteUserInteraction();
+        }
         if (!loadGate.touchAllowed()
                 && (loadingOverlay == null
                         || loadingOverlay.getVisibility()
@@ -5963,10 +7259,11 @@ public class MainActivity extends Activity {
     }
 
     private boolean isFavoriteKey(int keyCode) {
-        return keyCode == KeyEvent.KEYCODE_BOOKMARK
-                || keyCode == KeyEvent.KEYCODE_STAR
-                || keyCode == KeyEvent.KEYCODE_PROG_YELLOW
-                || keyCode == KeyEvent.KEYCODE_F;
+        // 1.6.42 : codes documentés larges + code appris
+        // (touche Favori Formuler non standard).
+        int learned = store == null ? 0
+                : store.intPref("favorite_key_code", 0);
+        return RemoteKeys.isFavoriteKey(keyCode, learned);
     }
 
     private boolean isCatalogTab() {
@@ -5994,21 +7291,11 @@ public class MainActivity extends Activity {
     }
 
     private String sortValueAt(int pos) {
-        switch (pos) {
-            case 1: return CatalogFilter.SORT_YEAR_DESC;
-            case 2: return CatalogFilter.SORT_YEAR_ASC;
-            case 3: return CatalogFilter.SORT_ALPHA;
-            case 4: return CatalogFilter.SORT_RATING;
-            default: return CatalogFilter.SORT_RECENT;
-        }
+        return CatalogFilter.sortValueAt(pos);
     }
 
     private int sortPosition(String sort) {
-        if (CatalogFilter.SORT_YEAR_DESC.equals(sort)) return 1;
-        if (CatalogFilter.SORT_YEAR_ASC.equals(sort)) return 2;
-        if (CatalogFilter.SORT_ALPHA.equals(sort)) return 3;
-        if (CatalogFilter.SORT_RATING.equals(sort)) return 4;
-        return 0;
+        return CatalogFilter.sortPosition(sort);
     }
 
     private ArrayAdapter<String> makeSpinnerAdapter(List<String> items) {
@@ -6071,11 +7358,16 @@ public class MainActivity extends Activity {
     }
 
     private void updateCatalogControlsInternal() {
-        if (catalogFiltersLayout == null
-                || loadGate.isBlocking()) return;
+        if (catalogFiltersLayout == null) return;
         boolean catalog = isCatalogTab();
+        // Tri/année visibles dès l'onglet Films/Séries,
+        // même pendant un chargement (overlay par-dessus) :
+        // avant, un retour anticipé pouvait laisser le
+        // contrôle masqué après déblocage.
+        catalogFiltersLayout.setVisibility(
+                catalog ? View.VISIBLE : View.GONE);
+        if (loadGate.isBlocking()) return;
         updateFavoritesFilterButton();
-        catalogFiltersLayout.setVisibility(catalog ? View.VISIBLE : View.GONE);
         if (searchField != null) {
             searchField.setHint("films".equals(tab)
                     ? "Rechercher un film…"
@@ -9153,7 +10445,8 @@ public class MainActivity extends Activity {
         PlaylistHolder.index = 0;
         store.addRecent(playable);
         cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /**
@@ -10201,7 +11494,8 @@ public class MainActivity extends Activity {
         PlaylistHolder.index = 0;
         store.addRecent(target, seriesChannel);
         cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /** Épisodes d'une série : regroupés localement, Xtream à la demande. */
@@ -11158,7 +12452,8 @@ public class MainActivity extends Activity {
         PlaylistHolder.index = pos;
         store.addRecent(ep, seriesChannel);
         cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     private String episodeBeginningLabel(Channel seriesChannel) {
@@ -11179,7 +12474,8 @@ public class MainActivity extends Activity {
         PlaylistHolder.index = 0;
         store.addRecent(chosen, seriesChannel);
         cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /**
@@ -11351,7 +12647,8 @@ public class MainActivity extends Activity {
             PlaylistHolder.channels = single;
         PlaylistHolder.index = 0;
         cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     /**
@@ -13737,6 +15034,7 @@ public class MainActivity extends Activity {
             skeletonOnNextCatalogList = false;
             showCatalogSkeleton(req.tab);
         }
+        scheduleListWatchdog(req, listCacheKey);
         executeListIo(() -> {
             ListResult result;
             try {
@@ -13773,6 +15071,47 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Watchdog calcul de liste (anti-blocage 1.6.42) :
+     *  filtre/tri/rangées figés > 15 s = génération abandonnée
+     *  (les calculs vérifient l'annulation par tranches, le
+     *  fil de liste se libère), écran déjà construit conservé
+     *  tel quel, un seul réessai borné par clé/minute. Jamais
+     *  de reconnexion ni de rescan catalogue. */
+    private void scheduleListWatchdog(ListRequest req,
+                                      String cacheKey) {
+        final int generation = req.generation;
+        final String key = cacheKey == null
+                ? req.tab + "|" + req.category + "|" + req.query
+                : cacheKey;
+        loadWatchdogHandler.postDelayed(() -> {
+            if (generation != listGeneration.get()
+                    || generation == lastAppliedListGeneration
+                    || loadGate.isBlocking()
+                    || !activityResumed) {
+                return;
+            }
+            journalCatalog("liste-watchdog abandon generation="
+                    + generation + " onglet=" + req.tab);
+            listGeneration.incrementAndGet();
+            long now = System.currentTimeMillis();
+            if (key.equals(listWatchdogRetriedKey)
+                    && now - listWatchdogRetriedAtMs < 60_000L) {
+                return;
+            }
+            listWatchdogRetriedKey = key;
+            listWatchdogRetriedAtMs = now;
+            // Réessai unique différé : l'ancien calcul annulé
+            // libère le fil, le nouveau repart du cache liste
+            // ou recalcule borné, position conservée.
+            loadWatchdogHandler.postDelayed(() -> {
+                if (activityResumed
+                        && !loadGate.isBlocking()) {
+                    refreshList();
+                }
+            }, 500L);
+        }, IdleCatalogPolicy.LIST_WATCHDOG_MS);
+    }
+
     /** Empreinte favoris/récents pour la clé de cache liste :
      *  taille + dates d'ajout (tout ajout/retrait la change). */
     private static long entriesStamp(
@@ -13790,6 +15129,7 @@ public class MainActivity extends Activity {
      *  section + barres placeholder, remplacé par les vraies
      *  rangées dès le calcul terminé. Aucun focus volé. */
     private void showCatalogSkeleton(String forTab) {
+        catalogUiBuilt = false;
         if (catalogRowsLayout == null) return;
         try {
             catalogRowsLayout.removeAllViews();
@@ -13927,8 +15267,10 @@ public class MainActivity extends Activity {
                             req.channelIndex, req.seriesSnapshot,
                             req.source), req.tab),
                     req.singleTitle, req.maxSpecial,
-                    req.maxCategory, req.maxSingle);
-            if (cancelled.getAsBoolean()) return null;
+                    req.maxCategory, req.maxSingle, req.sort,
+                    cancelled);
+            if (result.rows == null
+                    || cancelled.getAsBoolean()) return null;
         }
         // Libellés calculés ici (comptages Internet Archive
         // inclus : plus de balayage catalogue sur l'UI).
@@ -14028,6 +15370,7 @@ public class MainActivity extends Activity {
 
     /** Application UI du résultat (dernière génération). */
     private void applyListResult(ListRequest req, ListResult result) {
+        lastAppliedListGeneration = req.generation;
         displayed = result.displayed;
         lastFilteredTotal = result.total;
         updateFavoritesFilterButton();
@@ -14176,6 +15519,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Interaction : un écart >= 5 min marque la session
+     *  possiblement périmée pour la prochaine ouverture
+     *  chaîne (aperçu/socket fournisseur), sans rien lancer. */
+    private void noteUserInteraction() {
+        long now = System.currentTimeMillis();
+        if (IdleCatalogPolicy.longIdleBeforeOpen(
+                lastInteractionMs, 0, now)) {
+            longIdlePending = true;
+        }
+        lastInteractionMs = now;
+    }
+
+    /** Prépare une ouverture chaîne propre après longue
+     *  inactivité : aperçu fermé et libéré (socket/session
+     *  périmés), images en file annulées, catalogue/EPG en
+     *  cours annulés, sockets HTTP restants fermés. Ensuite
+     *  un seul essai borné côté lecteur, 1 connexion. */
+    private boolean prepareFreshChannelOpen(Channel channel) {
+        boolean fresh = longIdlePending && channel != null
+                && !channel.vod && !channel.series;
+        PlaylistHolder.freshSingleAttempt = fresh;
+        if (!fresh) return false;
+        longIdlePending = false;
+        stopPreview();
+        if (previewPlayer != null) {
+            try {
+                previewPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            previewPlayer = null;
+            previewListener = null;
+            if (previewView != null) previewView.setPlayer(null);
+        }
+        cancelQueuedPosterRequests();
+        cancelCatalogLoadForPlayback();
+        int closed = Net.closeAllOpen();
+        journalCatalog("ouverture-chaine-apres-inactivite"
+                + " sockets_fermes=" + closed);
+        return true;
+    }
+
     private void playAt(int pos) {
         try {
             playAtInternal(pos);
@@ -14196,6 +15580,7 @@ public class MainActivity extends Activity {
         // pas de reconnexion). Sinon l'aperçu s'arrête d'abord :
         // une seule connexion flux à la fois.
         boolean handoff = "direct".equals(tab) && previewPlayer != null
+                && !longIdlePending
                 && chosen.key().equals(previewStartedKey);
         if (!handoff) stopPreview();
         if (Library.isSeriesContainer(chosen) || chosen.vod) {
@@ -14256,6 +15641,11 @@ public class MainActivity extends Activity {
     }
 
     private void launchAt(int pos, Channel chosen, boolean handoff) {
+        // Aucun empilement d'ouvertures (double OK, zap
+        // pendant transition) : une seule à la fois.
+        if (playerLaunchInFlight) return;
+        playerLaunchInFlight = true;
+        if (longIdlePending) handoff = false;
         Toast.makeText(this, "Ouverture de " + chosen.name + "…",
                 Toast.LENGTH_SHORT).show();
         PlaylistHolder.parentChannel = null;
@@ -14286,8 +15676,11 @@ public class MainActivity extends Activity {
             previewChannel = null;
             previewStartedKey = "";
         }
-        cancelCatalogLoadForPlayback();
-        startActivity(new Intent(this, PlayerActivity.class));
+        if (!prepareFreshChannelOpen(chosen)) {
+            cancelCatalogLoadForPlayback();
+        }
+        playerReturnPending = true;
+            startActivity(new Intent(this, PlayerActivity.class));
     }
 
     // ------------------------------------- Aperçu Direct (refonte)
@@ -14336,9 +15729,15 @@ public class MainActivity extends Activity {
         boolean compactCatalog = catalog && metrics.compact
                 && !isPhoneLayout();
         if (tabsLayout != null) {
-            // Boîtier/TV : menu latéral télécommande, onglets masqués.
-            tabsLayout.setVisibility(isWideLayout()
-                    ? View.GONE : View.VISIBLE);
+            // Boîtier/TV : menu latéral télécommande, onglets
+            // masqués. Smartphone (1.6.42) : barre basse seule
+            // — avant, ce code réaffichait les onglets haut
+            // sur téléphone portrait (doublon haut/bas), et
+            // applyPhoneChrome ne corrigeait pas (chromeKey
+            // inchangée = retour anticipé).
+            tabsLayout.setVisibility(PhoneLayout.showTopTabs(
+                    isPhoneLayout(), isWideLayout())
+                    ? View.VISIBLE : View.GONE);
         }
         if (headerLayout != null) {
             headerLayout.setVisibility(compactCatalog
@@ -14603,6 +16002,8 @@ public class MainActivity extends Activity {
                 public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY
                             && previewChannel != null) {
+                        // Aperçu frais prouvé : session non périmée.
+                        longIdlePending = false;
                         previewStatus.setText("Aperçu — OK/clic sur "
                                 + "l'aperçu pour le plein écran");
                     }
@@ -14938,7 +16339,8 @@ public class MainActivity extends Activity {
                         activeSourceId()))),
                 catalogTypeOnly(catalogRecents()),
                 singleTitle, posterPolicy.maxSpecial,
-                posterPolicy.maxCategory, posterPolicy.maxSingle);
+                posterPolicy.maxCategory, posterPolicy.maxSingle,
+                currentSort());
         builtCatalogCards = 0;
         catalogRowHeightPx = estimatedCatalogRowHeightPx();
         lastCatalogWindowFirst = -1;
@@ -15047,6 +16449,8 @@ public class MainActivity extends Activity {
                 && catalogCardByKey.containsKey(catalogFocusedKey)) {
             catalogCardByKey.get(catalogFocusedKey).requestFocus();
         }
+        catalogUiBuilt = true;
+        catalogUiKey = currentCatalogUiKey();
         // Premier affichage : uniquement les affiches visibles.
         if (catalogScroll != null) {
             catalogScroll.post(this::syncCatalogRowWindow);
@@ -15653,7 +17057,8 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePosterScan() {
-        if (posterScanScheduled) return;
+        // Anti-blocage (1.6.42) : aucun scan hors premier plan.
+        if (!activityResumed || posterScanScheduled) return;
         posterScanScheduled = true;
         posterHandler.postDelayed(() -> {
             posterScanScheduled = false;
@@ -15668,6 +17073,7 @@ public class MainActivity extends Activity {
     /** Re-scan différé coalescé (réessais affiches) :
      *  un seul en attente, le plus tôt gagne. */
     private void schedulePosterRetry(long delayMs) {
+        if (!activityResumed) return;
         long at = System.currentTimeMillis()
                 + Math.max(250L, delayMs);
         if (posterRetryScheduledAt > 0
@@ -15680,7 +17086,8 @@ public class MainActivity extends Activity {
     }
 
     private void requestVisiblePosters() {
-        if (loadGate.isBlocking()) return;
+        if (!activityResumed || loadGate.isBlocking()) return;
+        pruneStaleImageRequests();
         if (catalogScroll == null || catalogLayout == null
                 || catalogLayout.getVisibility() != View.VISIBLE) return;
         int viewportW = catalogScroll.getWidth();
@@ -15691,12 +17098,22 @@ public class MainActivity extends Activity {
         }
         int scrollY = catalogScroll.getScrollY();
         int marginY = dp(posterPolicy.verticalMarginDp);
+        // Anti-blocage (1.6.42) : géométrie calculée seulement
+        // pour les rangées visibles ± 1 (et focus ± 1) ; les
+        // cartes construites plus loin ne coûtent rien au scan.
+        int[] scanRows = IdleCatalogPolicy.posterScanRowRange(
+                catalogRowStates.size(),
+                catalogRowHeightPx > 0 ? catalogRowHeightPx
+                        : estimatedCatalogRowHeightPx(),
+                scrollY, viewportH, catalogFocusedRow);
         // Annulation hors écran : demandes encore en file seulement
         // (un téléchargement commencé finit dans le cache).
         for (PosterSlot slot : posterSlots) {
             if (!slot.requested || slot.loaded) continue;
-            if (!slotNearViewport(slot, viewportW, viewportH,
-                    scrollY, marginY)) {
+            if (slot.rowIndex < scanRows[0]
+                    || slot.rowIndex > scanRows[1]
+                    || !slotNearViewport(slot, viewportW,
+                            viewportH, scrollY, marginY)) {
                 cancelPosterRequest(slot);
             }
         }
@@ -15706,6 +17123,8 @@ public class MainActivity extends Activity {
         java.util.List<PosterSlot> marginSlots =
                 new java.util.ArrayList<>();
         for (PosterSlot slot : posterSlots) {
+            if (slot.rowIndex < scanRows[0]
+                    || slot.rowIndex > scanRows[1]) continue;
             if (slot.requested || slot.loaded) continue;
             if (slot.normalizedUrl == null) {
                 slot.normalizedUrl = normalizeImageUrl(
@@ -15731,7 +17150,46 @@ public class MainActivity extends Activity {
                         PosterPolicy.PRIORITY_MARGIN);
             }
         } else if (!marginSlots.isEmpty()) {
-            schedulePosterRetry(400L);
+            // Filet de sécurité borné (1.6.42) : la fin d'une
+            // visible relance le scan immédiatement, pas de
+            // boucle de re-scan à 400 ms écran inactif.
+            schedulePosterRetry(IdleCatalogPolicy
+                    .marginRetryDelayMs(
+                            oldestVisiblePosterAgeMs()));
+        }
+    }
+
+    /** Âge de la plus ancienne affiche visible/focus en cours. */
+    private long oldestVisiblePosterAgeMs() {
+        long now = System.currentTimeMillis();
+        long oldest = 0;
+        for (ImageRequest r : imageInFlight.values()) {
+            if (r.priority < PosterPolicy.PRIORITY_MARGIN
+                    && r.startedAtMs > 0) {
+                oldest = Math.max(oldest, now - r.startedAtMs);
+            }
+        }
+        return oldest;
+    }
+
+    /** Watchdog images (1.6.42) : requête commencée zombie
+     *  (> 35 s, délais réseau dépassés) abandonnée, cartes
+     *  réarmées ; sa fin tardive sera ignorée (identité). */
+    private void pruneStaleImageRequests() {
+        long now = System.currentTimeMillis();
+        for (ImageRequest request
+                : new ArrayList<>(imageInFlight.values())) {
+            if (!IdleCatalogPolicy.imageRequestStale(
+                    request.started, request.startedAtMs, now)) {
+                continue;
+            }
+            request.cancelled = true;
+            imageInFlight.remove(request.cacheKey);
+            for (PosterSlot slot : request.slots) {
+                slot.requested = false;
+                slot.loaded = false;
+            }
+            journalCatalog("affiche-watchdog abandon");
         }
     }
 
@@ -16315,10 +17773,23 @@ public class MainActivity extends Activity {
                 sub.setVisibility(View.VISIBLE);
             }
             boolean fav = c.isFavoriteable() && store.isFavorite(c);
+            // 1.6.42 : étoile au focus D-pad explicite
+            // (Droite depuis la liste) : fond accent + contour
+            // blanc, OK bascule sans lancer la lecture. La
+            // ligne garde son clic (correctif 1.1.1 respecté :
+            // aucun descendant focusable dans la ListView).
+            boolean starFocused = pos == directStarFocusPos
+                    && "direct".equals(tab);
+            star.setBackground(starFocused
+                    ? panelBackground(ACCENT, ACCENT, TEXT, 3, 999)
+                    : null);
             star.setText(fav ? "★" : "☆");
             star.setVisibility(c.isFavoriteable()
                     ? View.VISIBLE : View.INVISIBLE);
-            star.setTextColor(fav ? ACCENT : MUTED);
+            star.setTextColor(starFocused ? INK
+                    : fav ? ACCENT : MUTED);
+            star.setTypeface(starFocused
+                    ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             star.setGravity(Gravity.CENTER);
             star.setMinWidth(dp(48));
             star.setMinHeight(dp(48));
@@ -16411,6 +17882,7 @@ public class MainActivity extends Activity {
         final List<ImageView> targets = new ArrayList<>();
         final List<PosterSlot> slots = new ArrayList<>();
         volatile boolean started;
+        volatile long startedAtMs;
         volatile boolean cancelled;
         /** Différée (pause réseau marge) : pas un échec. */
         volatile boolean deferred;
@@ -16443,6 +17915,7 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             started = true;
+            startedAtMs = System.currentTimeMillis();
             Bitmap bmp = null;
             try {
                 bmp = fetchAndDecode(this);
@@ -16493,9 +17966,11 @@ public class MainActivity extends Activity {
             if (slot != null) slot.loaded = true;
             return;
         }
-        if (loadGate.isBlocking()) {
-            // Aucune affiche/logo pendant le chargement : la carte
-            // redemandera après déblocage.
+        if (loadGate.isBlocking()
+                || (slot != null && !activityResumed)) {
+            // Aucune affiche/logo pendant le chargement ni
+            // hors premier plan : la carte redemandera les
+            // visibles au retour (anti-blocage 1.6.42).
             if (slot != null) slot.requested = false;
             return;
         }
@@ -16576,6 +18051,11 @@ public class MainActivity extends Activity {
     }
 
     private void finishImageRequest(ImageRequest request, Bitmap bmp) {
+        // Fin tardive d'un zombie abandonné par le watchdog :
+        // ignorée, elle ne touche ni cartes ni file.
+        if (imageInFlight.get(request.cacheKey) != request) {
+            return;
+        }
         imageInFlight.remove(request.cacheKey);
         long finished = posterFinished.incrementAndGet();
         if (bmp == null && request.deferred) {
@@ -16643,6 +18123,10 @@ public class MainActivity extends Activity {
             heroPoster.setImageBitmap(bmp);
         }
         if (finished % 25 == 0) journalPosterStats();
+        // Une visible vient de finir : les affiches de marge
+        // en attente partent tout de suite (scan coalescé),
+        // sans boucle de re-scan périodique (1.6.42).
+        schedulePosterScan();
     }
 
     /** Journal affiches sanitisé : compteurs/raisons, file,

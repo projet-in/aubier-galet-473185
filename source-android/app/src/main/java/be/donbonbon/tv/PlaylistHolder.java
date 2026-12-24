@@ -22,6 +22,11 @@ public final class PlaylistHolder {
      *  jamais Intent/journal) : résolution create_link
      *  Stalker au zapping dans le lecteur (1.6.36). */
     public static Source source;
+    /** Ouverture Direct après longue inactivité (1.6.42) :
+     *  session périmée fermée côté liste, lecteur = 1 seul
+     *  essai borné (12 s), aucun relance/repli automatique,
+     *  erreur claire + retour liste. Consommé par le lecteur. */
+    public static boolean freshSingleAttempt;
 
     private PlaylistHolder() {}
 }

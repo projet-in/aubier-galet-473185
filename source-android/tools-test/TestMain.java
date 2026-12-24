@@ -41,6 +41,12 @@ import be.donbonbon.tv.XtreamUrls;
 import be.donbonbon.tv.FluidityPolicy;
 import be.donbonbon.tv.CatalogPosition;
 import be.donbonbon.tv.TvFeatures;
+import be.donbonbon.tv.RemoteKeys;
+import be.donbonbon.tv.EpgGrid;
+import be.donbonbon.tv.FavoriteGroups;
+import be.donbonbon.tv.PlayerWatchdog;
+import be.donbonbon.tv.DvbTuner;
+import be.donbonbon.tv.IdleCatalogPolicy;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -86,6 +92,7 @@ public class TestMain {
         testPreviewPolicy();
         testPhoneLayout();
         testPosterPolicy();
+        testIdleCatalogAntiFreeze1642();
         testCatalogLoadProgress();
         testCatalogLoadGate();
         testCatalogFetch();
@@ -129,6 +136,7 @@ public class TestMain {
         testConnexionCache1635();
         testFluidite1636();
         testAffichesPosition1637();
+        test1642();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -637,9 +645,11 @@ public class TestMain {
                 "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
         String xtream = java.nio.file.Files.readString(java.nio.file.Path.of(
                 "app/src/main/java/be/donbonbon/tv/XtreamClient.java"));
-        check("UI catalogue: tri derniers ajouts par défaut",
-                main.contains("Tri : Derniers ajouts")
-                        && main.contains("CatalogFilter.SORT_RECENT"));
+        check("UI catalogue: tri sortie récente par défaut (1.6.42)",
+                main.contains("CatalogFilter.SORT_LABELS")
+                        && main.contains("CatalogFilter.SORT_DEFAULT")
+                        && CatalogFilter.SORT_LABELS[0]
+                                .contains("Sortie récente"));
         check("UI catalogue: filtre année + sans année",
                 main.contains("Année : Toutes")
                         && main.contains("Année : Sans année"));
@@ -1638,35 +1648,33 @@ public class TestMain {
         List<CatalogRows.Row> rows = CatalogRows.build(displayed,
                 java.util.Arrays.asList(c), java.util.Arrays.asList(b),
                 null);
-        check("Rangées 1.6.31: Ajoutés récemment, catégories, "
-                        + "Favoris/Récents, fourre-tout supprimé",
+        check("Rangées 1.6.42: Récents, Favoris, Ajoutés récemment, "
+                        + "catégories, fourre-tout supprimé",
                 rows.size() == 5
-                        && rows.get(0).title.equals(
+                        && rows.get(0).title.equals("Récents")
+                        && rows.get(1).title.equals("Favoris")
+                        && rows.get(2).title.equals(
                                 "Ajoutés récemment")
-                        && rows.get(1).title.equals("Action")
-                        && rows.get(2).title.equals("Drame")
-                        && rows.get(3).title.equals("Favoris")
-                        && rows.get(4).title.equals("Récents"));
-        check("Rangées: récents triés par date d'ajout décroissante",
-                rows.get(0).items.size() == 3
-                        && rows.get(0).items.get(0) == b
-                        && rows.get(0).items.get(1) == c
-                        && rows.get(0).items.get(2) == a);
+                        && rows.get(3).title.equals("Action")
+                        && rows.get(4).title.equals("Drame"));
+        check("Rangées: ajoutés triés par date d'ajout décroissante",
+                rows.get(2).items.size() == 3
+                        && rows.get(2).items.get(0) == b
+                        && rows.get(2).items.get(1) == c
+                        && rows.get(2).items.get(2) == a);
         check("Rangées: catégorie dans l'ordre d'affichage",
-                rows.get(1).items.size() == 2
-                        && rows.get(1).items.get(0) == a
-                        && rows.get(1).items.get(1) == b);
+                rows.get(3).items.size() == 2
+                        && rows.get(3).items.get(0) == a
+                        && rows.get(3).items.get(1) == b);
 
         // Favori hors liste affichée : exclu de la rangée.
         Channel hors = film("Hors", "Action", 0);
         List<CatalogRows.Row> rows2 = CatalogRows.build(displayed,
                 java.util.Arrays.asList(hors, a), null, null);
-        check("Rangées: favoris restreints aux éléments affichés",
-                rows2.get(rows2.size() - 1).title.equals("Favoris")
-                        && rows2.get(rows2.size() - 1).items.size()
-                                == 1
-                        && rows2.get(rows2.size() - 1).items.get(0)
-                                == a);
+        check("Rangées: favoris en haut, restreints aux affichés",
+                rows2.get(0).title.equals("Favoris")
+                        && rows2.get(0).items.size() == 1
+                        && rows2.get(0).items.get(0) == a);
 
         // Recherche/catégorie : une seule rangée de résultats.
         List<CatalogRows.Row> single = CatalogRows.build(displayed,
@@ -1815,7 +1823,7 @@ public class TestMain {
                 main.contains("buildBottomNav()")
                         && main.contains("{\"direct\", \"▶\", \"Direct\"}")
                         && main.contains("{\"sources\", \"⚙\", \"Sources\"}")
-                        && main.contains("bottomNavLayout.setVisibility(phone"));
+                        && main.contains("PhoneLayout.showBottomNav(phone)"));
         check("Smartphone: Replay basse masqué si indisponible",
                 main.contains("replayAvailable = any;")
                         && main.contains("bottomReplayButton.setVisibility(replayAvailable"));
@@ -3972,9 +3980,10 @@ public class TestMain {
                         && main.contains("previewFavoriteButton")
                         && main.contains("favoriteButtonLabel(seriesChannel)"));
         check("Favoris UI: touche télécommande Favoris/Jaune/F",
-                main.contains("KEYCODE_BOOKMARK")
-                        && main.contains("KEYCODE_PROG_YELLOW")
-                        && player.contains("KEYCODE_BOOKMARK"));
+                main.contains("RemoteKeys.isFavoriteKey")
+                        && player.contains("isFavoriteKey1642")
+                        && RemoteKeys.isFavoriteKey(174, 0)
+                        && RemoteKeys.isFavoriteKey(185, 0));
         check("Favoris UI: menu latéral Favoris/Récents",
                 main.contains("{\"favoris\", \"★ Favoris\"}")
                         && main.contains("{\"recents\", \"◷ Récents\"}"));
@@ -7057,6 +7066,429 @@ public class TestMain {
                 && main.contains("liveCategories.values()")
                 && player.contains("KEYCODE_LAST_CHANNEL")
                 && player.contains("zapPrevious()"));
+    }
+
+    private static void test1642() throws IOException {
+        // 1) Smartphone : barre basse seule, pas d'onglets haut.
+        check("1.6.42 smartphone: onglets haut masqués, barre basse seule",
+                !PhoneLayout.showTopTabs(true, false)
+                && !PhoneLayout.showTopTabs(true, true)
+                && PhoneLayout.showBottomNav(true)
+                && !PhoneLayout.showBottomNav(false)
+                && PhoneLayout.showTopTabs(false, false)
+                && !PhoneLayout.showTopTabs(false, true));
+        // 2) Grille EPG 2D fenêtrée/paginée.
+        long now = 1_800_000_000_000L;
+        long start = EpgGrid.windowStartMs(now, 0);
+        check("1.6.42 grille EPG: fenêtre 4h créneaux 30min bornée",
+                EpgGrid.slotCount() == 8
+                && start <= now && now < start + EpgGrid.WINDOW_MS
+                && EpgGrid.windowStartMs(now, 9999)
+                        - start == EpgGrid.MAX_SHIFT_SLOTS
+                                * EpgGrid.SLOT_MS);
+        int[] page = EpgGrid.pageWindow(500, 3);
+        check("1.6.42 grille EPG: page 12 chaînes bornée",
+                page[1] - page[0] == EpgGrid.ROWS_PER_PAGE
+                && EpgGrid.pageWindow(500, 999)[2]
+                        == EpgGrid.pageWindow(500, 999)[3]
+                && EpgGrid.pageOfIndex(25) == 2);
+        Epg.Programme p1 = new Epg.Programme();
+        p1.start = start - 1800_000L;
+        p1.stop = start + 1800_000L;
+        p1.title = "En cours";
+        Epg.Programme p2 = new Epg.Programme();
+        p2.start = start + 1800_000L;
+        p2.stop = start + 5400_000L;
+        p2.title = "Suivant";
+        Epg.Programme p3 = new Epg.Programme();
+        p3.start = start + EpgGrid.WINDOW_MS + 3600_000L;
+        p3.stop = p3.start + 3600_000L;
+        p3.title = "Hors fenêtre";
+        java.util.List<EpgGrid.Cell> cells = EpgGrid.cells(
+                java.util.Arrays.asList(p2, p3, p1), start);
+        check("1.6.42 grille EPG: cellules triées rognées, hors fenêtre exclu",
+                cells.size() == 2
+                && "En cours".equals(cells.get(0).programme.title)
+                && cells.get(0).clipStartMs == start
+                && cells.get(0).widthMinutes() == 30
+                && cells.get(1).offsetMinutes(start) == 30);
+        // 3) Tuner DVB-T honnête.
+        check("1.6.42 DVB-T: verdicts honnêtes + sticks connus",
+                DvbTuner.verdict(true, false, 0, 0)
+                        == DvbTuner.Verdict.TUNER_INPUT_PRESENT
+                && DvbTuner.verdict(false, false, 1, 0)
+                        == DvbTuner.Verdict.USB_KNOWN_NO_DRIVER
+                && DvbTuner.verdict(false, true, 0, 0)
+                        == DvbTuner.Verdict.PASSTHROUGH_ONLY
+                && DvbTuner.verdict(false, false, 0, 0)
+                        == DvbTuner.Verdict.NOTHING_DETECTED
+                && DvbTuner.knownUsbTunerName(0x0BDA, 0x2838)
+                        .contains("RTL2832U")
+                && DvbTuner.knownUsbTunerName(0x1234, 0x5678)
+                        .isEmpty()
+                && "Tuner (TNT/DVB)".equals(
+                        DvbTuner.inputTypeLabel(0)));
+        // 4) Watchdog anti-blocage borné.
+        PlayerWatchdog.Tracker tracker =
+                new PlayerWatchdog.Tracker();
+        long t0 = 1_000_000L;
+        check("1.6.42 watchdog: chargement normal sans action",
+                tracker.observe(t0, PlayerWatchdog.State.BUFFERING,
+                        true, false, 0, true, true)
+                        == PlayerWatchdog.Action.NONE
+                && tracker.observe(t0 + 5000,
+                        PlayerWatchdog.State.BUFFERING,
+                        true, false, 0, true, true)
+                        == PlayerWatchdog.Action.NONE);
+        check("1.6.42 watchdog: blocage -> relance même flux",
+                tracker.observe(
+                        t0 + PlayerWatchdog.BUFFERING_TIMEOUT_MS,
+                        PlayerWatchdog.State.BUFFERING,
+                        true, false, 0, true, true)
+                        == PlayerWatchdog.Action.RELAUNCH_SAME);
+        check("1.6.42 watchdog: blocage persistant -> repli variante",
+                tracker.observe(
+                        t0 + 2 * PlayerWatchdog.BUFFERING_TIMEOUT_MS,
+                        PlayerWatchdog.State.BUFFERING,
+                        true, false, 0, true, true)
+                        == PlayerWatchdog.Action.TRY_FALLBACK);
+        check("1.6.42 watchdog: borné -> erreur claire, pas de boucle",
+                tracker.observe(
+                        t0 + 3 * PlayerWatchdog.BUFFERING_TIMEOUT_MS,
+                        PlayerWatchdog.State.BUFFERING,
+                        true, false, 0, true, true)
+                        == PlayerWatchdog.Action.SHOW_ERROR
+                && tracker.recoveries()
+                        == PlayerWatchdog.MAX_RECOVERIES);
+        PlayerWatchdog.Tracker frozen =
+                new PlayerWatchdog.Tracker();
+        frozen.observe(t0, PlayerWatchdog.State.READY,
+                true, true, 60_000, true, false);
+        check("1.6.42 watchdog: image figée détectée, pause ignorée",
+                frozen.observe(
+                        t0 + PlayerWatchdog.FROZEN_TIMEOUT_MS + 1000,
+                        PlayerWatchdog.State.READY,
+                        true, true, 60_000, true, false)
+                        == PlayerWatchdog.Action.RELAUNCH_SAME
+                && frozen.observe(t0 + 60_000,
+                        PlayerWatchdog.State.READY,
+                        false, false, 60_000, true, false)
+                        == PlayerWatchdog.Action.NONE);
+        // 5) Flèches Direct = navigation, zap Chaîne +/- seul.
+        check("1.6.42 Direct: flèches navigation, zap chaîne +/- seul",
+                RemoteKeys.arrowAction(false)
+                        == RemoteKeys.ArrowAction.NAVIGATE_SCREEN
+                && RemoteKeys.arrowAction(true)
+                        == RemoteKeys.ArrowAction.SEEK
+                && RemoteKeys.channelZapDelta(166) == 1
+                && RemoteKeys.channelZapDelta(167) == -1
+                && RemoteKeys.channelZapDelta(21) == 0
+                && RemoteKeys.channelZapDelta(22) == 0
+                && RemoteKeys.channelZapDelta(87) == 0
+                && RemoteKeys.channelZapDelta(88) == 0);
+        // 6/7) Touche favori large + apprise + journal inconnu.
+        check("1.6.42 favori: codes larges + appris, navigation protégée",
+                RemoteKeys.isFavoriteKey(174, 0)
+                && RemoteKeys.isFavoriteKey(17, 0)
+                && RemoteKeys.isFavoriteKey(155, 0)
+                && RemoteKeys.isFavoriteKey(185, 0)
+                && RemoteKeys.isFavoriteKey(34, 0)
+                && RemoteKeys.isFavoriteKey(999, 999)
+                && !RemoteKeys.isFavoriteKey(999, 0)
+                && !RemoteKeys.isLearnable(4)
+                && !RemoteKeys.isLearnable(23)
+                && !RemoteKeys.isLearnable(21)
+                && RemoteKeys.isLearnable(999)
+                && !RemoteKeys.isKnownKey(999)
+                && RemoteKeys.isKnownKey(174)
+                && RemoteKeys.unknownKeyLogLine(999, 123)
+                        .equals("touche-inconnue code=999 scan=123")
+                && RemoteKeys.isPowerKey(26)
+                && RemoteKeys.isLongPress(1000, 1700,
+                        RemoteKeys.LONG_OK_MS));
+        // 8) Groupes favoris HD strict.
+        check("1.6.42 HD strict: nom HD/FHD/1080, SD/4K exclus",
+                FavoriteGroups.isStrictHdName("[FR] TF1 HD")
+                && FavoriteGroups.isStrictHdName("Eurosport 1 FHD")
+                && FavoriteGroups.isStrictHdName("Chaîne 1080p")
+                && FavoriteGroups.isStrictHdName("TF1HD")
+                && !FavoriteGroups.isStrictHdName("France 2 SD")
+                && !FavoriteGroups.isStrictHdName("TF1 4K")
+                && !FavoriteGroups.isStrictHdName("TF1 UHD")
+                && !FavoriteGroups.isStrictHdName("TF1")
+                && !FavoriteGroups.isStrictHdName("Chaîne HD SD"));
+        java.util.List<Channel> live = new java.util.ArrayList<>();
+        String[][] defs = {
+                {"[FR] TF1 HD", "France"},
+                {"France 2 SD", "[FR] HD"},
+                {"TF1 4K", "France"},
+                {"[BE] RTBF La Une HD", "Belgique"},
+                {"Eurosport 1 FHD", "Sport"},
+                {"beIN Sports 1 HD", "[FR] Sport"},
+        };
+        for (int i = 0; i < defs.length; i++) {
+            Channel c = new Channel(defs[i][0],
+                    "https://exemple.invalid/live/" + i + ".ts",
+                    "", defs[i][1], "");
+            c.sourceId = "source-test";
+            live.add(c);
+        }
+        // Doublon exact de la première (même URL).
+        Channel dup = new Channel("[FR] TF1 HD",
+                "https://exemple.invalid/live/0.ts",
+                "", "France", "");
+        dup.sourceId = "source-test";
+        live.add(dup);
+        Channel film = new Channel("[FR] Film HD",
+                "https://exemple.invalid/film.mp4",
+                "", "France", "");
+        film.vod = true;
+        film.sourceId = "source-test";
+        live.add(film);
+        java.util.Map<String, java.util.List<Channel>> groups =
+                FavoriteGroups.generate(live);
+        check("1.6.42 groupes HD: France/Belgique/Sport, dédoublonnés",
+                groups.get(FavoriteGroups.FRANCE_HD).size() == 2
+                && groups.get(FavoriteGroups.BELGIQUE_HD)
+                        .size() == 1
+                && groups.get(FavoriteGroups.SPORT_HD).size() == 2
+                && FavoriteGroups.keysOf(
+                        groups.get(FavoriteGroups.FRANCE_HD))
+                        .size() == 2
+                && FavoriteGroups.prefKey("source-test",
+                        FavoriteGroups.FRANCE_HD)
+                        .startsWith("favgroup_")
+                && !FavoriteGroups.prefKey("source-test",
+                        FavoriteGroups.FRANCE_HD)
+                        .contains("source-test"));
+        // Tri Films/Séries restauré + défaut dernier sorti.
+        Channel oldFilm = film("Ancien", "Action", 9000);
+        oldFilm.releaseYear = 2020;
+        Channel newFilm = film("Nouveau", "Action", 1000);
+        newFilm.releaseYear = 2025;
+        Channel sameYearNewer = film("Même année récent",
+                "Drame", 5000);
+        sameYearNewer.releaseYear = 2025;
+        Channel noYear = film("Sans année", "Drame", 9999);
+        java.util.List<Channel> sortedRelease =
+                CatalogFilter.filterAndSort(
+                        java.util.Arrays.asList(oldFilm, noYear,
+                                newFilm, sameYearNewer),
+                        "", "", CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_DEFAULT, false);
+        check("1.6.42 tri défaut: sortie récente, repli ajout sans année",
+                CatalogFilter.SORT_DEFAULT.equals(
+                        CatalogFilter.SORT_RELEASE_DESC)
+                && sortedRelease.get(0) == sameYearNewer
+                && sortedRelease.get(1) == newFilm
+                && sortedRelease.get(2) == oldFilm
+                && sortedRelease.get(3) == noYear);
+        java.util.List<Channel> sortedOldest =
+                CatalogFilter.filterAndSort(
+                        java.util.Arrays.asList(oldFilm, newFilm,
+                                sameYearNewer),
+                        "", "", CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_OLDEST, false);
+        java.util.List<Channel> sortedYearAsc =
+                CatalogFilter.filterAndSort(
+                        java.util.Arrays.asList(newFilm, oldFilm),
+                        "", "", CatalogFilter.YEAR_ALL,
+                        CatalogFilter.SORT_YEAR_ASC, false);
+        check("1.6.42 tri: ajout ancien + année ancienne/récente",
+                sortedOldest.get(0) == newFilm
+                && sortedOldest.get(2) == oldFilm
+                && sortedYearAsc.get(0) == oldFilm
+                && CatalogFilter.SORT_LABELS.length == 7
+                && CatalogFilter.SORT_LABELS[0]
+                        .contains("Sortie récente")
+                && CatalogFilter.sortPosition(
+                        CatalogFilter.SORT_DEFAULT) == 0
+                && CatalogFilter.sortValueAt(2)
+                        .equals(CatalogFilter.SORT_OLDEST)
+                && CatalogFilter.isKnownSort(
+                        CatalogFilter.SORT_YEAR_DESC));
+        // Catégories par défaut : dernier sorti d'abord dans
+        // chaque rangée, rangée Derniers sortis pré-triée.
+        java.util.List<CatalogRows.Row> releaseRows =
+                CatalogRows.build(sortedRelease, null, null, null,
+                        20, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        CatalogFilter.SORT_DEFAULT);
+        check("1.6.42 catégories: Derniers sortis + ordre par rangée",
+                releaseRows.get(0).title.equals("Derniers sortis")
+                && releaseRows.get(0).items.get(0)
+                        == sameYearNewer
+                && releaseRows.stream().anyMatch(r ->
+                        r.title.equals("Action")
+                                && r.items.get(0) == newFilm
+                                && r.items.get(1) == oldFilm));
+        java.util.List<CatalogRows.Row> topRows =
+                CatalogRows.build(sortedRelease,
+                        java.util.Arrays.asList(oldFilm),
+                        java.util.Arrays.asList(newFilm), null,
+                        20, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        CatalogFilter.SORT_DEFAULT);
+        java.util.List<CatalogRows.Row> noTopRows =
+                CatalogRows.build(sortedRelease,
+                        java.util.Collections.emptyList(),
+                        java.util.Collections.emptyList(), null,
+                        20, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        CatalogFilter.SORT_DEFAULT);
+        check("1.6.42 rangées haut: Récents puis Favoris, vides omises",
+                topRows.get(0).title.equals("Récents")
+                && topRows.get(1).title.equals("Favoris")
+                && topRows.get(2).title.equals("Derniers sortis")
+                && noTopRows.get(0).title.equals("Derniers sortis")
+                && noTopRows.stream().noneMatch(r ->
+                        r.title.equals("Récents")
+                                || r.title.equals("Favoris")));
+        int[] tvWidths = PhoneLayout.catalogFilterWidthsDp(
+                960, false, true);
+        int tvTotal = 0;
+        for (int w : tvWidths) tvTotal += w;
+        int[] phoneWidths = PhoneLayout.catalogFilterWidthsDp(
+                360, true, false);
+        check("1.6.42 tri visible: largeurs boîtier bornées, smartphone pleine largeur",
+                tvTotal <= 960 - 16
+                && tvWidths[3] >= 180 && tvWidths[4] >= 110
+                && phoneWidths[3] >= 150
+                && phoneWidths[3] + phoneWidths[4] <= 360);
+        // Structure UI 1.6.42.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        check("Structure 1.6.42: grille/groupes/DVB/étoile/menu arrêt",
+                main.contains("showGuideGridDialog()")
+                && main.contains("showGuideNowNextDialog()")
+                && main.contains("showFavoriteGroupsDialog()")
+                && main.contains("showDvbDialog()")
+                && main.contains("learnFavoriteKey")
+                && main.contains("directStarFocusPos")
+                && main.contains("PhoneLayout.showTopTabs(")
+                && main.contains("showAppControlDialog()")
+                && player.contains("PlayerWatchdog")
+                && player.contains("moveScreenFocus1642(")
+                && player.contains("showPlayerMenuDialog()")
+                && player.contains("RemoteKeys.channelZapDelta")
+                && !player.contains(
+                        "case KeyEvent.KEYCODE_MEDIA_NEXT")
+                && main.contains("CatalogFilter.SORT_LABELS")
+                && main.contains("sort_release_default_1642")
+                && main.contains("catalogFilterWidthsDp("));
+    }
+
+
+    /** Anti-blocage catalogue Films/Séries inactif (1.6.42). */
+    private static void testIdleCatalogAntiFreeze1642()
+            throws IOException {
+        // Reprise après inactivité : écran construit à jour =
+        // aucune reconstruction, Films comme Séries.
+        check("anti-freeze reprise catalogue construit: pas de rebuild",
+                !IdleCatalogPolicy.resumeNeedsRefresh(
+                        true, true, false, false));
+        check("anti-freeze reprise: rebuild si paramètres/favoris/lecteur",
+                IdleCatalogPolicy.resumeNeedsRefresh(
+                        true, false, false, false)
+                && IdleCatalogPolicy.resumeNeedsRefresh(
+                        true, true, true, false)
+                && IdleCatalogPolicy.resumeNeedsRefresh(
+                        true, true, false, true));
+        check("anti-freeze reprise Direct: aperçu seul sauf données",
+                !IdleCatalogPolicy.resumeNeedsRefresh(
+                        false, false, false, false)
+                && IdleCatalogPolicy.resumeNeedsRefresh(
+                        false, false, true, false));
+        // Marge affiches : jamais de boucle 400 ms.
+        check("anti-freeze marge affiches: délai borné croissant",
+                IdleCatalogPolicy.marginRetryDelayMs(0) >= 1_500L
+                && IdleCatalogPolicy.marginRetryDelayMs(3_000L)
+                        > IdleCatalogPolicy.marginRetryDelayMs(0)
+                && IdleCatalogPolicy.marginRetryDelayMs(999_999L)
+                        == 5_000L);
+        // Watchdogs bornés.
+        check("anti-freeze image zombie > 35 s abandonnée",
+                !IdleCatalogPolicy.imageRequestStale(
+                        true, 1_000L, 30_000L)
+                && IdleCatalogPolicy.imageRequestStale(
+                        true, 1_000L, 40_000L)
+                && !IdleCatalogPolicy.imageRequestStale(
+                        false, 1_000L, 999_999L));
+        check("anti-freeze rappels throttlés 60 s",
+                IdleCatalogPolicy.reminderCheckDue(0, 1_000L)
+                && !IdleCatalogPolicy.reminderCheckDue(
+                        1_000L, 30_000L)
+                && IdleCatalogPolicy.reminderCheckDue(
+                        1_000L, 61_000L));
+        check("anti-freeze réveil HDMI même géométrie: pas de rebuild",
+                IdleCatalogPolicy.sameGeometry(
+                        960, 540, 2, 960, 540, 2)
+                && !IdleCatalogPolicy.sameGeometry(
+                        960, 540, 2, 540, 960, 1)
+                && !IdleCatalogPolicy.sameGeometry(
+                        0, 0, 0, 960, 540, 2));
+        int[] range = IdleCatalogPolicy.posterScanRowRange(
+                100, 300, 3_000, 900, -1);
+        int[] focusRange = IdleCatalogPolicy.posterScanRowRange(
+                100, 300, 3_000, 900, 50);
+        check("anti-freeze scan affiches borné rangées visibles/focus",
+                range[0] == 9 && range[1] == 14
+                && focusRange[0] == 9 && focusRange[1] == 51
+                && IdleCatalogPolicy.posterScanRowRange(
+                        0, 300, 0, 900, -1)[1] == -1);
+        // Rangées annulables : annulé = null, pas de partiel.
+        java.util.List<Channel> many =
+                new java.util.ArrayList<>();
+        for (int i = 0; i < 5_000; i++) {
+            Channel c = new Channel();
+            c.name = "Série " + i;
+            c.group = "Cat " + (i % 20);
+            c.series = true;
+            many.add(c);
+        }
+        check("anti-freeze rangées annulables libèrent le fil liste",
+                CatalogRows.build(many, null, null, null,
+                        20, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        CatalogFilter.SORT_DEFAULT,
+                        () -> true) == null
+                && CatalogRows.build(many, null, null, null,
+                        20, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        CatalogFilter.SORT_DEFAULT,
+                        () -> false) != null);
+        check("anti-freeze ouverture chaîne après longue inactivité",
+                IdleCatalogPolicy.longIdleBeforeOpen(
+                        1_000L, 0, 1_000L
+                                + IdleCatalogPolicy.LONG_IDLE_MS)
+                && !IdleCatalogPolicy.longIdleBeforeOpen(
+                        1_000L, 0, 60_000L)
+                && IdleCatalogPolicy.longIdleBeforeOpen(
+                        0, IdleCatalogPolicy.STALE_PAUSE_MS, 0)
+                && IdleCatalogPolicy.CHANNEL_OPEN_TIMEOUT_MS
+                        == 12_000L);
+        // Branchement MainActivity.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/MainActivity.java"));
+        check("anti-freeze branchement reprise/pause/watchdogs",
+                main.contains("IdleCatalogPolicy.resumeNeedsRefresh(")
+                && main.contains("ensureCatalogFocusAfterResume()")
+                && main.contains("cancelQueuedPosterRequests()")
+                && main.contains("posterHandler.removeCallbacksAndMessages(null)")
+                && main.contains("scheduleListWatchdog(req, listCacheKey)")
+                && main.contains("pruneStaleImageRequests()")
+                && main.contains("marginRetryDelayMs(")
+                && !main.contains("schedulePosterRetry(400L)")
+                && main.contains("prepareFreshChannelOpen(chosen)")
+                && main.contains("Net.closeAllOpen()")
+                && main.contains("playerLaunchInFlight"));
+        String playerSrc = java.nio.file.Files.readString(
+                java.nio.file.Path.of(
+                        "app/src/main/java/be/donbonbon/tv/PlayerActivity.java"));
+        check("anti-freeze lecteur 1 essai borné retour liste",
+                playerSrc.contains("freshSingleAttempt")
+                && playerSrc.contains("CHANNEL_OPEN_TIMEOUT_MS")
+                && playerSrc.contains("errorBackButton"));
     }
 
 }

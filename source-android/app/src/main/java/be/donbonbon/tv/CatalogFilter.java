@@ -15,11 +15,52 @@ import java.util.regex.Pattern;
  */
 public final class CatalogFilter {
 
+    /** Défaut 1.6.42 : dernier sorti d'abord (année/date de
+     *  sortie décroissante, repli date d'ajout si absente),
+     *  dans chaque catégorie/rangée Films/Séries. */
+    public static final String SORT_RELEASE_DESC = "release_desc";
+    /** Date d'ajout récente (anciens « Derniers ajouts »). */
     public static final String SORT_RECENT = "recent";
+    /** Date d'ajout ancienne. */
+    public static final String SORT_OLDEST = "oldest";
     public static final String SORT_YEAR_DESC = "year_desc";
     public static final String SORT_YEAR_ASC = "year_asc";
     public static final String SORT_ALPHA = "alpha";
     public static final String SORT_RATING = "rating";
+    public static final String SORT_DEFAULT = SORT_RELEASE_DESC;
+
+    /** Libellés du contrôle tri, ordre = positions spinner. */
+    public static final String[] SORT_LABELS = {
+            "Tri : Sortie récente (défaut)",
+            "Tri : Ajout récent",
+            "Tri : Ajout ancien",
+            "Tri : Année récente",
+            "Tri : Année ancienne",
+            "Tri : A → Z",
+            "Tri : Note"};
+    private static final String[] SORT_VALUES = {
+            SORT_RELEASE_DESC, SORT_RECENT, SORT_OLDEST,
+            SORT_YEAR_DESC, SORT_YEAR_ASC, SORT_ALPHA,
+            SORT_RATING};
+
+    public static String sortValueAt(int position) {
+        return position < 0 || position >= SORT_VALUES.length
+                ? SORT_DEFAULT : SORT_VALUES[position];
+    }
+
+    public static int sortPosition(String sort) {
+        for (int i = 0; i < SORT_VALUES.length; i++) {
+            if (SORT_VALUES[i].equals(sort)) return i;
+        }
+        return 0;
+    }
+
+    public static boolean isKnownSort(String sort) {
+        for (String value : SORT_VALUES) {
+            if (value.equals(sort)) return true;
+        }
+        return false;
+    }
 
     /** Filtre année : toutes. */
     public static final int YEAR_ALL = 0;
@@ -212,15 +253,30 @@ public final class CatalogFilter {
 
     public static Comparator<Channel> comparator(String sort,
                                                  boolean recentUsesReverseOrder) {
-        String mode = sort == null ? SORT_RECENT : sort;
+        String mode = sort == null ? SORT_DEFAULT : sort;
         return (a, b) -> {
             int result;
             switch (mode) {
+                case SORT_RELEASE_DESC:
+                    result = compareReleaseDesc(a, b);
+                    break;
+                case SORT_OLDEST:
+                    result = compareOldest(a, b,
+                            recentUsesReverseOrder);
+                    break;
                 case SORT_YEAR_DESC:
-                    result = compareKnownIntDesc(a.releaseYear, b.releaseYear);
+                    result = compareKnownIntDesc(
+                            releaseSortYear(a), releaseSortYear(b));
+                    if (result == 0) {
+                        result = compareAddedDesc(a, b);
+                    }
                     break;
                 case SORT_YEAR_ASC:
-                    result = compareKnownIntAsc(a.releaseYear, b.releaseYear);
+                    result = compareKnownIntAsc(
+                            releaseSortYear(a), releaseSortYear(b));
+                    if (result == 0) {
+                        result = compareAddedAsc(a, b);
+                    }
                     break;
                 case SORT_ALPHA:
                     // Nom normalisé en cache (index catalogue),
@@ -233,6 +289,13 @@ public final class CatalogFilter {
                     break;
                 case SORT_RECENT:
                 default:
+                    if (!SORT_RECENT.equals(mode)) {
+                        // Valeur inconnue (ancienne sauvegarde) :
+                        // défaut sortie récente, jamais un tri
+                        // silencieux différent du libellé.
+                        result = compareReleaseDesc(a, b);
+                        break;
+                    }
                     result = compareRecent(a, b, recentUsesReverseOrder);
                     break;
             }
@@ -242,6 +305,66 @@ public final class CatalogFilter {
             if (result != 0) return result;
             return a.normalizedName().compareTo(b.normalizedName());
         };
+    }
+
+    /** Année de sortie effective (série regroupée : fin). */
+    public static int releaseSortYear(Channel c) {
+        if (c == null) return 0;
+        return Math.max(c.releaseYear, c.yearEnd);
+    }
+
+    /**
+     * Dernier sorti d'abord : année/date de sortie
+     * décroissante ; à année égale, ajout le plus récent ;
+     * sortie absente : repli date d'ajout décroissante,
+     * après les sorties connues. Comparateur O(1) sur champs
+     * déjà indexés au catalogue (aucun scan, aucune requête,
+     * aucun prétri supplémentaire : le tri borné/annulable
+     * existant en arrière-plan suffit, rangées catégories
+     * héritent de cet ordre).
+     */
+    private static int compareReleaseDesc(Channel a, Channel b) {
+        int yearA = releaseSortYear(a);
+        int yearB = releaseSortYear(b);
+        if (yearA > 0 && yearB > 0) {
+            int result = Integer.compare(yearB, yearA);
+            return result != 0 ? result : compareAddedDesc(a, b);
+        }
+        if ((yearA > 0) != (yearB > 0)) {
+            return yearA > 0 ? -1 : 1;
+        }
+        return compareAddedDesc(a, b);
+    }
+
+    private static int compareAddedDesc(Channel a, Channel b) {
+        boolean aKnown = a.addedAtMs > 0;
+        boolean bKnown = b.addedAtMs > 0;
+        if (aKnown && bKnown) {
+            return Long.compare(b.addedAtMs, a.addedAtMs);
+        }
+        if (aKnown != bKnown) return aKnown ? -1 : 1;
+        return 0;
+    }
+
+    private static int compareAddedAsc(Channel a, Channel b) {
+        boolean aKnown = a.addedAtMs > 0;
+        boolean bKnown = b.addedAtMs > 0;
+        if (aKnown && bKnown) {
+            return Long.compare(a.addedAtMs, b.addedAtMs);
+        }
+        if (aKnown != bKnown) return aKnown ? -1 : 1;
+        return 0;
+    }
+
+    /** Ajout ancien d'abord ; sans date : ordre catalogue. */
+    private static int compareOldest(Channel a, Channel b,
+                                     boolean reverseOrder) {
+        int result = compareAddedAsc(a, b);
+        if (result != 0) return result;
+        if (a.addedAtMs <= 0 && b.addedAtMs <= 0) {
+            return Integer.compare(a.catalogIndex, b.catalogIndex);
+        }
+        return 0;
     }
 
     private static int compareRecent(Channel a, Channel b,

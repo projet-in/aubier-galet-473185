@@ -6,7 +6,7 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
 **playlist M3U** ou **Xtream Codes**.
 
 - Package : `be.donbonbon.tv`
-- Version : 1.6.41 (versionCode 49)
+- Version : 1.6.42 (versionCode 50)
 - Android minimum : 7.0 (API 24) — cible : Android 15 (API 35)
 - Téléphone, tablette et Android TV (bannière leanback, navigation D-pad/télécommande)
 - Aucun contenu payant, aucun identifiant n'est fourni par
@@ -15,6 +15,74 @@ Lecteur IPTV Android du genre MyTVOnline, en français, **sans publicité**.
   (iptv-org, Free-TV, domaine public) et le catalogue public
   Internet Archive (films et séries classiques / domaine public). Aucun contournement de DRM,
   de protection ou de géo-blocage.
+
+## Nouveauté 1.6.42
+
+- Films/Séries : tri restauré visible et accessible
+  D-pad/tactile (cause : ligne de filtres trop large,
+  tri/année hors écran à droite sur boîtier, défilement
+  horizontal smartphone) — largeurs bornées à l'écran sur
+  boîtier, tri + année pleine largeur empilés sur
+  smartphone. Défaut catégories, dernier sorti d'abord
+  dans chaque catégorie/rangée (sortie récente : année/
+  date de sortie décroissante, repli date d'ajout si
+  sortie absente, rangée « Derniers sortis » pré-triée
+  bornée sans rescan du catalogue) ; contrôle tri :
+  Sortie récente (défaut) / Ajout récent / Ajout ancien /
+  Année récente / Année ancienne / A→Z / Note, plus filtre
+  année de sortie. Migration unique de l'ancien défaut
+  « Derniers ajouts », tri différent conservé, position
+  exacte et index/fluidité existants préservés.
+- Films/Séries : rangées « Récents » puis « Favoris »
+  tout en haut, avant « Derniers sortis » et les
+  catégories (dernier sorti d'abord), seulement si non
+  vides ; fluidité et position exacte (restauration par
+  rangée/item) préservées.
+- Smartphone : doublon d'onglets haut/bas corrigé — barre
+  basse seule sur smartphone (la cause : la mise en page
+  contenu réaffichait les onglets haut en portrait) ;
+  boîtier/TV inchangés.
+- Guide TV : grille EPG 2D chaînes × heures fenêtrée
+  (12 chaînes/page, fenêtre 4 h, cellules proportionnelles,
+  D-pad 2D, −2 h/+2 h/Maintenant, pagination chaînes),
+  guide maintenant/suivant et guide 1 chaîne conservés,
+  catchup/redémarrage si archive fournisseur. Aucun
+  chargement complet, aucun réseau ajouté.
+- Tuner DVB-T USB honnête : entrées TV système listées
+  (Android TV Input Framework) et lançables si présentes
+  (passthrough/réglage système), sticks USB connus détectés
+  et nommés ; sans pilote/entrée système, message clair —
+  Android ne fournit pas de pilote DVB-T générique aux
+  apps, aucune lecture prétendue.
+- Anti-blocage zap Direct boîtier : watchdog lecture
+  (chargement figé 15 s / image gelée 12 s) avec relance
+  bornée du même flux, repli variante .ts/.m3u8, puis
+  erreur claire (Réessayer/Chaîne suivante/Retour liste/
+  Redémarrer l'app) sans redémarrer le boîtier ; ancien
+  flux fermé avant le nouveau, 1 connexion, aucun
+  préchargement voisin. Menu lecteur/réglages : arrêter
+  la lecture, redémarrer l'app proprement, forcer son
+  arrêt ; appui long alimentation si le système l'expose.
+  Éteindre le boîtier reste impossible pour une app
+  (limite Android dite dans l'app).
+- Direct plein écran : flèches gauche/droite = navigation
+  entre les éléments de l'écran, plus jamais zap ; zap
+  uniquement Chaîne +/-, menu ou liste. Films/séries/
+  replay : ±10 s conservés.
+- Favori chaîne Direct à la télécommande sans lecture ni
+  souris : Droite depuis la liste = étoile au focus D-pad
+  (OK bascule, Haut/Bas chaîne, Gauche retour), appui long
+  OK, touche Favori. Codes larges (BOOKMARK/étoile/jaune/
+  F/pavé) + apprentissage de la touche Favori vendeur
+  (Paramètres) et journal sanitisé du code inconnu
+  (diagnostic Formuler, aucune donnée personnelle).
+- Groupes favoris préprogrammés France HD, Belgique HD,
+  Sport HD : génération depuis le catalogue de la source
+  active, HD/FHD/1080 strict dans le nom (SD exclu même
+  si catégorie HD, 4K/UHD exclus), France/Belgique/Sport
+  par catégorie/nom, voir/ajouter tout en masse, groupes
+  persistés par source, régénération sans doublons,
+  favoris manuels jamais écrasés ni retirés.
 
 ## Nouveauté 1.6.41
 

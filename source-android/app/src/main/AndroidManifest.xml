@@ -17,6 +17,11 @@
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
+    <!-- Tuner DVB-T USB (1.6.42) : détection seulement,
+         facultatif, aucune permission USB demandée. -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
 
     <application
         android:allowBackup="false"

@@ -54,6 +54,25 @@ public final class PhoneLayout {
         return !phone;
     }
 
+    /**
+     * Onglets du haut (1.6.42) : jamais sur smartphone —
+     * la barre basse seule y sert de navigation (doublon
+     * haut/bas constaté : updateContentLayout réaffichait
+     * les onglets haut sur téléphone portrait pendant que
+     * la barre basse restait visible). Boîtier/TV large :
+     * menu latéral télécommande, pas d'onglets haut non
+     * plus. Tablette portrait étroite : onglets haut seuls
+     * (pas de barre basse), inchangé.
+     */
+    public static boolean showTopTabs(boolean phone, boolean wide) {
+        return !phone && !wide;
+    }
+
+    /** Barre basse : smartphone uniquement. */
+    public static boolean showBottomNav(boolean phone) {
+        return phone;
+    }
+
     /** Recherche : toujours visible hors smartphone ; repliée par
      *  défaut sur smartphone, sauf recherche en cours (le champ
      *  reste visible tant qu'un texte filtre la liste). */
@@ -95,6 +114,42 @@ public final class PhoneLayout {
     public static int contentPaddingPx(boolean applyInsets,
                                        int basePx, int insetPx) {
         return basePx + (applyInsets ? Math.max(0, insetPx) : 0);
+    }
+
+    /**
+     * Largeurs filtres catalogue (1.6.42, tri restauré
+     * visible) : [recherche, favoris, catégorie, tri, année]
+     * en dp. Boîtier/TV une ligne : total <= écran - 16 dp,
+     * tri et année toujours dans l'écran (avant : recherche
+     * 30 % + catégorie 25 % + tri 22 % + année 15 % + favoris
+     * fixe dépassaient l'écran, tri/année hors champ à
+     * droite dans le défilement horizontal = « disparu »).
+     * Smartphone catalogue : empilé, catégorie pleine
+     * largeur, tri/année côte à côte pleine largeur.
+     */
+    public static int[] catalogFilterWidthsDp(int screenWidthDp,
+                                              boolean phone,
+                                              boolean tvCatalogLine) {
+        int w = Math.max(320, screenWidthDp);
+        if (phone) {
+            int half = Math.max(120, (w - 24) / 2);
+            return new int[]{w - 16, 118, w - 16, half, half};
+        }
+        if (!tvCatalogLine) {
+            return new int[]{w - 24, 128, w - 24,
+                    (w - 24) / 2, (w - 24) / 2};
+        }
+        int[] pct = {23, 11, 21, 23, 14};
+        int[] out = new int[pct.length];
+        int total = 0;
+        for (int i = 0; i < pct.length; i++) {
+            out[i] = Math.max(64, w * pct[i] / 100);
+            total += out[i];
+        }
+        // Marges/padding : rogner la recherche si besoin.
+        int excess = total - (w - 16);
+        if (excess > 0) out[0] = Math.max(96, out[0] - excess);
+        return out;
     }
 
     /** Largeur d'un bouton de la barre basse : padding de la

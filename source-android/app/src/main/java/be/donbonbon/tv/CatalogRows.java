@@ -14,7 +14,13 @@ import java.util.Set;
  *
  * Entrée : la liste déjà filtrée/triée à afficher (recherche, tri,
  * année, catégorie appliqués par l'appelant), plus les favoris et
- * récents du même type. Sortie (1.6.31) : « Ajoutés récemment »,
+ * récents du même type. Défaut 1.6.42 : catégories, dernier
+ * sorti d'abord dans chaque rangée (tri sortie récente de
+ * CatalogFilter, hérité sans retri), rangée spéciale
+ * « Derniers sortis » pré-triée bornée. Ordre 1.6.42 :
+ * « Récents » puis « Favoris » tout en haut (seulement si
+ * non vides), puis rangée date éventuelle, puis
+ * catégories. « Ajoutés récemment » en tri ajout récent,
  * puis une rangée par catégorie, toutes, triées par langue
  * FR > IT > AR > autres (CategoryLanguageSort), puis
  * « Favoris » et « Récents ». La rangée fourre-tout du
@@ -79,6 +85,47 @@ public final class CatalogRows {
                                   String singleRowTitle,
                                   int maxSpecial, int maxCategory,
                                   int maxSingle) {
+        return build(displayed, favorites, recents,
+                singleRowTitle, maxSpecial, maxCategory,
+                maxSingle, null);
+    }
+
+    /**
+     * Variante avec mode de tri (1.6.42). La liste d'entrée
+     * est déjà triée (arrière-plan annulable) : la rangée
+     * spéciale date est simplement la tête bornée de cette
+     * liste — aucun scan ni retri du catalogue entier
+     * (avant : collecte + tri de tous les titres datés à
+     * chaque construction, coûteux Formuler). Les rangées
+     * catégories conservent l'ordre d'entrée : dernier
+     * sorti d'abord par défaut dans chaque catégorie.
+     * sortMode null = ancien comportement (tests/appels
+     * historiques : « Ajoutés récemment » retriée).
+     */
+    public static List<Row> build(List<Channel> displayed,
+                                  List<Channel> favorites,
+                                  List<Channel> recents,
+                                  String singleRowTitle,
+                                  int maxSpecial, int maxCategory,
+                                  int maxSingle, String sortMode) {
+        return build(displayed, favorites, recents,
+                singleRowTitle, maxSpecial, maxCategory,
+                maxSingle, sortMode, null);
+    }
+
+    /** Variante annulable (anti-blocage 1.6.42) : le calcul
+     *  rangées sur gros catalogue vérifie l'annulation par
+     *  tranches ; annulé = null, jamais de résultat partiel
+     *  appliqué, le fil de liste se libère pour la demande
+     *  suivante au lieu de rester figé derrière un zombie. */
+    public static List<Row> build(List<Channel> displayed,
+                                  List<Channel> favorites,
+                                  List<Channel> recents,
+                                  String singleRowTitle,
+                                  int maxSpecial, int maxCategory,
+                                  int maxSingle, String sortMode,
+                                  java.util.function.BooleanSupplier
+                                          cancelled) {
         List<Row> rows = new ArrayList<>();
         if (displayed == null || displayed.isEmpty()) return rows;
         if (singleRowTitle != null) {
@@ -86,18 +133,65 @@ public final class CatalogRows {
                     capped(displayed, maxSingle)));
             return rows;
         }
-        // Ajoutés récemment : seulement si la source donne des dates
-        // et si la rangée apporte quelque chose (au moins 2 titres).
-        List<Channel> dated = new ArrayList<>();
-        for (Channel c : displayed) {
-            if (c.addedAtMs > 0) dated.add(c);
+        // Récents puis Favoris tout en haut (1.6.42),
+        // seulement si non vides, avant rangée date et
+        // catégories. Intersection bornée existante
+        // (maxSpecial), aucun scan supplémentaire : l'ensemble
+        // des clés affichées n'est construit que si favoris
+        // ou récents existent, en arrière-plan. Position
+        // exacte : restauration par titre de rangée + clé
+        // d'item (CatalogPosition), insensible à l'ordre.
+        Set<String> displayedKeys = null;
+        if ((favorites != null && !favorites.isEmpty())
+                || (recents != null && !recents.isEmpty())) {
+            displayedKeys = new HashSet<>();
+            int seenKeys = 0;
+            for (Channel c : displayed) {
+                if (cancelled != null && (++seenKeys & 1023) == 0
+                        && cancelled.getAsBoolean()) return null;
+                displayedKeys.add(c.key());
+            }
         }
-        if (dated.size() >= 2) {
-            dated.sort(Comparator.comparingLong(
-                    (Channel c) -> c.addedAtMs).reversed());
-            rows.add(new Row("Ajoutés récemment",
-                    capped(dated, maxSpecial)));
+        addIntersection(rows, "Récents", recents,
+                displayedKeys, maxSpecial);
+        addIntersection(rows, "Favoris", favorites,
+                displayedKeys, maxSpecial);
+        if (sortMode == null) {
+            // Ancien comportement : Ajoutés récemment retriée.
+            List<Channel> dated = new ArrayList<>();
+            for (Channel c : displayed) {
+                if (c.addedAtMs > 0) dated.add(c);
+            }
+            if (dated.size() >= 2) {
+                dated.sort(Comparator.comparingLong(
+                        (Channel c) -> c.addedAtMs).reversed());
+                rows.add(new Row("Ajoutés récemment",
+                        capped(dated, maxSpecial)));
+            }
+        } else if (CatalogFilter.SORT_RELEASE_DESC
+                .equals(sortMode)) {
+            // Dernier sorti d'abord : tête pré-triée bornée,
+            // aucun scan. Au moins 2 titres pour la rangée.
+            if (displayed.size() >= 2) {
+                rows.add(new Row("Derniers sortis",
+                        capped(displayed, maxSpecial)));
+            }
+        } else if (CatalogFilter.SORT_RECENT.equals(sortMode)) {
+            // Ajout récent : titres datés en tête (tri déjà
+            // fait), lecture bornée à maxSpecial + marge.
+            List<Channel> dated = new ArrayList<>();
+            for (Channel c : displayed) {
+                if (c.addedAtMs <= 0) break;
+                dated.add(c);
+                if (dated.size() >= maxSpecial) break;
+            }
+            if (dated.size() >= 2) {
+                rows.add(new Row("Ajoutés récemment", dated));
+            }
         }
+        // Autres tris (ajout ancien/année/A-Z/note) : pas de
+        // rangée spéciale date, catégories directement —
+        // aucun scan coûteux, le contrôle tri reflète le choix.
         // Rangées par catégorie (tri par langue ci-dessous).
         // 1.6.32 : catégorie absente/fourre-tout (catégories
         // séries non reçues, « Autre » partout ou pour une
@@ -113,7 +207,10 @@ public final class CatalogRows {
         Map<String, Boolean> catchAllCache =
                 new java.util.HashMap<>();
         Map<String, String> genreCache = new java.util.HashMap<>();
+        int seenCats = 0;
         for (Channel c : displayed) {
+            if (cancelled != null && (++seenCats & 1023) == 0
+                    && cancelled.getAsBoolean()) return null;
             String group = c.group == null ? "" : c.group.trim();
             // Par titre : catégorie fourre-tout/absente mais
             // genre fournisseur présent = rangée du genre,
@@ -166,18 +263,6 @@ public final class CatalogRows {
             }
             rows.add(new Row(category, byCategory.get(category)));
         }
-        // Favoris/Récents après les catégories (1.6.31 :
-        // Ajoutés récemment, catégories, puis ces rangées).
-        Set<String> displayedKeys = null;
-        if ((favorites != null && !favorites.isEmpty())
-                || (recents != null && !recents.isEmpty())) {
-            displayedKeys = new HashSet<>();
-            for (Channel c : displayed) displayedKeys.add(c.key());
-        }
-        addIntersection(rows, "Favoris", favorites,
-                displayedKeys, maxSpecial);
-        addIntersection(rows, "Récents", recents,
-                displayedKeys, maxSpecial);
         return rows;
     }
 

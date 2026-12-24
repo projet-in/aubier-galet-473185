@@ -31,6 +31,7 @@ import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.SubtitleView;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -94,6 +95,27 @@ public class PlayerActivity extends Activity {
     private Button seekBackButton;
     private Button seekForwardButton;
     private Button errorRetryButton;
+    private Button errorBackButton;
+    // Ouverture après longue inactivité (1.6.42) : 1 essai.
+    private boolean freshSingleAttempt;
+    private LinearLayout errorButtonsLayout;
+    private Button menuButton;
+    // Anti-blocage zap/lecture (1.6.42) : watchdog borné,
+    // récupération sans redémarrer le boîtier.
+    private final PlayerWatchdog.Tracker watchdog =
+            new PlayerWatchdog.Tracker();
+    private final Handler watchdogHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable watchdogTick = new Runnable() {
+        @Override
+        public void run() {
+            observeWatchdog();
+            watchdogHandler.postDelayed(this,
+                    PlayerWatchdog.TICK_MS);
+        }
+    };
+    private long powerDownMs = 0;
+    private boolean powerLongHandled = false;
     private TextView seekIndicator;
     private final Handler seekHandler =
             new Handler(Looper.getMainLooper());
@@ -128,12 +150,20 @@ public class PlayerActivity extends Activity {
         }
         channels = PlaylistHolder.channels;
         index = PlaylistHolder.index;
+        freshSingleAttempt =
+                PlaylistHolder.freshSingleAttempt;
+        PlaylistHolder.freshSingleAttempt = false;
         if (channels == null || channels.isEmpty()) {
             finish();
             return;
         }
         if (index < 0) index = 0;
         if (index >= channels.size()) index = channels.size() - 1;
+        if (channels.get(index).vod
+                || channels.get(index).series) {
+            freshSingleAttempt = false;
+        }
+        if (freshSingleAttempt) triedAlt = true;
 
         FrameLayout root = new FrameLayout(this);
         rootLayout = root;
@@ -255,6 +285,17 @@ public class PlayerActivity extends Activity {
         next.setOnClickListener(v -> zap(1));
         top.addView(next);
 
+        // Menu lecteur (1.6.42) : liste, favori, arrêt
+        // lecture, redémarrage/arrêt forcé de l'app.
+        menuButton = overlayButton(getResources()
+                .getConfiguration().screenWidthDp < 600
+                ? "⋮" : "⋮ Menu");
+        menuButton.setContentDescription(
+                "Menu du lecteur : liste, favori, arrêter"
+                + " la lecture, redémarrer l'application");
+        menuButton.setOnClickListener(v -> showPlayerMenuDialog());
+        top.addView(menuButton);
+
         // Indicateur de chargement : un clic donne toujours un
         // retour visible (spinner + titre) jusqu'à lecture ou erreur.
         loadingLayout = new LinearLayout(this);
@@ -297,18 +338,35 @@ public class PlayerActivity extends Activity {
         errorText.setGravity(Gravity.CENTER);
         errorLayout.addView(errorText);
         LinearLayout errorButtons = new LinearLayout(this);
-        errorButtons.setOrientation(LinearLayout.HORIZONTAL);
+        errorButtonsLayout = errorButtons;
+        // Vertical (1.6.42, 4 actions) : tient sur
+        // smartphone comme boîtier, D-pad haut/bas et
+        // gauche/droite (navigation écran) y circulent.
+        errorButtons.setOrientation(LinearLayout.VERTICAL);
         errorButtons.setGravity(Gravity.CENTER);
         Button retry = overlayButton("Réessayer");
         errorRetryButton = retry;
-        retry.setOnClickListener(v -> playCurrent(false));
+        retry.setOnClickListener(v -> {
+            // Réessai manuel = nouvel essai unique borné,
+            // jamais d'empilement automatique.
+            if (freshSingleAttempt) triedAlt = true;
+            playCurrent(false);
+            if (freshSingleAttempt) triedAlt = true;
+        });
         errorButtons.addView(retry);
         Button nextChannel = overlayButton("Chaîne suivante");
         nextChannel.setOnClickListener(v -> zap(1));
         errorButtons.addView(nextChannel);
         Button backToList = overlayButton("Retour à la liste");
+        errorBackButton = backToList;
         backToList.setOnClickListener(v -> finish());
         errorButtons.addView(backToList);
+        Button restartApp = overlayButton("Redémarrer l'app");
+        restartApp.setContentDescription(
+                "Redémarrer Donbonbon TV sans redémarrer"
+                + " le boîtier");
+        restartApp.setOnClickListener(v -> restartApp1642());
+        errorButtons.addView(restartApp);
         errorLayout.addView(errorButtons);
         root.addView(errorLayout);
 
@@ -348,6 +406,9 @@ public class PlayerActivity extends Activity {
         updateSubtitleButton();
         updateSeekButtons();
         progressHandler.postDelayed(progressSaver, 5000);
+        watchdog.reset();
+        watchdogHandler.postDelayed(watchdogTick,
+                PlayerWatchdog.TICK_MS);
         try {
             if (!adoptPreviewPlayer()) {
                 initPlayer();
@@ -569,6 +630,20 @@ public class PlayerActivity extends Activity {
                 }
                 // Code technique seul (jamais d'URL ni d'identifiant)
                 // pour faciliter le diagnostic.
+                if (freshSingleAttempt) {
+                    zapGeneration++;
+                    stopCurrentStream();
+                    showError("La chaîne n'a pas répondu après "
+                            + "la longue inactivité (session "
+                            + "périmée fermée, un seul essai). "
+                            + "Reviens à la liste puis rouvre-la, "
+                            + "ou réessaie une fois.\n\n"
+                            + "Code technique : "
+                            + error.errorCode + " ("
+                            + error.getErrorCodeName() + ")",
+                            true);
+                    return;
+                }
                 showError(friendlyPlaybackError(error)
                         + "\n\nCode technique : " + error.errorCode
                         + " (" + error.getErrorCodeName() + ")");
@@ -598,6 +673,11 @@ public class PlayerActivity extends Activity {
     }
 
     private void showError(String message) {
+        showError(message, false);
+    }
+
+    private void showError(String message,
+                           boolean focusBackToList) {
         // Erreur pertinente : barre maintenue visible.
         topBarHandler.removeCallbacks(hideTopBarRunnable);
         showTopBar(false);
@@ -605,11 +685,14 @@ public class PlayerActivity extends Activity {
         loadingLayout.setVisibility(View.GONE);
         errorText.setText(message);
         errorLayout.setVisibility(View.VISIBLE);
-        // D-pad sans souris : focus d'emblée sur Réessayer
-        // (gauche/droite vers les autres actions).
-        if (errorRetryButton != null) {
-            errorRetryButton.requestFocus();
-            errorRetryButton.post(errorRetryButton::requestFocus);
+        // D-pad sans souris : focus d'emblée sur Réessayer,
+        // ou Retour à la liste après inactivité/timeout.
+        Button focusTarget = focusBackToList
+                && errorBackButton != null
+                ? errorBackButton : errorRetryButton;
+        if (focusTarget != null) {
+            focusTarget.requestFocus();
+            focusTarget.post(focusTarget::requestFocus);
         }
     }
 
@@ -621,6 +704,8 @@ public class PlayerActivity extends Activity {
         if (generation != zapGeneration) return;
         showTopBar(false);
         if (!keepAlt) triedAlt = false;
+        // 1 essai après inactivité : aucun repli automatique.
+        if (freshSingleAttempt) triedAlt = true;
         Channel c = channels.get(index);
         // Retour immédiat (1.6.36) : nom + spinner dès la
         // touche, avant toute écriture/résolution réseau.
@@ -1158,6 +1243,8 @@ public class PlayerActivity extends Activity {
 
     private void zapTo(int targetIndex, boolean remember) {
         if (channels.isEmpty()) return;
+        freshSingleAttempt = false;
+        watchdog.reset();
         if (remember) {
             zapStack.add(index);
             while (zapStack.size() > 20) zapStack.remove(0);
@@ -1311,7 +1398,12 @@ public class PlayerActivity extends Activity {
         } catch (Throwable ignored) {}
         boolean errorVisible = errorLayout != null
                 && errorLayout.getVisibility() == View.VISIBLE;
-        if (PlayerBarPolicy.backHidesBarFirst(topBarVisible,
+        boolean loadingVisible = loadingLayout != null
+                && loadingLayout.getVisibility() == View.VISIBLE;
+        // Chargement figé/après inactivité : Retour = retour
+        // liste immédiat, jamais un simple masquage de barre.
+        if (!loadingVisible
+                && PlayerBarPolicy.backHidesBarFirst(topBarVisible,
                 controllerVisible, errorVisible, dialogOpen)) {
             hideTopBarNow();
             return;
@@ -1329,9 +1421,64 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        int eventCode = event.getKeyCode();
+        // Appui long alimentation (1.6.42), si le système
+        // l'expose : menu arrêt/redémarrage de l'APP.
+        // Android interdit d'éteindre le boîtier depuis une
+        // app ; appui court laissé au système.
+        if (RemoteKeys.isPowerKey(eventCode)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getRepeatCount() == 0) {
+                powerDownMs = System.currentTimeMillis();
+                powerLongHandled = false;
+                return super.dispatchKeyEvent(event);
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && !powerLongHandled
+                    && (event.isLongPress()
+                            || RemoteKeys.isLongPress(powerDownMs,
+                                    System.currentTimeMillis(),
+                                    RemoteKeys.LONG_POWER_MS))) {
+                powerLongHandled = true;
+                showPlayerMenuDialog();
+                return true;
+            }
+            if (powerLongHandled) return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0
+                && !RemoteKeys.isKnownKey(eventCode)
+                && !isFavoriteKey1642(eventCode)
+                && store != null) {
+            // Journal sanitisé touche inconnue (code vendeur
+            // Favori Formuler…) : codes seulement.
+            android.util.Log.i("DonbonbonKeys",
+                    RemoteKeys.unknownKeyLogLine(eventCode,
+                            event.getScanCode()));
+            store.setIntPref("last_unknown_key_code", eventCode);
+            store.setIntPref("last_unknown_scan_code",
+                    event.getScanCode());
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN
                 && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
             int code = event.getKeyCode();
+            // Direct plein écran (1.6.42) : gauche/droite =
+            // navigation entre les éléments de l'écran
+            // (barre du lecteur / boutons d'erreur), JAMAIS
+            // zap. Zap : Chaîne +/-, menu ou liste seulement.
+            // Film/épisode/replay : ±10 s conservés ci-dessous.
+            if (!isSeekableContent() && !dialogOpen
+                    && RemoteKeys.arrowAction(false)
+                            == RemoteKeys.ArrowAction
+                                    .NAVIGATE_SCREEN
+                    && (code == KeyEvent.KEYCODE_DPAD_LEFT
+                            || code
+                                    == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                moveScreenFocus1642(
+                        code == KeyEvent.KEYCODE_DPAD_RIGHT
+                                ? 1 : -1);
+                return true;
+            }
             // Film/épisode/replay (1.6.40) : gauche/droite
             // reculent/avancent de 10 s, barre masquée comme
             // visible — sauf quand le focus est dans la barre
@@ -1379,12 +1526,16 @@ public class PlayerActivity extends Activity {
             showSubtitlesDialog();
             return true;
         }
-        // Touche favori télécommande (Favoris/étoile, jaune, F).
-        if (keyCode == KeyEvent.KEYCODE_BOOKMARK
-                || keyCode == KeyEvent.KEYCODE_STAR
-                || keyCode == KeyEvent.KEYCODE_PROG_YELLOW
-                || keyCode == KeyEvent.KEYCODE_F) {
+        // Touche favori télécommande (1.6.42 : codes larges
+        // documentés + code appris, voir RemoteKeys).
+        if (isFavoriteKey1642(keyCode)) {
             toggleFavorite();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_MENU
+                || keyCode == KeyEvent.KEYCODE_SETTINGS
+                || keyCode == KeyEvent.KEYCODE_BUTTON_MODE) {
+            showPlayerMenuDialog();
             return true;
         }
         // Navigation télécommande / D-pad
@@ -1393,28 +1544,23 @@ public class PlayerActivity extends Activity {
                 zapPrevious();
                 return true;
             case KeyEvent.KEYCODE_CHANNEL_UP:
-            case KeyEvent.KEYCODE_MEDIA_NEXT:
-                zap(1);
+                // Zap Direct (1.6.42) : Chaîne +/- seulement
+                // (ou menu/liste). Flèches = navigation écran,
+                // média suivant/précédent ne zappent plus.
+                if (RemoteKeys.channelZapDelta(keyCode) == 1) {
+                    zap(1);
+                }
                 return true;
             case KeyEvent.KEYCODE_CHANNEL_DOWN:
-            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                zap(-1);
+                if (RemoteKeys.channelZapDelta(keyCode) == -1) {
+                    zap(-1);
+                }
                 return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                // Zapping gauche/droite en direct seulement ;
-                // film/épisode/replay : seek (dispatchKeyEvent).
-                if (player != null && player.isPlaying()
-                        && !isSeekableContent()) {
-                    zap(1);
-                    return true;
-                }
-                break;
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (player != null && player.isPlaying()
-                        && !isSeekableContent()) {
-                    zap(-1);
-                    return true;
-                }
+                // Direct : navigation écran (dispatchKeyEvent).
+                // Film/épisode/replay : seek ±10 s
+                // (dispatchKeyEvent). Jamais de zap ici.
                 break;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_SPACE:
@@ -1426,6 +1572,289 @@ public class PlayerActivity extends Activity {
                 break;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    // ------------------------------------------------ 1.6.42
+    // Anti-blocage lecteur, navigation écran Direct, menu
+    // arrêt/redémarrage app, touche favori large/apprise.
+
+    private boolean isFavoriteKey1642(int keyCode) {
+        int learned = store == null ? 0
+                : store.intPref("favorite_key_code", 0);
+        return RemoteKeys.isFavoriteKey(keyCode, learned);
+    }
+
+    /**
+     * Gauche/droite en Direct : déplace le focus entre les
+     * éléments visibles de l'écran (barre du lecteur, ou
+     * boutons d'erreur si elle est affichée). Borné aux
+     * extrémités, aucun zap, aucune connexion ouverte.
+     */
+    private void moveScreenFocus1642(int delta) {
+        boolean errorVisible = errorLayout != null
+                && errorLayout.getVisibility() == View.VISIBLE;
+        LinearLayout bar = errorVisible ? errorButtonsLayout
+                : topBar;
+        if (bar == null) return;
+        if (!errorVisible) showTopBar(false);
+        java.util.List<Button> buttons = new ArrayList<>();
+        for (int i = 0; i < bar.getChildCount(); i++) {
+            View child = bar.getChildAt(i);
+            if (child instanceof Button
+                    && child.getVisibility() == View.VISIBLE
+                    && child.isEnabled()) {
+                buttons.add((Button) child);
+            }
+        }
+        if (buttons.isEmpty()) return;
+        int current = -1;
+        View focused = getCurrentFocus();
+        for (int i = 0; i < buttons.size(); i++) {
+            if (buttons.get(i) == focused) current = i;
+        }
+        int target;
+        if (current < 0) {
+            target = delta > 0 ? 0 : buttons.size() - 1;
+        } else {
+            target = Math.max(0, Math.min(buttons.size() - 1,
+                    current + delta));
+        }
+        Button button = buttons.get(target);
+        button.requestFocus();
+        button.post(button::requestFocus);
+    }
+
+    /**
+     * Watchdog lecture : chargement figé ou image gelée ->
+     * récupération bornée (relance même flux, puis repli
+     * variante, puis erreur claire). Ancien flux toujours
+     * fermé avant le nouveau (playUrl : stop + clear),
+     * 1 connexion respectée, aucun préchargement voisin,
+     * aucun redémarrage du boîtier.
+     */
+    private void observeWatchdog() {
+        try {
+            if (player == null || channels == null
+                    || channels.isEmpty()) return;
+            boolean errorVisible = errorLayout != null
+                    && errorLayout.getVisibility() == View.VISIBLE;
+            // Ouverture après longue inactivité : 1 essai
+            // borné 12 s, aucune relance/repli automatique,
+            // flux fermé, timeout clair, retour liste focalisé.
+            if (freshSingleAttempt && !errorVisible
+                    && player.getPlaybackState()
+                            != Player.STATE_READY
+                    && playStartedAtMs > 0
+                    && System.currentTimeMillis()
+                            - playStartedAtMs
+                            >= IdleCatalogPolicy
+                                    .CHANNEL_OPEN_TIMEOUT_MS) {
+                zapGeneration++;
+                stopCurrentStream();
+                showError("La chaîne n'a pas démarré dans les "
+                        + "12 secondes après la longue "
+                        + "inactivité. Session périmée fermée, "
+                        + "un seul essai effectué : reviens à "
+                        + "la liste puis rouvre-la, ou réessaie "
+                        + "une fois.", true);
+                return;
+            }
+            Channel c = channels.get(index);
+            String fallback = FluidityPolicy.fallbackUrl(c);
+            boolean fallbackAvailable = !triedAlt
+                    && !fallback.isEmpty()
+                    && !fallback.equals(currentPlayUrl);
+            PlayerWatchdog.State state;
+            switch (player.getPlaybackState()) {
+                case Player.STATE_BUFFERING:
+                    state = PlayerWatchdog.State.BUFFERING;
+                    break;
+                case Player.STATE_READY:
+                    state = PlayerWatchdog.State.READY;
+                    break;
+                case Player.STATE_ENDED:
+                    state = PlayerWatchdog.State.ENDED;
+                    break;
+                default:
+                    state = PlayerWatchdog.State.IDLE;
+                    break;
+            }
+            PlayerWatchdog.Action action = watchdog.observe(
+                    System.currentTimeMillis(), state,
+                    player.getPlayWhenReady(), player.isPlaying(),
+                    Math.max(0, player.getCurrentPosition()),
+                    !errorVisible, fallbackAvailable);
+            switch (action) {
+                case RELAUNCH_SAME:
+                    android.util.Log.w("DonbonbonPlayer",
+                            "watchdog relance flux (blocage zap/"
+                            + "lecture, tentative "
+                            + watchdog.recoveries() + ")");
+                    Toast.makeText(this, "Flux bloqué :"
+                            + " relance automatique…",
+                            Toast.LENGTH_SHORT).show();
+                    relaunchCurrentStream1642();
+                    break;
+                case TRY_FALLBACK:
+                    android.util.Log.w("DonbonbonPlayer",
+                            "watchdog repli variante flux");
+                    triedAlt = true;
+                    if (Library.isResumable(c)) {
+                        pendingSeekMs = Math.max(0,
+                                player.getCurrentPosition());
+                    }
+                    loadingLayout.setVisibility(View.VISIBLE);
+                    playUrl(fallback);
+                    break;
+                case SHOW_ERROR:
+                    android.util.Log.w("DonbonbonPlayer",
+                            "watchdog blocage persistant");
+                    stopCurrentStream();
+                    showError("Ce flux reste bloqué malgré les"
+                            + " relances automatiques. Réessaie,"
+                            + " passe à la chaîne suivante,"
+                            + " reviens à la liste ou redémarre"
+                            + " l'application — pas besoin de"
+                            + " redémarrer le boîtier.");
+                    break;
+                default:
+                    break;
+            }
+        } catch (Throwable ignored) {
+            // Le watchdog ne doit jamais fermer l'app.
+        }
+    }
+
+    /** Relance le flux courant après fermeture propre. */
+    private void relaunchCurrentStream1642() {
+        Channel c = channels.get(index);
+        if (Library.isResumable(c) && player != null) {
+            pendingSeekMs = Math.max(0,
+                    player.getCurrentPosition());
+        }
+        String url = currentPlayUrl == null
+                || currentPlayUrl.isEmpty()
+                ? FluidityPolicy.preferredUrl(c) : currentPlayUrl;
+        loadingText.setText("Chargement de " + c.name + "…");
+        loadingLayout.setVisibility(View.VISIBLE);
+        errorLayout.setVisibility(View.GONE);
+        // playUrl ferme l'ancien flux avant le nouveau.
+        playUrl(url);
+    }
+
+    /** Menu lecteur : liste/favori/arrêt/redémarrage app. */
+    private void showPlayerMenuDialog() {
+        if (channels == null || channels.isEmpty()) return;
+        Channel c = channels.get(index);
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("‹ Retour à la liste des chaînes");
+        actions.add(this::finish);
+        if (c.isFavoriteable()) {
+            labels.add(store != null && store.isFavorite(c)
+                    ? "★ Retirer des favoris : " + c.name
+                    : "☆ Ajouter aux favoris : " + c.name);
+            actions.add(this::toggleFavorite);
+        }
+        if (!isSeekableContent()) {
+            labels.add("⏮ Chaîne précédente (zap menu)");
+            actions.add(() -> zap(-1));
+            labels.add("⏭ Chaîne suivante (zap menu)");
+            actions.add(() -> zap(1));
+            labels.add("↺ Chaîne précédente regardée");
+            actions.add(this::zapPrevious);
+        }
+        labels.add("⏹ Arrêter la lecture");
+        actions.add(() -> {
+            saveCurrentProgress();
+            stopCurrentStream();
+            watchdog.reset();
+            loadingLayout.setVisibility(View.GONE);
+            showTopBar(true);
+            Toast.makeText(this, "Lecture arrêtée — Retour"
+                    + " pour la liste, Chaîne +/- pour"
+                    + " relancer un flux.", Toast.LENGTH_LONG)
+                    .show();
+        });
+        labels.add("↻ Redémarrer l'application proprement");
+        actions.add(this::restartApp1642);
+        labels.add("⏻ Forcer l'arrêt de l'application");
+        actions.add(this::confirmForceStopApp1642);
+        labels.add("Alimentation du boîtier : limite Android");
+        actions.add(() -> Toast.makeText(this,
+                "Android interdit à une app d'éteindre le"
+                + " boîtier. Ici : arrêter la lecture,"
+                + " redémarrer ou forcer l'arrêt de"
+                + " Donbonbon TV seulement.",
+                Toast.LENGTH_LONG).show());
+        dialogOpen = true;
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Menu — " + c.name)
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            dialogOpen = false;
+            showTopBar(false);
+        });
+        dialog.show();
+        preparePlayerDialog(dialog);
+    }
+
+    private void restartApp1642() {
+        try {
+            saveCurrentProgress();
+            stopCurrentStream();
+            android.content.Intent intent =
+                    new android.content.Intent(this,
+                            MainActivity.class);
+            intent.addFlags(android.content.Intent
+                    .FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent
+                            .FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(intent);
+            finishAffinity();
+        } catch (Throwable e) {
+            showError("Redémarrage de l'application"
+                    + " impossible. Retourne à la liste, ou"
+                    + " ferme et rouvre Donbonbon TV.");
+        }
+    }
+
+    private void confirmForceStopApp1642() {
+        dialogOpen = true;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Forcer l'arrêt ?")
+                .setMessage("Donbonbon TV va se fermer"
+                        + " complètement (le boîtier reste"
+                        + " allumé). Sources, favoris et"
+                        + " réglages sont conservés.")
+                .setPositiveButton("Forcer l'arrêt", (d, w) -> {
+                    try {
+                        saveCurrentProgress();
+                        stopCurrentStream();
+                        finishAffinity();
+                    } catch (Throwable ignored) {
+                    }
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(() -> {
+                                android.os.Process.killProcess(
+                                        android.os.Process.myPid());
+                            }, 300L);
+                })
+                .setNegativeButton("Annuler", null)
+                .create();
+        dialog.setOnDismissListener(d -> dialogOpen = false);
+        dialog.show();
+        preparePlayerDialog(dialog);
+        Button cancel = dialog.getButton(
+                AlertDialog.BUTTON_NEGATIVE);
+        if (cancel != null) {
+            cancel.requestFocus();
+            cancel.post(cancel::requestFocus);
+        }
     }
 
     @Override
@@ -1455,6 +1884,7 @@ public class PlayerActivity extends Activity {
         saveCurrentProgress();
         topBarHandler.removeCallbacks(hideTopBarRunnable);
         progressHandler.removeCallbacks(progressSaver);
+        watchdogHandler.removeCallbacks(watchdogTick);
         seekHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         try {

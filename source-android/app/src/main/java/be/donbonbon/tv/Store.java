@@ -64,16 +64,19 @@ public final class Store {
 
     public String catalogSort(String tab) {
         try {
-            return plain.getString("catalog_sort_" + tab,
-                    CatalogFilter.SORT_RECENT);
+            String sort = plain.getString("catalog_sort_" + tab,
+                    CatalogFilter.SORT_DEFAULT);
+            return CatalogFilter.isKnownSort(sort)
+                    ? sort : CatalogFilter.SORT_DEFAULT;
         } catch (ClassCastException e) {
-            return CatalogFilter.SORT_RECENT;
+            return CatalogFilter.SORT_DEFAULT;
         }
     }
 
     public void setCatalogSort(String tab, String sort) {
         plain.edit().putString("catalog_sort_" + tab,
-                sort == null ? CatalogFilter.SORT_RECENT : sort).apply();
+                CatalogFilter.isKnownSort(sort)
+                        ? sort : CatalogFilter.SORT_DEFAULT).apply();
     }
 
     public int catalogYear(String tab) {
@@ -446,6 +449,27 @@ public final class Store {
         map.put(c.key(), entryOf(c, parent));
         writeEntries(KEY_FAVS, map);
         return true;
+    }
+
+    /**
+     * Ajout en masse aux favoris (groupes HD 1.6.42) : une
+     * seule écriture, dédoublonné, ne retire jamais rien —
+     * les favoris manuels existants sont intacts.
+     * Retourne le nombre réellement ajouté.
+     */
+    public int addFavoritesBulk(java.util.List<Channel> channels) {
+        if (channels == null || channels.isEmpty()) return 0;
+        Map<String, Entry> map = favoritesMap();
+        int added = 0;
+        for (Channel c : channels) {
+            if (c == null || !c.isFavoriteable()) continue;
+            if (!map.containsKey(c.key())) {
+                map.put(c.key(), entryOf(c, null));
+                added++;
+            }
+        }
+        if (added > 0) writeEntries(KEY_FAVS, map);
+        return added;
     }
 
     /** Favoris de la source active uniquement (ordre d'ajout). */

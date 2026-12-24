@@ -53,5 +53,11 @@ trap 'rm -rf "$OUT"' EXIT
   app/src/main/java/be/donbonbon/tv/FluidityPolicy.java \
   app/src/main/java/be/donbonbon/tv/CatalogPosition.java \
   app/src/main/java/be/donbonbon/tv/TvFeatures.java \
+  app/src/main/java/be/donbonbon/tv/RemoteKeys.java \
+  app/src/main/java/be/donbonbon/tv/EpgGrid.java \
+  app/src/main/java/be/donbonbon/tv/FavoriteGroups.java \
+  app/src/main/java/be/donbonbon/tv/PlayerWatchdog.java \
+  app/src/main/java/be/donbonbon/tv/DvbTuner.java \
+  app/src/main/java/be/donbonbon/tv/IdleCatalogPolicy.java \
   tools-test/TestMain.java
 "$JAVA_HOME/bin/java" -cp "$OUT" TestMain

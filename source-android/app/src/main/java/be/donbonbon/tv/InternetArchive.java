@@ -83,8 +83,12 @@ public final class InternetArchive {
         }
         if (year > 0) q.append(" AND year:").append(year);
         String apiSort;
-        if (CatalogFilter.SORT_YEAR_DESC.equals(sort)) apiSort = "year desc";
-        else if (CatalogFilter.SORT_YEAR_ASC.equals(sort)) apiSort = "year asc";
+        if (CatalogFilter.SORT_RELEASE_DESC.equals(sort)
+                || CatalogFilter.SORT_YEAR_DESC.equals(sort)) {
+            apiSort = "year desc"; // dernier sorti d'abord
+        } else if (CatalogFilter.SORT_OLDEST.equals(sort)) {
+            apiSort = "publicdate asc";
+        } else if (CatalogFilter.SORT_YEAR_ASC.equals(sort)) apiSort = "year asc";
         else if (CatalogFilter.SORT_ALPHA.equals(sort)) apiSort = "titleSorter asc";
         else if (CatalogFilter.SORT_RATING.equals(sort)) apiSort = "avg_rating desc";
         else apiSort = "publicdate desc"; // derniers ajouts
