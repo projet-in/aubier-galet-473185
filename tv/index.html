@@ -998,15 +998,8 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
   <p style="color:var(--mut);font-size:13px">Case décochée : l’URL est utilisée telle quelle (playlist directe ou serveur sans identifiants), aucun identifiant n’est demandé ni enregistré.</p>
   <button id="btnAddXt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source</button>
   <button id="btnCancelEditXt" class="ghost" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
-  <h2 style="margin-top:22px" id="stFormTitle">Ajouter Stalker / Ministra (MAC)</h2>
-  <p style="color:var(--mut);font-size:13px">Activation par adresse MAC, sans identifiant ni mot de passe. Le navigateur ne peut ni lire ni envoyer la MAC physique de cet appareil : la MAC utile est celle saisie ici, de type virtuelle Formuler/MyTVOnline 00:1A:79:XX:XX:XX, à faire activer par ton fournisseur — ou recopie exactement celle déjà activée sur ton boîtier. Même MAC que le boîtier = une seule connexion à la fois : coupe l’autre appareil pendant l’usage. En direct depuis cette page https, un portail http est bloqué par le navigateur et le cookie MAC + l’identifiant boîtier MAG sont des en-têtes interdits au web (CORS en plus) : passe par le relais PC Donbonbon, qui envoie le cookie MAC au portail, ou par l’app Android.</p>
-  <label>Nom</label><input id="stName" placeholder="Mon portail Stalker">
-  <label>URL du portail</label><input id="stPortal" placeholder="http://serveur.exemple/stalker_portal/c/" inputmode="url">
-  <label>Adresse MAC (à activer chez le fournisseur)</label><input id="stMac" placeholder="00:1A:79:XX:XX:XX" autocomplete="off" autocapitalize="characters">
-  <button id="btnGenMac" class="ghost" style="width:100%;padding:10px;margin-top:8px">Générer une autre adresse MAC</button>
-  <button id="btnAddSt" class="primary" style="width:100%;padding:12px;margin-top:12px">Ajouter la source Stalker / Ministra</button>
-  <button id="btnCancelEditSt" class="ghost hidden" hidden style="width:100%;padding:12px;margin-top:8px">Annuler la modification</button>
-
+  <h2 style="margin-top:22px">Source MAC Stalker / Ministra</h2>
+  <p id="stDisabledMsg" style="color:var(--mut);font-size:13px">Source MAC : boîtier Android uniquement. L’ajout et la connexion d’une source Stalker/Ministra par adresse MAC se font dans l’application Android du boîtier, pas sur cette version web. Ici, utilise une source Xtream Codes ou M3U.</p>
   </div><button id="btnSourcesClose" class="ghost" data-close>Fermer</button>
 </div></div>
 
@@ -7147,6 +7140,11 @@ function stalkerOrigin(src){
   if(!c.length)return"";
   try{return new URL(c[0]).origin;}catch(e){return"";}
 }
+var STALKER_WEB_DISABLED_MSG="Source MAC : boîtier Android "
+  +"uniquement. Cette source Stalker/Ministra par adresse MAC "
+  +"se connecte dans l’application Android du boîtier, pas sur "
+  +"cette version web. Choisis une source Xtream Codes ou M3U "
+  +"ici ; aucune connexion n’a été tentée.";
 function stalkerViaRelay(){
   return typeof window!=="undefined"&&!!window.__dbProxy;
 }
@@ -7157,6 +7155,7 @@ function stalkerErr(code){
    portail ni de jeton, ni dans le message ni dans le journal. */
 function stalkerErrorMsg(e,src){
   var code=e&&e.code;
+  if(code==="stalker-web-disabled")return STALKER_WEB_DISABLED_MSG;
   if(code==="stalker-mixed-content")
     return "Source MAC impossible en direct depuis cette page : "+
       "la page est en https et le portail en http, le navigateur "+
@@ -7319,6 +7318,9 @@ function clearPersistedStalkerSession(sourceId){
    lié à une autre IP = profil refusé à chaque réouverture, sans
    re-handshake). Toute clé héritée est effacée. */
 function stalkerSession(src,gen,force){
+  /* Décision David : MAC = boîtier Android uniquement, jamais
+     sur cette version web (relais compris). Aucune requête. */
+  return Promise.reject(stalkerErr("stalker-web-disabled"));
   var cur=stalkerSessions[src.id];
   if(!force&&cur&&cur.mac===normalizeMac(src.mac)&&
      cur.portal===src.server)return Promise.resolve(cur);
@@ -7399,15 +7401,13 @@ function stalkerPaged(src,session,gen,d,catsP){
   });
 }
 function loadStalker(src,gen){
-  connectStalker(src,gen).then(function(session){
-    if(!session||gen!==generation)return;
-    loadStalkerCatalog(src,session,gen);
-  }).catch(function(e){
-    if(gen===generation&&(!e||e.code!=="cancelled"))
-      connectFailed(gen,stalkerErrorMsg(e,src),
-        {noCooldown:!!(e&&(e.code==="stalker-mixed-content"||
-          e.code==="stalker-browser-blocked"))});
-  });
+  if(gen!==generation)return;
+  loadLog("Connexion Stalker",
+    "code=stalker-web-disabled source MAC non connectée sur le "+
+    "web, zéro requête");
+  endCatalogLoad();
+  setStatus(STALKER_WEB_DISABLED_MSG,true);
+  renderSources();
 }
 function loadStalkerCatalog(src,session,gen){
   setAllLoadSteps("active",0,0,"Téléchargement…");
@@ -7563,6 +7563,7 @@ function loadStalkerCatalog(src,session,gen){
   });
 }
 function resolveStalkerUrl(it){
+  return Promise.reject(new Error(STALKER_WEB_DISABLED_MSG));
   var src=activeSource();
   if(!src||src.type!=="stalker")
     return Promise.reject(new Error(
@@ -12724,7 +12725,7 @@ function renderSources(){
     var row=document.createElement("div");
     row.className="srcRow"+(s.id===activeId?" active":"");
     if(s.id===activeId)row.setAttribute("aria-current","true");
-    var kind=s.type==="free"?"Gratuit":s.type==="stalker"?"Stalker/Ministra MAC "+(s.mac||""):s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
+    var kind=s.type==="free"?"Gratuit":s.type==="stalker"?"Stalker/Ministra MAC — boîtier Android uniquement":s.type==="m3u"?(sourceUsesCredentials(s)?"M3U + identifiants":"M3U"):(sourceUsesCredentials(s)?"Xtream Codes":"URL directe");
     row.innerHTML='<div class="grow"><div><b>'+esc(s.name)+'</b> <span style="color:var(--mut)">'+kind+"</span></div>"+
       (s.id===activeId?'<div class="on">● Source active</div>':"")+"</div>";
     var bUse=document.createElement("button");
@@ -12787,9 +12788,8 @@ function syncCredForm(prefix){
 function cancelEdit(){
   editingId=null;
   ["m3uName","m3uUrl","m3uText","m3uUser","m3uPass",
-   "xtName","xtServer","xtUser","xtPass","stName","stPortal"]
+   "xtName","xtServer","xtUser","xtPass"]
     .forEach(function(id){$(id).value="";});
-  $("stMac").value=generateMac();
   $("m3uUseCred").checked=false;
   $("xtUseCred").checked=true;
   syncCredForm("m3u");syncCredForm("xt");
@@ -12799,9 +12799,6 @@ function cancelEdit(){
   $("xtFormTitle").textContent="Ajouter Xtream / URL directe";
   $("btnAddXt").textContent="Ajouter la source";
   $("btnCancelEditXt").hidden=true;
-  $("stFormTitle").textContent="Ajouter Stalker / Ministra (MAC)";
-  $("btnAddSt").textContent="Ajouter la source Stalker / Ministra";
-  $("btnCancelEditSt").hidden=true;
 }
 function startEditSource(s){
   if(!s||s.type==="free")return;
@@ -12820,13 +12817,9 @@ function startEditSource(s){
     $("btnCancelEditM3u").hidden=false;
     $("m3uName").focus();
   }else if(s.type==="stalker"){
-    $("stName").value=s.name||"";
-    $("stPortal").value=s.server||"";
-    $("stMac").value=s.mac||generateMac();
-    $("stFormTitle").textContent="Modifier Stalker / Ministra (MAC)";
-    $("btnAddSt").textContent="Enregistrer la modification";
-    $("btnCancelEditSt").hidden=false;
-    $("stName").focus();
+    editingId=null;
+    alert(STALKER_WEB_DISABLED_MSG);
+    return;
   }else{
     $("xtName").value=s.name||"";
     $("xtServer").value=s.server||"";
@@ -12904,12 +12897,21 @@ function handleImportedText(text,preferredType){
       "fichier illisible (donbonbon-source.txt ou .json attendu).");
     return;
   }
+  var macCount=imported.filter(function(imp){
+    return imp.type==="stalker";}).length;
+  imported=imported.filter(function(imp){
+    return imp.type!=="stalker";});
+  if(!imported.length){
+    importFailed(STALKER_WEB_DISABLED_MSG);return;
+  }
   var result=applyImportedSources(imported);
   cancelEdit();
   activeId=result.first.id;
   saveSources();
   setImportStatus(result.added+" source(s) ajoutée(s)"+
     (result.updated?", "+result.updated+" mise(s) à jour":"")+
+    (macCount?". "+macCount+" source(s) MAC ignorée(s) : "+
+      "boîtier Android uniquement":"")+
     ". Connexion…");
   closeModals();
   loadActive({forceBlocking:true});
@@ -13197,28 +13199,6 @@ $("btnAddXt").onclick=function(){
 $("m3uUseCred").addEventListener("change",function(){syncCredForm("m3u");});
 $("xtUseCred").addEventListener("change",function(){syncCredForm("xt");});
 $("btnCancelEditXt").onclick=cancelEdit;
-$("btnGenMac").onclick=function(){$("stMac").value=generateMac();};
-$("btnAddSt").onclick=function(){
-  var portal=$("stPortal").value.trim();
-  var mac=normalizeMac($("stMac").value);
-  var err=validateStalkerForm({url:portal,mac:$("stMac").value});
-  if(err){alert(err);return;}
-  if(!stalkerLoadCandidates(portal).length){
-    alert("URL du portail Stalker illisible (exemple : "+
-      "http://serveur/stalker_portal/c/).");return;
-  }
-  if(!/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(portal))
-    portal="http://"+portal;
-  var s=editingSource("stalker"),wasEditing=!!s;
-  if(!s){s={id:uid(),type:"stalker"};sources.push(s);}
-  s.name=$("stName").value.trim()||"Stalker / Ministra";
-  s.server=portal;s.mac=mac;
-  s.useCredentials=false;s.user="";s.pass="";
-  delete s.url;delete s.text;clearPersistedStalkerSession(s.id);
-  afterSourceSaved(s,wasEditing);
-};
-$("btnCancelEditSt").onclick=cancelEdit;
-if(!$("stMac").value)$("stMac").value=generateMac();
 bindSourceImport("btnImportSource","fileImportSource",null);
 bindSourceImport("btnImportM3u","fileImportM3u","m3u");
 bindSourceImport("btnImportXt","fileImportXt","xtream");
@@ -13593,7 +13573,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=48",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=49",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
@@ -16334,7 +16314,7 @@ function db42WatchTick(){
   cancelEdit=function(){
     var ae=document.activeElement;
     var map={btnCancelEditM3u:"btnAddM3u",
-      btnCancelEditXt:"btnAddXt",btnCancelEditSt:"btnAddSt"};
+      btnCancelEditXt:"btnAddXt"};
     var targetId=ae&&ae.id?map[ae.id]:null;
     var result=origCancelEdit();
     if(targetId&&$(targetId))focusKeep($(targetId));
