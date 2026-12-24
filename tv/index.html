@@ -827,7 +827,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.42</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.43</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -3389,7 +3389,7 @@ function unscrubCacheSecrets(text,src){
   return out.split("\u0001u\u0001").join(src.user||"")
             .split("\u0001p\u0001").join(src.pass||"");
 }
-function encodeCatalogCache(catalog,src,now,iaState,session){
+function encodeCatalogCache(catalog,src,now,iaState,session,opts){
   var groups=[],groupIdx={};
   function gi(g){
     g=g||"Sans catégorie";
@@ -3429,6 +3429,7 @@ function encodeCatalogCache(catalog,src,now,iaState,session){
   }
   return {v:1,sourceId:src?src.id:null,fp:sourceFingerprint(src),
     savedAt:now||Date.now(),complete:!!((catalog.live||[]).length&&(catalog.movies||[]).length&&(catalog.series||[]).length),
+    liveComplete:!!(opts&&opts.liveComplete&&(catalog.live||[]).length),
     sections:sectionCounts(catalog),
     session:session?{authOkAt:session.authOkAt||null,
       lastResult:session.lastResult||null}:null,groups:groups,
@@ -3507,6 +3508,12 @@ function decodeCatalogCache(entry,src,buildUrl){
   }
   return {catalog:catalog,ia:{movies:iaFor("movies"),series:iaFor("series")},
           savedAt:entry.savedAt,sections:sectionCounts(catalog),
+          complete:!!entry.complete,
+          /* Ancien cache sans liveComplete : complet (3 sections)
+             vaut Direct complet ; sinon on ne marque rien. */
+          liveComplete:catalog.live.length>0&&
+            (entry.liveComplete===true||
+             (entry.liveComplete==null&&entry.complete===true)),
           session:(entry.session&&typeof entry.session==="object")?
             entry.session:null};
 }
@@ -3527,6 +3534,7 @@ function catalogCacheChunks(entry){
     return null;
   var meta={v:2,gen:String(entry.savedAt||0),sourceId:entry.sourceId,
     fp:entry.fp,savedAt:entry.savedAt,complete:!!entry.complete,
+    liveComplete:!!entry.liveComplete,
     sections:{live:0,movies:0,series:0},session:entry.session||null,
     groups:entry.groups||[],ia:entry.ia||null,
     chunkCounts:{live:0,movies:0,series:0}};
@@ -3560,7 +3568,8 @@ function joinCatalogCache(meta,chunks){
     if(c&&typeof c==="object"&&Array.isArray(c.items))
       byKey[c.section+"#"+c.index]=c.items;
   });
-  var catalog={live:[],movies:[],series:[]},missing=false,any=false;
+  var catalog={live:[],movies:[],series:[]},missing=false,any=false,
+      missingLive=false;
   ["live","movies","series"].forEach(function(k){
     var n=meta.chunkCounts[k];
     if(typeof n!=="number"||n<0||n>100000){missing=true;return;}
@@ -3570,13 +3579,17 @@ function joinCatalogCache(meta,chunks){
       if(!items){parts=null;break;}
       parts.push(items);
     }
-    if(!parts){missing=true;return;} /* section incomplète abandonnée seule */
+    if(!parts){missing=true;if(k==="live")missingLive=true;
+      return;} /* section incomplète abandonnée seule */
     parts.forEach(function(p){catalog[k]=catalog[k].concat(p);});
     if(catalog[k].length)any=true;
   });
   if(!any)return null;
   return {v:1,sourceId:meta.sourceId,fp:meta.fp,savedAt:meta.savedAt,
     complete:!!meta.complete&&!missing,
+    liveComplete:catalog.live.length>0&&!missingLive&&
+      (meta.liveComplete===true||
+       (meta.liveComplete==null&&meta.complete===true&&!missing)),
     sections:{live:catalog.live.length,movies:catalog.movies.length,
       series:catalog.series.length},
     session:meta.session||null,groups:meta.groups||[],
@@ -4390,7 +4403,166 @@ function playerArrowAction(kind,dir){
 }
 function isFavKey(key,code){
   return key==="f"||key==="F"||key==="Favorite"||key==="Favorites"||
+    key==="Favourite"||key==="Favourites"||key==="Yellow"||
     key==="ColorF2Yellow"||code===405||code===404;
+}
+/* Touche favori (1.6.43) : décision pure. Jaune/F/Favori bascule
+   la chaîne en lecture, sinon la chaîne focalisée (liste Direct
+   ou ligne du guide), sinon la chaîne sélectionnée en Direct.
+   Jamais en saisie, jamais en répétition (appui maintenu = un
+   seul basculement), jamais derrière une autre modale, jamais
+   avec Ctrl/Meta/Alt (raccourcis navigateur). */
+function favKeyAction(st){
+  st=st||{};
+  if(st.repeat||st.typing||st.modifier)return "ignore";
+  if(st.modal==="guide")
+    return st.hasGuideChan?"toggle-guide":"ignore";
+  if(st.modal)return "ignore";
+  if(st.playerOpen)return st.hasPlaying?"toggle-player":"ignore";
+  if(st.tab!=="live")return "ignore";
+  if(st.hasFocusedChan)return "toggle-focused";
+  if(st.hasSelectedLive)return "toggle-selected";
+  return "ignore";
+}
+
+/* ===== 1.6.43 : logique pure (groupes HD auto-favoris une fois,
+   file EPG séquentielle bornée/annulable) ===== */
+var DB43_EPG_WINDOW=14;
+/* Auto-ajout groupes HD : seulement au premier catalogue Direct
+   complet (réseau ou cache restauré) d'une source, une seule
+   fois. Catalogue vide/incomplet = attendre, sans marquer.
+   Complet à 0 correspondance = fait (décision "run", plan vide). */
+function autoFavDecision(st){
+  st=st||{};
+  if(st.done)return "done";
+  if(!st.complete||!(st.liveCount>0))return "wait";
+  return "run";
+}
+/* Plan d'ajout : union dédoublonnée des 3 groupes, favoris déjà
+   présents (manuels ou auto) jamais retirés ni comptés deux
+   fois. counts = taille de chaque groupe, added = nouveaux. */
+function autoFavPlan(groups,existingKeys,keyOf){
+  groups=groups||{};
+  var existing={};
+  (existingKeys||[]).forEach(function(k){existing[k]=1;});
+  var seen={},add=[],counts={},total=0,already=0;
+  DB42_PRESET_NAMES.forEach(function(name){
+    var items=groups[name]||[];
+    counts[name]=items.length;
+    items.forEach(function(it){
+      if(!it)return;
+      var k=keyOf?keyOf(it):it;
+      if(seen[k])return;
+      seen[k]=1;total++;
+      if(existing[k])already++;
+      else add.push(it);
+    });
+  });
+  return{add:add,counts:counts,total:total,already:already,
+    added:add.length};
+}
+/* File EPG : UNE requête à la fois (source 1 connexion), fenêtre
+   bornée, remplaçable quand les lignes visibles changent,
+   annulable (les en-attente tombent, la requête en cours finit
+   sans enchaîner), pause via canRun()+resume(), échec d'une
+   chaîne non bloquant sauf info.stopQueue (cooldown/auth :
+   on arrête au lieu de marteler le fournisseur). */
+function makeEpgQueue(loadOne,opts){
+  opts=opts||{};
+  var limit=Math.max(1,opts.limit||DB43_EPG_WINDOW);
+  var pending=[],current=null,running=false,cancelled=false,done=0;
+  function keyOf(it){return opts.keyOf?opts.keyOf(it):it;}
+  function emit(it,state,info){
+    if(opts.onState)opts.onState(it,state,info||{});}
+  function drop(items,reason,info){
+    if(items.length&&opts.onDrop)opts.onDrop(items,reason,info||{});}
+  function idle(){if(opts.onIdle)opts.onIdle();}
+  function pump(){
+    if(running||cancelled)return;
+    if(opts.canRun&&!opts.canRun())return; /* pause : resume() relance */
+    var it=pending.shift();
+    if(!it){current=null;idle();return;}
+    running=true;current=it;
+    emit(it,"loading",{});
+    var p;
+    try{p=loadOne(it);}catch(e){p=Promise.reject(e);}
+    Promise.resolve(p).then(function(info){
+      running=false;current=null;done++;
+      info=info||{};
+      if(!cancelled)emit(it,info.state||"loaded",info);
+      if(info.stopQueue){
+        var rest=pending;pending=[];
+        if(!cancelled)drop(rest,"stop",info);
+        idle();return;
+      }
+      pump();
+    },function(err){
+      running=false;current=null;done++;
+      var info={state:"error",
+        msg:(err&&err.message)||"Guide indisponible.",
+        code:(err&&err.code)||null,
+        stopQueue:!!(err&&err.stopQueue)};
+      if(!cancelled)emit(it,"error",info);
+      if(info.stopQueue){
+        var rest=pending;pending=[];
+        if(!cancelled)drop(rest,"stop",info);
+        idle();return;
+      }
+      pump();
+    });
+  }
+  return{
+    /* Fenêtre visible : remplace les en-attente (pas la requête
+       en cours), dédoublonnée et bornée à limit. */
+    setWindow:function(items){
+      cancelled=false;
+      var seen={},next=[];
+      (items||[]).forEach(function(it){
+        if(!it||next.length>=limit)return;
+        var k=keyOf(it);
+        if(seen[k])return;
+        if(current&&keyOf(current)===k)return;
+        seen[k]=1;next.push(it);
+      });
+      var nextKeys={};
+      next.forEach(function(it){nextKeys[keyOf(it)]=1;});
+      drop(pending.filter(function(it){
+        return !nextKeys[keyOf(it)];}),"window",{});
+      pending=next;
+      pending.forEach(function(it){emit(it,"queued",{});});
+      pump();
+      return pending.length;
+    },
+    /* Réessayer une chaîne : en tête de file, bornée aussi. */
+    enqueueOne:function(it){
+      if(!it)return 0;
+      cancelled=false;
+      var k=keyOf(it);
+      if(current&&keyOf(current)===k)return pending.length;
+      pending=[it].concat(pending.filter(function(x){
+        return keyOf(x)!==k;}));
+      if(pending.length>limit)
+        drop(pending.splice(limit),"window",{});
+      emit(it,"queued",{});
+      pump();
+      return pending.length;
+    },
+    cancel:function(){
+      cancelled=true;
+      var rest=pending;pending=[];
+      drop(rest,"cancel",{});
+    },
+    resume:function(){pump();},
+    isBusy:function(k){
+      if(current&&keyOf(current)===k)return true;
+      return pending.some(function(it){return keyOf(it)===k;});
+    },
+    stats:function(){
+      return{pending:pending.length,
+        current:current?keyOf(current):null,
+        running:running,done:done,cancelled:cancelled};
+    }
+  };
 }
 
 /* --- Anti-blocage catalogue inactif + ouverture chaîne
@@ -4536,7 +4708,10 @@ if(typeof module!=="undefined"&&module.exports){
     idleResumeAction:idleResumeAction,
     DB42_WATCHDOG_STALL_MS:DB42_WATCHDOG_STALL_MS,
     DB42_WATCHDOG_MAX_RESTARTS:DB42_WATCHDOG_MAX_RESTARTS,
-    playerArrowAction:playerArrowAction,isFavKey:isFavKey};
+    playerArrowAction:playerArrowAction,isFavKey:isFavKey,
+    favKeyAction:favKeyAction,DB43_EPG_WINDOW:DB43_EPG_WINDOW,
+    autoFavDecision:autoFavDecision,autoFavPlan:autoFavPlan,
+    makeEpgQueue:makeEpgQueue};
 }
 </script>
 
@@ -4617,6 +4792,18 @@ var currentList=[], playerIdx=-1, currentSeries=null, currentSeason=null;
 var displayedSourceId=null, loading=false;
 var bgLoading=false, loadMode=null, catalogSavedAt=0, bgFailedSourceId=null;
 var progressiveShown=false, committedKinds={};
+/* 1.6.43 : sources dont le catalogue Direct complet est affiché
+   (fin de chargement réseau avec section Direct réussie, ou
+   cache restauré marqué complet). Déclenche l'ajout unique des
+   groupes HD aux favoris (db43MaybeAutoFav, script 1.6.43). */
+var liveCompleteSources={};
+function notifyAutoFavCheck(){
+  if(typeof db43MaybeAutoFav==="function")db43MaybeAutoFav();}
+function markLiveCatalogComplete(sourceId){
+  if(!sourceId||!catalog.live.length)return;
+  liveCompleteSources[sourceId]=true;
+  if(sourceId===activeId)notifyAutoFavCheck();
+}
 var pendingCatalogRender=false, bgBarTimer=null;
 var IS_TV=true;
 var selectedLive=null, selectedLiveIdx=-1, selectedVod=null;
@@ -4636,7 +4823,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null;
-var APP_VERSION="1.6.42";
+var APP_VERSION="1.6.43";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -5353,7 +5540,10 @@ function saveCatalogCache(src){
           }):null;
         if(oldDecoded)merged=mergeCatalogForCache(catalog,oldDecoded.catalog);
       }catch(e){}
-      return saveCatalogCacheNow(src,merged);
+      var liveFromOld=!catalog.live.length&&merged.live.length&&
+        oldDecoded&&oldDecoded.liveComplete;
+      return saveCatalogCacheNow(src,merged,
+        liveFromOld?true:!!liveCompleteSources[src.id]);
     });
   });
   catalogSaveChain=run.catch(function(){return false;});
@@ -5366,11 +5556,11 @@ function logCacheSaveFailure(sectionLabel,chunks,items,chars,store,e){
     sectionLabel+" chunks="+chunks+" items="+items+" octets~"+chars+
     " stockage="+store+" (section non enregistrée, autres sections conservées)");
 }
-function saveCatalogCacheNow(src,merged){
+function saveCatalogCacheNow(src,merged,liveComplete){
   var entry;
   try{entry=encodeCatalogCache(merged,src,Date.now(),ia,
     sessionStateUsable(sessionState,src.id,sourceFingerprint(src))?
-      sessionState:null);}
+      sessionState:null,{liveComplete:!!liveComplete});}
   catch(e){
     loadLog("Cache","code=cache-save-failed encodage impossible");
     return Promise.resolve(false);
@@ -5389,6 +5579,7 @@ function saveCatalogCacheNow(src,merged){
     ["live","movies","series"].forEach(function(k){
       if(!savedSections[k]){
         meta.chunkCounts[k]=0;meta.sections[k]=0;meta.complete=false;
+        if(k==="live")meta.liveComplete=false;
       }else if(meta.sections[k]>0)any=true;
     });
     return any?meta:null;
@@ -5776,6 +5967,17 @@ function finishLoad(gen,msg,complete){
     setLoadStep("connect","done",100,100,"Connexion vérifiée — 100 %");
   }
   setLoadPhase("Préparation de l’affichage…");
+  /* 1.6.43 : Direct complet = section Direct réussie (done),
+     ou playlist unique analysée (active, complete non faux).
+     Direct en échec/partiel (une playlist gratuite tombée) =
+     pas complet, aucun marquage auto-favoris. Films/Séries en
+     échec ne bloquent pas les groupes HD Direct. */
+  var liveStepState=loadSteps&&loadSteps.live?
+    loadSteps.live.state:null;
+  var liveCompleteNow=!!(catalog.live.length&&
+    (liveStepState==="done"||
+     ((liveStepState==="active"||liveStepState==="wait"||
+       !liveStepState)&&complete!==false)));
   return rebuildSeriesAsync(gen).then(function(ok){
     if(!ok||gen!==generation)return false;
     [["live",catalog.live.length,"chaîne(s)"],
@@ -5805,6 +6007,12 @@ function finishLoad(gen,msg,complete){
     if(complete!==false)clearCooldown(activeSource());
     displayedSourceId=activeId;
     bgFailedSourceId=null;
+    if(liveCompleteNow)markLiveCatalogComplete(activeId);
+    else{
+      if(liveStepState==="partial")
+        delete liveCompleteSources[activeId];
+      notifyAutoFavCheck();
+    }
     buildCats();
     scheduleIndexPrecompute();
     var playerOpen=$("player").classList.contains("open");
@@ -6141,10 +6349,12 @@ function loadFree(gen){
   var totals={live:0,movies:1,series:1},doneJobs={live:0,movies:0,series:0};
   FREE_PLAYLISTS.forEach(function(p){totals[p.forceKind]++;});
   var playlistsOk=0,connectDone=false,iaPromise=null;
+  var failedKinds={};
   function jobDone(kind,label,ok){
+    if(ok===false)failedKinds[kind]=true;
     doneJobs[kind]++;
     var last=doneJobs[kind]>=totals[kind];
-    setLoadStep(kind,last?(ok===false?"partial":"done"):"active",
+    setLoadStep(kind,last?(failedKinds[kind]?"partial":"done"):"active",
       doneJobs[kind],totals[kind],label);
   }
   function startIA(){
@@ -7100,6 +7310,7 @@ function showCachedCatalogOnly(src,okMsg){
     if(!decoded)return false;
     catalog=decoded.catalog;ia=decoded.ia;
     displayedSourceId=src.id;
+    if(decoded.liveComplete)markLiveCatalogComplete(src.id);
     $("loadOverlay").hidden=true;
     catalogSavedAt=entry&&entry.savedAt?entry.savedAt:0;
     persistSession({catalogSavedAt:catalogSavedAt,allSections:true});
@@ -7231,6 +7442,7 @@ function loadActive(opts){
      arrière-plan non destructif. */
   if(displayedSourceId===src.id&&catalogHasItems()){
     if(!explicitRefresh){
+      notifyAutoFavCheck();
       var countsD=sectionCounts(catalog);
       loadLog("Catalogue","code=cache-hit sections déjà chargées Direct="+
         countsD.live+" Films="+countsD.movies+" Séries="+countsD.series+
@@ -7264,6 +7476,7 @@ function loadActive(opts){
       catalog=decoded.catalog;
       ia=decoded.ia;
       displayedSourceId=src.id;
+      if(decoded.liveComplete)markLiveCatalogComplete(src.id);
       $("loadOverlay").hidden=true;
       catalogSavedAt=entry&&entry.savedAt?entry.savedAt:0;
       /* Cache instantané (1.6.36) : affichage immédiat de l'onglet
@@ -12096,6 +12309,12 @@ function renderSources(){
       var purged=purgeSourceFavRecents(favs,recents,s.id);
       favs=purged.favs;recents=purged.recents;
       LS.set("favs",favs);LS.set("recents",recents);
+      delete liveCompleteSources[s.id];
+      if(typeof db42State!=="undefined"&&db42State){
+        if(db42State.presets)delete db42State.presets[s.id];
+        if(db42State.autoFav)delete db42State.autoFav[s.id];
+        if(typeof db42Save==="function")db42Save();
+      }
       deleteCatalogCache(s.id);
       if(activeId===s.id)activeId=sources.length?sources[0].id:null;
       saveSources();renderSources();loadActive();
@@ -12289,6 +12508,16 @@ function bindSourceImport(buttonId,inputId,preferredType){
     var file=input.files&&input.files[0];
     input.value="";
     handleImportFile(file,preferredType);
+    /* Retour du sélecteur de fichier : si Paramètres est
+       toujours ouverte (import refusé/illisible), focus rendu
+       au bouton ; import réussi = connexion plein écran,
+       fenêtre fermée, aucun vol de focus. */
+    var sourcesModal=$("modalSources");
+    if(sourcesModal&&sourcesModal.classList&&
+       sourcesModal.classList.contains("open")){
+      try{button.focus({preventScroll:true});}
+      catch(e){try{button.focus();}catch(e2){}}
+    }
   });
 }
 
@@ -12688,7 +12917,8 @@ $("btnNext").onclick=function(){zap(1);};
 try{
   if(window.tizen&&tizen.tvinputdevice&&tizen.tvinputdevice.registerKey){
     ["MediaPlayPause","MediaPlay","MediaPause","MediaStop","MediaFastForward",
-     "MediaRewind","ChannelUp","ChannelDown","Menu"].forEach(function(k){
+     "MediaRewind","ChannelUp","ChannelDown","Menu",
+     "ColorF2Yellow","ColorF1Green"].forEach(function(k){
       try{tizen.tvinputdevice.registerKey(k);}catch(e){}
     });
   }
@@ -12917,7 +13147,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=44",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=45",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
@@ -13043,12 +13273,30 @@ function db41Open(m,focusEl){
   m._db41Return=document.activeElement;
   openModal(m.id);
   var target=focusEl||m.querySelector("button,input,textarea");
+  /* Focus différé seulement si la fenêtre est toujours
+     ouverte : une fermeture rapide (Non, Retour) ne doit pas
+     voir le focus volé ensuite par un bouton masqué. */
   if(target)setTimeout(function(){
-    try{target.focus();}catch(e){}},30);
+    if(m.classList&&m.classList.contains("open"))
+      try{target.focus();}catch(e){}},30);
 }
 function db41Close(m){
   if(!m)return;
   m.classList.remove("open");
+  var otherModal=document.querySelector(".modal.open");
+  if(otherModal){
+    /* Fenêtre par-dessus une autre (ex. confirmation de
+       restauration sur Personnaliser) : seule celle du dessus
+       se ferme, le focus D-pad revient au bouton d'origine
+       dans la fenêtre restée ouverte, sans la refermer. */
+    var back=m._db41Return;m._db41Return=null;
+    if(back&&document.contains(back)&&otherModal.contains&&
+       otherModal.contains(back)){
+      try{back.focus({preventScroll:true});}
+      catch(e){try{back.focus();}catch(e2){}}
+    }
+    return;
+  }
   if(!document.querySelector(".modal.open")){
     var t=m._db41Return;m._db41Return=null;
     if(t&&document.contains(t))try{t.focus();}catch(e){}
@@ -13455,8 +13703,8 @@ function db41RenderGuide(){
   body.appendChild(row);
   var note=db41El("p","db41Note");note.id="db41GuideNote";
   note.textContent=db41Guide.mode==="grid"?
-    "Grille 2D fenêtrée : EPG déjà chargé affiché, chaîne inconnue chargée à la demande (une requête, cache). Replay seulement si archive déclarée.":
-    "Programmes chargés à la demande, une chaîne à la fois. Replay seulement si ton fournisseur propose le catchup sur cette chaîne.";
+    "Grille 2D fenêtrée : EPG des chaînes visibles chargé automatiquement, une requête à la fois via la porte unique (cache 10 min, annulé à la fermeture). Replay seulement si archive déclarée.":
+    "Programmes chargés automatiquement pour la chaîne choisie, une requête à la fois. Replay seulement si ton fournisseur propose le catchup sur cette chaîne.";
   body.appendChild(note);
   var filter=db41El("input");filter.type="search";
   filter.placeholder="Filtrer les chaînes du guide…";
@@ -13600,80 +13848,110 @@ function db41ProgramAction(it,p,state){
     "Programme hors de la fenêtre de replay du fournisseur.":
     "Pas de replay fournisseur pour ce programme.");
 }
-function db41LoadGuideChannel(it,onDone){
-  if(!it)return;
+/* 1.6.43 : chargement EPG d'UNE chaîne, états distincts rendus
+   à l'appelant via onDone(list,info) — toujours appelé, même si
+   un autre chargement a pris la main pour l'affichage (file
+   séquentielle du guide). info.state : loaded (programmes),
+   empty (fournisseur joint, aucun programme), no-source (pas
+   d'EPG exploitable, aucun programme inventé), error (échec,
+   info.code, info.stopQueue si cooldown/auth : la file s'arrête
+   au lieu de marteler). opts : silent (pas de toast, file),
+   force (Réessayer, ignore le cache), sourceId (clé cache de la
+   source d'origine même si la source change en cours). */
+function db41LoadGuideChannel(it,onDone,opts){
+  opts=opts||{};
+  function finish(list,info){
+    if(onDone)onDone(list||[],info||{});}
+  if(!it){finish([],{state:"error",msg:"Aucune chaîne."});return;}
   var token=++db41GuideToken;
-  var key=itemKey(it),cached=db41EpgCache[key];
-  if(cached&&Date.now()-cached.at<10*60*1000){
-    if(db41Guide.mode==="channel")
-      db41RenderPrograms(it,cached.list,
-        cached.list.length?"":"Aucun programme fourni pour cette chaîne.");
-    if(onDone)onDone(cached.list);
+  var sourceId=opts.sourceId||activeId;
+  var key=favKeyFor(sourceId,it),cached=db41EpgCache[key];
+  function renderChannel(list,msg){
+    if(token!==db41GuideToken||db41Guide.mode!=="channel")return;
+    if(!db41Guide.channel||
+       favKeyFor(activeId,db41Guide.channel)!==key)return;
+    db41RenderPrograms(it,list,msg);
+  }
+  if(!opts.force&&cached&&Date.now()-cached.at<10*60*1000){
+    renderChannel(cached.list,
+      cached.list.length?"":"Aucun programme fourni pour cette chaîne.");
+    finish(cached.list,{state:cached.list.length?"loaded":"empty",
+      cached:true});
     return;
   }
   var src=activeSource();
-  if(db41Guide.mode==="channel")
-    db41RenderPrograms(it,[],"Chargement des programmes…");
+  if(sourceId!==activeId){
+    finish([],{state:"error",code:"source-changed",stopQueue:true,
+      msg:"Source changée : chargement EPG arrêté."});
+    return;
+  }
+  var hasEpg=!!(src&&((src.type==="xtream"&&it.xtreamId!=null)||
+    src.type==="stalker"));
+  if(!hasEpg){
+    var msgNo=(it.epgNow?
+      "Programme actuel connu : "+it.epgNow+". ":"")+
+      "Cette source ne fournit pas de guide exploitable ici "+
+      "(pas d’EPG Xtream/Stalker, pas d’URL XMLTV dans la playlist).";
+    renderChannel([],msgNo);
+    finish([],{state:"no-source",msg:msgNo});
+    return;
+  }
+  renderChannel([],"Chargement des programmes…");
   function done(list,message){
-    if(token!==db41GuideToken)return;
     list=list||[];
     db41EpgCache[key]={at:Date.now(),list:list};
     var nn=epgNowNext(list,Date.now());
     if(nn.now)it.epgNow=nn.now.title;
     if(nn.next)it.epgNext=nn.next.title;
-    if(db41Guide.mode==="channel")
-      db41RenderPrograms(it,list,message||
-        (list.length?"":"Aucun programme fourni pour cette chaîne."));
-    if(onDone)onDone(list);
+    renderChannel(list,message||
+      (list.length?"":"Aucun programme fourni pour cette chaîne."));
+    finish(list,{state:list.length?"loaded":"empty"});
   }
-  function fail(msg){
-    if(token!==db41GuideToken)return;
-    if(db41Guide.mode==="channel")db41RenderPrograms(it,[],msg);
-    else showFavToast(msg);
-    if(onDone)onDone([]);
+  function fail(msg,e){
+    var code=e&&e.code?e.code:null;
+    var stop=code==="cooldown"||code==="cancelled"||
+      (e&&(e.status===401||e.status===403||e.status===429));
+    renderChannel([],msg);
+    if(!opts.silent&&token===db41GuideToken&&
+       db41Guide.mode==="grid")showFavToast(msg);
+    finish([],{state:"error",msg:msg,code:code,stopQueue:!!stop});
   }
-  if(src&&src.type==="xtream"&&it.xtreamId!=null){
-    var opts={section:"Guide TV",gatePriority:8,
+  if(src.type==="xtream"){
+    var o={section:"Guide TV",gatePriority:8,
       firstByteCapMs:8000,totalCapMs:15000};
     fetchJson(xtApi(src,"get_simple_data_table",
-      "&stream_id="+encodeURIComponent(it.xtreamId)),null,opts)
+      "&stream_id="+encodeURIComponent(it.xtreamId)),null,o)
     .then(function(data){
       var list=parseXtreamEpg(data);
       if(list.length){done(list);return null;}
       return fetchJson(xtApi(src,"get_short_epg",
         "&stream_id="+encodeURIComponent(it.xtreamId)+"&limit=24"),
-        null,opts).then(function(data2){
+        null,o).then(function(data2){
           done(parseXtreamEpg(data2));});
     }).catch(function(e){
       fail("Guide indisponible chez ce fournisseur ("+
-        shortLoadError(e)+"). Aucun autre essai automatique.");
+        shortLoadError(e)+").",e);
     });
     return;
   }
-  if(src&&src.type==="stalker"){
-    stalkerSession(src,generation,false).then(function(session){
-      return stalkerFetch(src,session,"itv","get_epg_info",
-        {period:24},{section:"Guide TV",gatePriority:8,
-         totalCapMs:20000});
-    }).then(function(data){
-      var grid=parseStalkerEpgGrid(data);
-      catalog.live.forEach(function(ch){
-        var list=grid[ch.stalkerId];
-        if(list)db41EpgCache[itemKey(ch)]={at:Date.now(),list:list};
-      });
-      done(grid[it.stalkerId]||[]);
-    }).catch(function(e){
-      fail("Guide portail indisponible ("+shortLoadError(e)+").");
+  /* Stalker : un appel get_epg_info remplit le cache de toutes
+     les chaînes fournies ; la file saute ensuite celles déjà
+     en cache, sans requête supplémentaire. */
+  stalkerSession(src,generation,false).then(function(session){
+    return stalkerFetch(src,session,"itv","get_epg_info",
+      {period:24},{section:"Guide TV",gatePriority:8,
+       totalCapMs:20000});
+  }).then(function(data){
+    var grid=parseStalkerEpgGrid(data);
+    catalog.live.forEach(function(ch){
+      var list=grid[ch.stalkerId];
+      if(list)db41EpgCache[favKeyFor(sourceId,ch)]=
+        {at:Date.now(),list:list};
     });
-    return;
-  }
-  /* M3U / gratuit : sans URL XMLTV fournie par la playlist, on
-     n'invente pas de guide. */
-  var known=[];
-  if(it.epgNow)known.push({title:it.epgNow,start:Date.now(),
-    end:Date.now()+3600000,desc:"",hasArchive:false});
-  done(known,known.length?"":
-    "Cette source ne fournit pas de guide exploitable ici (pas d’EPG Xtream/Stalker, pas d’URL XMLTV dans la playlist).");
+    done(grid[it.stalkerId]||[]);
+  }).catch(function(e){
+    fail("Guide portail indisponible ("+shortLoadError(e)+").",e);
+  });
 }
 </script>
 <script>
@@ -13814,9 +14092,11 @@ function db41RenderSettings(){
   gf.addEventListener("input",function(){
     clearTimeout(gt);
     gt=setTimeout(function(){
-      db41GroupFilter=gf.value;db41RenderSettings();
-      var f=$("db41SettingsBody input[type=search]");
-      if(f)f.focus();},250);});
+      db41GroupFilter=gf.value;
+      /* Re-rendu persistant : fenêtre, onglet, défilement,
+         focus et curseur du filtre restaurés (voir wrapper
+         Paramètres/Personnaliser en fin de script). */
+      db41RenderSettings();},250);});
   body.appendChild(gf);
   var counts=db41GroupCounts(db41SettingsTab);
   var names=orderGroupNames(Object.keys(counts),
@@ -13927,6 +14207,12 @@ function db41RenderSettings(){
           try{URL.revokeObjectURL(a.href);}catch(e){}},4000);
       }catch(e){}
       status.textContent="Sauvegarde chiffrée exportée (téléchargement et/ou texte ci-dessous à copier).";
+      /* Personnaliser reste ouverte, focus rendu au bouton si
+         le téléchargement l'a égaré (sans voler un focus déplacé
+         entre-temps par l'utilisateur). */
+      var aeExp=document.activeElement;
+      if(!aeExp||aeExp===document.body)
+        try{exp.focus({preventScroll:true});}catch(e){}
     }).catch(function(e){status.textContent=e.message;});
   };
   var impFile=db41El("input");impFile.type="file";
@@ -13938,8 +14224,12 @@ function db41RenderSettings(){
     f.text().then(function(t){
       $("db41BackupText").value=t;
       status.textContent="Fichier chargé : entre le mot de passe puis « Restaurer ».";
+      /* Retour du sélecteur de fichier : Personnaliser toujours
+         ouverte, focus D-pad rendu au bouton Importer. */
+      try{imp.focus({preventScroll:true});}catch(e){}
     }).catch(function(){
-      status.textContent="Lecture du fichier impossible ici : colle son contenu ci-dessous.";});
+      status.textContent="Lecture du fichier impossible ici : colle son contenu ci-dessous.";
+      try{imp.focus({preventScroll:true});}catch(e){}});
   });
   var restore=db41El("button","ghost","Restaurer");
   restore.onclick=function(){
@@ -14285,7 +14575,8 @@ if(activeSource()&&(db41Groups(tab).hidden.length||
 </script>
 
 <style>
-/* ===== 1.6.42 : grille EPG 2D, groupes favoris HD, lecteur ===== */
+/* ===== 1.6.42/1.6.43 : grille EPG 2D, groupes favoris HD,
+   lecteur ===== */
 #db42Presets{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 /* Correctif 1.6.42 : display:flex ci-dessus écrasait l'attribut
    hidden — la barre groupes HD (vide hors Direct) restait dans la
@@ -14322,19 +14613,27 @@ if(activeSource()&&(db41Groups(tab).hidden.length||
 
 <script>
 "use strict";
-/* ===== Donbonbon TV 1.6.42 (web) =====
-   Grille EPG 2D fenêtrée (données déjà chargées ou une chaîne à
-   la demande via la porte unique, cache 10 min, aucune rafale),
-   anti-blocage zap Direct (watchdog, relance bornée, boutons
+/* ===== Donbonbon TV 1.6.43 (web) =====
+   Correctifs : (1) groupes France/Belgique/Sport HD stricts
+   ajoutés AUTOMATIQUEMENT aux favoris au premier catalogue
+   Direct complet d'une source (réseau ou cache restauré), une
+   seule fois par source, retrait manuel ensuite respecté,
+   ré-ajout manuel explicite dans Personnaliser ; (2) guide TV :
+   EPG des chaînes visibles chargé automatiquement à l'ouverture
+   de la grille, séquentiellement (une requête à la fois via la
+   porte unique, fenêtre bornée, cache 10 min, annulation à la
+   fermeture/changement de source, états + Réessayer par ligne,
+   aucun programme inventé). Conservés 1.6.42 : grille 2D
+   fenêtrée, anti-blocage zap Direct (watchdog borné, boutons
    arrêter/relancer, 1 connexion, aucun préchargement voisin),
-   flèches Direct = navigation écran, favori chaîne sans lecture,
-   groupes favoris France/Belgique/Sport HD stricts persistés par
-   source (favoris manuels intacts). DVB-T impossible en web :
-   message clair dans Personnaliser, rien d'inventé. */
+   flèches Direct = navigation écran, favori chaîne sans lecture
+   (jaune/F/Favori, touches couleur Tizen enregistrées). DVB-T
+   impossible en web : message clair, rien d'inventé. */
 var db42State=(function(){
   var s=LS.get("v42",null);
   if(!s||typeof s!=="object"||Array.isArray(s))s={};
   if(!s.presets||typeof s.presets!=="object")s.presets={};
+  if(!s.autoFav||typeof s.autoFav!=="object")s.autoFav={};
   return s;
 })();
 function db42Save(){LS.set("v42",db42State);}
@@ -14378,6 +14677,76 @@ function db42PresetItems(name){
   db42PresetMemo={sig:sig,items:items};
   return items;
 }
+/* --- 1.6.43 : ajout automatique unique des groupes HD --- */
+var db43AutoRunning=false;
+function db43AutoRecord(){
+  return activeId?db42State.autoFav[activeId]:null;}
+function db43AutoDone(){
+  var src=activeSource(),rec=db43AutoRecord();
+  return !!(src&&rec&&rec.fp===sourceFingerprint(src));
+}
+function db43ApplyAutoFav(manual){
+  if(db43AutoRunning||!activeId)return false;
+  var live=catalog.live||[];
+  if(!live.length){
+    if(manual)showFavToast(
+      "Groupes HD : catalogue Direct non chargé, rien ajouté.");
+    return false;
+  }
+  db43AutoRunning=true;
+  try{
+    /* Recalcul forcé : catégories à jour, pas le mémo d'un
+       affichage progressif aux groupes génériques. */
+    db42PresetMemo=null;
+    var groups=db42ComputePresets(true)||{};
+    var plan=autoFavPlan(groups,Object.keys(favs),
+      function(it){return favKey(it);});
+    var now=Date.now();
+    plan.add.forEach(function(it){
+      favs[favKey(it)]={sourceId:activeId,tab:itemTabOf(it),
+        item:snapshot(it),at:now};
+    });
+    if(plan.added)LS.set("favs",favs);
+    /* Drapeau persisté par source (empreinte : un changement de
+       serveur réarme, un simple mot de passe non). Marqué même
+       à 0 correspondance : pas de ré-ajout ensuite, le retrait
+       manuel est respecté. */
+    var src=activeSource();
+    db42State.autoFav[activeId]={at:now,
+      fp:src?sourceFingerprint(src):"",
+      counts:plan.counts,added:plan.added,total:plan.total,
+      manual:!!manual};
+    db42Save();
+    invalidateFavCaches();
+    updateFavButtons();
+    updateViewChips();
+    db42RenderPresetBar();
+    var countsTxt=DB42_PRESET_NAMES.map(function(name){
+      return name+" "+plan.counts[name];}).join(" · ");
+    if(!plan.total)
+      showFavToast("Groupes HD : aucune chaîne France/Belgique/"+
+        "Sport HD trouvée dans cette source, aucun favori ajouté.");
+    else if(plan.added)
+      showFavToast("★ Groupes HD ajoutés aux favoris : "+
+        countsTxt+" ("+plan.added+" nouveau(x) favori(s)).");
+    else
+      showFavToast("★ Groupes HD déjà en favoris : "+countsTxt+
+        " (0 nouveau).");
+    /* Auto : le rendu de fin de chargement/restauration qui suit
+       montre les favoris ; manuel (réglages) : rafraîchir la vue
+       Favoris derrière la modale. */
+    if(manual&&view==="fav"&&tab==="live")render();
+    return true;
+  }finally{db43AutoRunning=false;}
+}
+function db43MaybeAutoFav(){
+  if(!activeId||displayedSourceId!==activeId)return false;
+  var decision=autoFavDecision({done:db43AutoDone(),
+    complete:!!liveCompleteSources[activeId],
+    liveCount:(catalog.live||[]).length});
+  if(decision!=="run")return false;
+  return db43ApplyAutoFav(false);
+}
 function db42RenderPresetBar(){
   var bar=$("db42Presets");if(!bar)return;
   var show=tab==="live"&&view==="all"&&
@@ -14394,7 +14763,9 @@ function db42RenderPresetBar(){
       db42ActivePreset===name?"true":"false");
     b.title="Groupe favori préprogrammé : chaînes "+name+
       " strictes (SD et 4K exclues), depuis la source active. "+
-      "Tes favoris manuels ne sont pas modifiés.";
+      "Ajoutées automatiquement aux favoris au premier "+
+      "catalogue Direct complet (une fois par source) ; "+
+      "tes favoris manuels ne sont jamais retirés.";
     b.onclick=function(){
       db42ActivePreset=db42ActivePreset===name?null:name;
       if(db42ActivePreset){$("cat").value="";syncChoiceButtons();}
@@ -14426,8 +14797,12 @@ function db42RenderPresetBar(){
   var origRender=render;
   render=function(){
     var r=origRender();
-    if(r&&r.then)r.then(function(){db42RenderPresetBar();});
-    else setTimeout(db42RenderPresetBar,60);
+    var after=function(){
+      var applied=db43MaybeAutoFav();
+      db42RenderPresetBar();
+      if(applied&&view==="fav"&&tab==="live")render();};
+    if(r&&r.then)r.then(after);
+    else setTimeout(after,60);
     return r;
   };
 })();
@@ -14461,8 +14836,9 @@ function db42RenderGuideGrid(body,channels){
   row.appendChild(prev);row.appendChild(nowB);row.appendChild(next);
   row.appendChild(db41El("span","db41Note",
     channels.length+" chaînes · fenêtre "+DB42_GRID_ROWS+
-    " lignes (DOM borné) · EPG déjà chargé ou 1 chaîne à la "+
-    "demande, aucune rafale · replay si archive déclarée."));
+    " lignes (DOM borné) · EPG des chaînes visibles chargé "+
+    "automatiquement, 1 requête à la fois, aucune rafale · "+
+    "replay si archive déclarée."));
   body.appendChild(row);
   var wrap=db41El("div","db42GridWrap");wrap.id="db42GridWrap";
   wrap.setAttribute("aria-label","Grille des programmes");
@@ -14501,89 +14877,313 @@ function db42RenderGuideGrid(body,channels){
   },{passive:true});
   wrap.addEventListener("keydown",db42GridKey);
 }
+/* --- 1.6.43 : EPG automatique des chaînes visibles ---
+   File séquentielle bornée à la fenêtre affichée (14 lignes),
+   une requête à la fois via la porte unique (db41LoadGuideChannel
+   -> fetchJson/stalkerFetch, gatePriority 8, cooldown respecté),
+   cache 10 min réutilisé, annulation à la fermeture du guide,
+   au changement de source/mode ou au démarrage d'une lecture.
+   Rafraîchissement ligne par ligne, focus D-pad conservé. */
+var db43EpgState={},db43EpgQueue=null,db43EpgCtx=null;
+var db43EpgCtxSeq=0,db43EpgTimer=null,db43EpgForce={};
+function db43EpgFresh(it){
+  var c=db41EpgCache[itemKey(it)];
+  return c&&Date.now()-c.at<10*60*1000?c:null;
+}
+function db43EpgNeeds(it){
+  if(db43EpgFresh(it))return false;
+  var st=db43EpgState[itemKey(it)];
+  if(!st)return true;
+  if(st.state==="queued"||st.state==="loading")
+    return !(db43EpgQueue&&db43EpgQueue.isBusy(itemKey(it)));
+  /* Échec/sans EPG/vide : pas de boucle au défilement ni au
+     re-rendu ; Réessayer sur la ligne, ou réouverture du guide
+     (nouveau contexte) pour l'échec. */
+  if(st.state==="error")
+    return !db43EpgCtx||st.ctx!==db43EpgCtx.id;
+  if(st.state==="empty"||st.state==="no-source")
+    return Date.now()-(st.at||0)>=10*60*1000;
+  return true;
+}
+function db43EpgCanRun(){
+  return !!(db43EpgCtx&&db43EpgCtx.sourceId===activeId&&
+    db43EpgCtx.generation===generation&&
+    db41Guide.mode==="grid"&&
+    db41GuideModal.classList.contains("open")&&
+    !document.hidden&&
+    !$("player").classList.contains("open"));
+}
+function db43EpgVisible(){
+  var slice=windowSlice(db42Grid.channels.length,
+    db42Grid.rowStart,DB42_GRID_ROWS);
+  return db42Grid.channels.slice(slice.start,slice.end);
+}
+function db43EpgNote(){
+  var note=$("db41GuideNote");
+  if(!note||db41Guide.mode!=="grid")return;
+  var visible=db43EpgVisible();
+  if(!visible.length)return;
+  var ready=0,errors=0;
+  visible.forEach(function(it){
+    var st=db43EpgState[itemKey(it)];
+    if(db43EpgFresh(it)||(st&&(st.state==="loaded"||
+       st.state==="empty"||st.state==="no-source")))ready++;
+    else if(st&&st.state==="error")errors++;
+  });
+  var stats=db43EpgQueue?db43EpgQueue.stats():null;
+  var busy=stats&&(stats.running||stats.pending>0);
+  note.textContent="EPG des chaînes visibles : "+ready+"/"+
+    visible.length+" prêtes"+
+    (busy?" · chargement séquentiel (1 requête à la fois, "+
+      "cache réutilisé, annulé à la fermeture)…":"")+
+    (errors?" · "+errors+" en échec — Réessayer sur la ligne.":"")+
+    " Replay seulement si archive déclarée.";
+}
+function db43RefreshGridRow(it){
+  var box=$("db42GridRows");if(!box||!it)return;
+  var key=itemKey(it),old=null;
+  Array.prototype.forEach.call(box.children,function(row){
+    if(row.getAttribute("data-rowkey")===key)old=row;});
+  if(!old)return;
+  var rowIdx=+old.getAttribute("data-rowidx");
+  var ae=document.activeElement;
+  var focusKey=ae&&old.contains(ae)&&ae.getAttribute?
+    ae.getAttribute("data-gk"):null;
+  var fresh=db42BuildGridRow(it,rowIdx);
+  box.replaceChild(fresh,old);
+  if(focusKey){
+    var target=fresh.querySelector(
+      '[data-gk="'+focusKey+'"]')||
+      fresh.querySelector('[data-gk="'+rowIdx+':0"]')||
+      fresh.querySelector(".db42Chan");
+    if(target)try{target.focus({preventScroll:true});}
+      catch(e){try{target.focus();}catch(e2){}}
+  }
+}
+function db43EpgSetState(it,state,info){
+  db43EpgState[itemKey(it)]={state:state,
+    msg:(info&&info.msg)||"",code:(info&&info.code)||null,
+    at:Date.now(),ctx:db43EpgCtx?db43EpgCtx.id:0};
+  db43RefreshGridRow(it);
+}
+function db43EpgLoadOne(it){
+  var fresh=db43EpgFresh(it);
+  if(fresh)return Promise.resolve({
+    state:fresh.list.length?"loaded":"empty",cached:true});
+  var key=itemKey(it),force=!!db43EpgForce[key];
+  delete db43EpgForce[key];
+  return new Promise(function(resolve){
+    db41LoadGuideChannel(it,function(list,info){
+      resolve(info||{state:list&&list.length?"loaded":"empty"});
+    },{silent:true,force:force,
+       sourceId:db43EpgCtx?db43EpgCtx.sourceId:activeId});
+  });
+}
+function db43EpgStartCtx(){
+  if(db43EpgQueue)db43EpgQueue.cancel();
+  db43EpgCtx={id:++db43EpgCtxSeq,sourceId:activeId,
+    generation:generation};
+  db43EpgQueue=makeEpgQueue(db43EpgLoadOne,{
+    limit:DB42_GRID_ROWS,
+    keyOf:function(it){return itemKey(it);},
+    canRun:db43EpgCanRun,
+    onState:function(it,state,info){
+      if(!db43EpgCtx)return;
+      db43EpgSetState(it,state,info);
+      /* Stalker : un appel a pu remplir le cache des voisines
+         visibles — les marquer prêtes sans requête en plus. */
+      if(state==="loaded"||state==="empty")
+        db43EpgVisible().forEach(function(other){
+          if(other===it)return;
+          var c=db43EpgFresh(other);
+          var st=db43EpgState[itemKey(other)];
+          if(c&&(!st||st.state==="queued"||
+             st.state==="loading"))
+            db43EpgSetState(other,
+              c.list.length?"loaded":"empty",{cached:true});
+        });
+      db43EpgNote();
+    },
+    onDrop:function(items,reason,info){
+      items.forEach(function(it){
+        if(reason==="stop")
+          db43EpgSetState(it,"error",info);
+        else{
+          var st=db43EpgState[itemKey(it)];
+          if(st&&st.state==="queued"){
+            delete db43EpgState[itemKey(it)];
+            db43RefreshGridRow(it);
+          }
+        }
+      });
+      db43EpgNote();
+    },
+    onIdle:function(){db43EpgNote();}
+  });
+}
+function db43CancelEpg(){
+  if(db43EpgTimer){clearTimeout(db43EpgTimer);db43EpgTimer=null;}
+  if(db43EpgQueue)db43EpgQueue.cancel();
+  db43EpgCtx=null;
+}
+function db43ScheduleEpgVisible(){
+  if(db41Guide.mode!=="grid")return;
+  if(!db43EpgCtx||db43EpgCtx.sourceId!==activeId||
+     db43EpgCtx.generation!==generation)
+    db43EpgStartCtx();
+  var visible=db43EpgVisible();
+  visible.forEach(function(it){
+    var c=db43EpgFresh(it);
+    if(c){
+      var st=db43EpgState[itemKey(it)];
+      if(!st||st.state==="queued"||st.state==="loading")
+        db43EpgState[itemKey(it)]={
+          state:c.list.length?"loaded":"empty",msg:"",
+          at:c.at,ctx:db43EpgCtx.id};
+    }
+  });
+  var need=visible.filter(db43EpgNeeds);
+  if(need.length){
+    var cd=getCooldown(activeSource());
+    if(cd){
+      /* Refroidissement : aucune requête, état clair + Réessayer. */
+      need.forEach(function(it){
+        db43EpgSetState(it,"error",{code:"cooldown",
+          msg:"Pause de protection (refroidissement), réessaie dans "+
+            cooldownWaitLabel(cd)+"."});});
+      db43EpgNote();
+      return;
+    }
+  }
+  if(db43EpgTimer)clearTimeout(db43EpgTimer);
+  /* Laisser la grille peindre, coalescer les défilements. */
+  db43EpgTimer=setTimeout(function(){
+    db43EpgTimer=null;
+    if(!db43EpgQueue||db41Guide.mode!=="grid")return;
+    db43EpgQueue.setWindow(
+      db43EpgVisible().filter(db43EpgNeeds));
+    db43EpgNote();
+  },40);
+  db43EpgNote();
+}
+function db43RetryEpg(it){
+  if(!it)return;
+  if(!db43EpgCtx||db43EpgCtx.sourceId!==activeId||
+     db43EpgCtx.generation!==generation)
+    db43EpgStartCtx();
+  delete db43EpgState[itemKey(it)];
+  db43EpgForce[itemKey(it)]=true;
+  var cd=getCooldown(activeSource());
+  if(cd){
+    db43EpgSetState(it,"error",{code:"cooldown",
+      msg:"Pause de protection (refroidissement), réessaie dans "+
+        cooldownWaitLabel(cd)+"."});
+    db43EpgNote();
+    return;
+  }
+  db43EpgQueue.enqueueOne(it);
+  db43EpgNote();
+}
+function db42BuildGridRow(it,rowIdx){
+  var startMs=db42Grid.startMs,
+      endMs=startMs+db42Grid.hours*3600*1000,now=Date.now();
+  var rowEl=db41El("div","db42Row");
+  rowEl.setAttribute("data-rowkey",itemKey(it));
+  rowEl.setAttribute("data-rowidx",String(rowIdx));
+  var chan=db41El("button","db42Chan","📺 "+(it.name||""));
+  chan.title=it.name||"";
+  chan.setAttribute("data-gk",rowIdx+":chan");
+  chan.onclick=function(){
+    db41Guide.channel=it;db41Guide.mode="channel";
+    db41RenderGuide();db41LoadGuideChannel(it);};
+  rowEl.appendChild(chan);
+  var track=db41El("div","db42Track");
+  if(now>=startMs&&now<endMs){
+    var line=db41El("div","db42NowLine");
+    line.style.left=((now-startMs)/(endMs-startMs)*100)+"%";
+    track.appendChild(line);
+  }
+  var fresh=db43EpgFresh(it);
+  var list=fresh&&fresh.list?fresh.list:null;
+  function stateCell(text,onclick){
+    var u=db41El("button","db42Cell unknown",
+      (it.epgNow&&!list?"▶ "+it.epgNow+" · ":"")+text);
+    u.style.left="0%";u.style.width="100%";
+    u.setAttribute("data-gk",rowIdx+":0");
+    u.title=text;
+    if(onclick)u.onclick=onclick;
+    track.appendChild(u);
+  }
+  if(list&&list.length){
+    epgGridCells(list,startMs,endMs).forEach(function(cell,ci){
+      var p=cell.prog,state=catchupState(it,p,now);
+      var b=db41El("button",
+        "db42Cell"+(state==="live"?" now":""));
+      b.style.left=cell.left+"%";b.style.width=cell.width+"%";
+      b.setAttribute("data-gk",rowIdx+":"+ci);
+      b.appendChild(document.createTextNode(p.title));
+      b.appendChild(db41El("small",null,
+        db41FmtTime(p.start)+"–"+db41FmtTime(p.end)+
+        (state==="replay"?" · REPLAY":
+         state==="live"?" · EN DIRECT":
+         state==="future"?" · RAPPEL":"")));
+      b.title=p.title+" ("+db41FmtTime(p.start)+"–"+
+        db41FmtTime(p.end)+")";
+      b.onclick=function(){db41ProgramAction(it,p,state);};
+      track.appendChild(b);
+    });
+    if(!track.querySelector(".db42Cell"))
+      stateCell("Aucun programme dans cette fenêtre",
+        function(){
+          db41Guide.channel=it;db41Guide.mode="channel";
+          db41RenderGuide();db41LoadGuideChannel(it);});
+  }else if(fresh){
+    stateCell("Aucun programme fourni pour cette chaîne — Réessayer",
+      function(){db43RetryEpg(it);});
+  }else{
+    var st=db43EpgState[itemKey(it)];
+    if(st&&st.state==="loading")
+      stateCell("⏳ Chargement EPG… (une requête à la fois)",null);
+    else if(st&&st.state==="queued")
+      stateCell("⏳ EPG en file d’attente…",null);
+    else if(st&&st.state==="error")
+      stateCell("⚠ EPG indisponible"+
+        (st.msg?" : "+st.msg:"")+" — Réessayer",
+        function(){db43RetryEpg(it);});
+    else if(st&&st.state==="no-source")
+      stateCell("Sans EPG source"+
+        (st.msg?" : "+st.msg:"")+" — Réessayer",
+        function(){db43RetryEpg(it);});
+    else if(st&&st.state==="empty")
+      stateCell("Aucun programme fourni pour cette chaîne — Réessayer",
+        function(){db43RetryEpg(it);});
+    else
+      stateCell("⏳ EPG : chargement automatique…",null);
+  }
+  rowEl.appendChild(track);
+  return rowEl;
+}
 function db42RenderGridRows(){
   var box=$("db42GridRows");if(!box)return;
   var ae=document.activeElement;
   var focusKey=ae&&ae.getAttribute&&box.contains(ae)?
     ae.getAttribute("data-gk"):null;
-  var startMs=db42Grid.startMs,
-      endMs=startMs+db42Grid.hours*3600*1000,now=Date.now();
   var slice=windowSlice(db42Grid.channels.length,
     db42Grid.rowStart,DB42_GRID_ROWS);
   db42Grid.rowStart=slice.start;
   box.style.transform="translateY("+
     (slice.start*db42GridRowH())+"px)";
   box.innerHTML="";
-  for(var ri=slice.start;ri<slice.end;ri++){
-    (function(it,rowIdx){
-      var rowEl=db41El("div","db42Row");
-      var chan=db41El("button","db42Chan","📺 "+(it.name||""));
-      chan.title=it.name||"";
-      chan.setAttribute("data-gk",rowIdx+":chan");
-      chan.onclick=function(){
-        db41Guide.channel=it;db41Guide.mode="channel";
-        db41RenderGuide();db41LoadGuideChannel(it);};
-      rowEl.appendChild(chan);
-      var track=db41El("div","db42Track");
-      if(now>=startMs&&now<endMs){
-        var line=db41El("div","db42NowLine");
-        line.style.left=((now-startMs)/(endMs-startMs)*100)+"%";
-        track.appendChild(line);
-      }
-      var cached=db41EpgCache[itemKey(it)];
-      var list=cached&&cached.list?cached.list:null;
-      if(list&&list.length){
-        epgGridCells(list,startMs,endMs).forEach(function(cell,ci){
-          var p=cell.prog,state=catchupState(it,p,now);
-          var b=db41El("button",
-            "db42Cell"+(state==="live"?" now":""));
-          b.style.left=cell.left+"%";b.style.width=cell.width+"%";
-          b.setAttribute("data-gk",rowIdx+":"+ci);
-          b.appendChild(document.createTextNode(p.title));
-          b.appendChild(db41El("small",null,
-            db41FmtTime(p.start)+"–"+db41FmtTime(p.end)+
-            (state==="replay"?" · REPLAY":
-             state==="live"?" · EN DIRECT":
-             state==="future"?" · RAPPEL":"")));
-          b.title=p.title+" ("+db41FmtTime(p.start)+"–"+
-            db41FmtTime(p.end)+")";
-          b.onclick=function(){db41ProgramAction(it,p,state);};
-          track.appendChild(b);
-        });
-        if(!track.querySelector(".db42Cell")){
-          var empty=db41El("button","db42Cell unknown",
-            "Aucun programme dans cette fenêtre");
-          empty.style.left="0%";empty.style.width="100%";
-          empty.setAttribute("data-gk",rowIdx+":0");
-          empty.onclick=function(){
-            db41Guide.channel=it;db41Guide.mode="channel";
-            db41RenderGuide();db41LoadGuideChannel(it);};
-          track.appendChild(empty);
-        }
-      }else{
-        var u=db41El("button","db42Cell unknown",
-          (it.epgNow?"▶ "+it.epgNow+" · ":"")+
-          "EPG non chargé — toucher pour charger cette chaîne");
-        u.style.left="0%";u.style.width="100%";
-        u.setAttribute("data-gk",rowIdx+":0");
-        u.onclick=function(){
-          u.textContent="Chargement EPG (une requête)…";
-          u.disabled=true;
-          db41LoadGuideChannel(it,function(){
-            if(db41Guide.mode==="grid")db42RenderGridRows();
-          });
-        };
-        track.appendChild(u);
-      }
-      rowEl.appendChild(track);
-      box.appendChild(rowEl);
-    })(db42Grid.channels[ri],ri);
-  }
+  for(var ri=slice.start;ri<slice.end;ri++)
+    box.appendChild(db42BuildGridRow(db42Grid.channels[ri],ri));
   if(focusKey){
     var target=box.querySelector('[data-gk="'+focusKey+'"]');
     if(target)try{target.focus({preventScroll:true});}
       catch(e){try{target.focus();}catch(e2){}}
   }
+  /* Nouvelles lignes visibles (ouverture, défilement, D-pad) :
+     EPG automatique séquentiel borné à cette fenêtre. */
+  db43ScheduleEpgVisible();
 }
 function db42GridKey(ev){
   var ae=document.activeElement;
@@ -14636,6 +15236,46 @@ function db42GridKey(ev){
   }
   if(!focusGk(target+":"+parts[1]))focusGk(target+":0");
 }
+
+/* --- 1.6.43 : cycle de vie de la file EPG du guide --- */
+(function(){
+  var origOpenGuide=db41OpenGuide;
+  db41OpenGuide=function(channel){
+    db43EpgStartCtx();
+    var r=origOpenGuide(channel);
+    if(!db41GuideModal.classList.contains("open"))
+      db43CancelEpg();
+    else db43ScheduleEpgVisible();
+    return r;
+  };
+  var origRenderGuide=db41RenderGuide;
+  db41RenderGuide=function(){
+    var r=origRenderGuide();
+    if(db41Guide.mode!=="grid")db43CancelEpg();
+    else db43ScheduleEpgVisible();
+    return r;
+  };
+  var origDb41Close=db41Close;
+  db41Close=function(m){
+    if(m===db41GuideModal)db43CancelEpg();
+    return origDb41Close(m);
+  };
+  var origCloseModals=closeModals;
+  closeModals=function(){
+    db43CancelEpg();
+    return origCloseModals();
+  };
+  /* Pause : page masquée = file en pause entre deux requêtes,
+     reprise au retour si le guide est toujours ouvert. */
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden)return;
+    if(db43EpgQueue&&db41Guide.mode==="grid"&&
+       db41GuideModal.classList.contains("open")){
+      db43EpgQueue.resume();
+      db43ScheduleEpgVisible();
+    }
+  });
+})();
 
 /* --- Anti-blocage zap Direct : watchdog + boutons --- */
 var db42Watch={attempts:0,lastTime:-1,lastProgressAt:0,key:null,
@@ -14766,24 +15406,45 @@ function db42WatchTick(){
       }
     },true);
   }
+  /* 1.6.43 : jaune/F/Favori en capture, avant la navigation
+     spatiale ; touches couleur Tizen enregistrées plus haut.
+     Bascule sans lancer la lecture : chaîne en lecture, chaîne
+     focalisée (liste Direct ou ligne du guide), sinon chaîne
+     sélectionnée. Appui maintenu = un seul basculement. */
   document.addEventListener("keydown",function(ev){
     var key=ev.key||"",code=ev.keyCode||ev.which||0;
     if(!isFavKey(key,code))return;
     var ae=document.activeElement;
     var tag=ae&&ae.tagName?ae.tagName.toLowerCase():"";
-    if(tag==="input"||tag==="textarea"||tag==="select")return;
-    if(document.querySelector(".modal.open"))return;
-    var it=null;
-    if($("player").classList.contains("open")){
-      if(currentPlaying&&currentPlaying.item.kind==="live")
-        it=currentPlaying.item;
-    }else if(tab==="live"){
-      var li=ae&&ae.closest?ae.closest(".chan"):null;
-      it=(li&&li._item)||selectedLive;
+    var li=ae&&ae.closest?ae.closest(".chan"):null;
+    var rowEl=ae&&ae.closest?ae.closest(".db42Row"):null;
+    var guideChan=null;
+    if(rowEl){
+      var rk=rowEl.getAttribute("data-rowkey");
+      guideChan=db42Grid.channels.filter(function(ch){
+        return itemKey(ch)===rk;})[0]||null;
     }
+    if(!guideChan)guideChan=db41Guide.channel;
+    var action=favKeyAction({
+      repeat:!!ev.repeat,
+      typing:tag==="input"||tag==="textarea"||tag==="select",
+      modifier:!!(ev.ctrlKey||ev.metaKey||ev.altKey),
+      modal:db41GuideModal.classList.contains("open")?"guide":
+        (document.querySelector(".modal.open")?"other":null),
+      playerOpen:$("player").classList.contains("open"),
+      hasPlaying:!!(currentPlaying&&currentPlaying.item),
+      tab:tab,
+      hasFocusedChan:!!(li&&li._item),
+      hasSelectedLive:!!selectedLive,
+      hasGuideChan:!!guideChan});
+    if(action==="ignore")return;
+    var it=action==="toggle-player"?currentPlaying.item:
+      action==="toggle-guide"?guideChan:
+      action==="toggle-focused"?li._item:selectedLive;
     if(!it)return;
     ev.preventDefault();ev.stopPropagation();
-    toggleFav(it,ae&&ae.closest?ae.closest(".chan"):null);
+    if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();
+    toggleFav(it,li);
   },true);
 })();
 
@@ -14798,16 +15459,28 @@ function db42WatchTick(){
     if(!groups){
       secPreset.appendChild(db41El("p","db41Note",
         "Catalogue Direct non chargé : les groupes France HD, "+
-        "Belgique HD et Sport HD seront calculés depuis la "+
-        "source active dès son chargement."));
+        "Belgique HD et Sport HD seront calculés et ajoutés "+
+        "automatiquement aux favoris au premier catalogue "+
+        "Direct complet de la source active (une fois par source)."));
     }else{
+      var rec=db43AutoRecord();
       secPreset.appendChild(db41El("p","db41Note",
         DB42_PRESET_NAMES.map(function(name){
           return name+" : "+(groups[name]||[]).length+
             " chaîne(s)";}).join(" · ")+
         ". HD/FHD strictes (SD et 4K exclues), sans doublons, "+
         "persistés par source. Boutons ★ sous les vues en "+
-        "Direct. Tes favoris manuels (☆) ne sont jamais modifiés."));
+        "Direct. "+
+        (db43AutoDone()?
+          "Ajout automatique aux favoris déjà fait pour cette "+
+          "source"+(rec&&rec.at?" le "+
+            new Date(rec.at).toLocaleDateString("fr-FR"):"")+
+          " : aucun ré-ajout automatique, ton retrait manuel "+
+          "est respecté. Bouton ci-dessous pour ré-ajouter "+
+          "explicitement.":
+          "Ajout automatique aux favoris au premier catalogue "+
+          "Direct complet de cette source (une fois).")+
+        " Tes favoris manuels (☆) ne sont jamais retirés."));
       var row=db41El("div","db41Row");
       var recalc=db41El("button","ghost",
         "Recalculer depuis la source active");
@@ -14815,7 +15488,13 @@ function db42WatchTick(){
         db42PresetMemo=null;db42ComputePresets(true);
         db42RenderPresetBar();db41RenderSettings();
         showFavToast("Groupes favoris HD recalculés.");};
-      row.appendChild(recalc);secPreset.appendChild(row);
+      row.appendChild(recalc);
+      var addBtn=db41El("button","ghost",
+        "Ajouter ces groupes HD aux favoris");
+      addBtn.onclick=function(){
+        if(db43ApplyAutoFav(true))db41RenderSettings();};
+      row.appendChild(addBtn);
+      secPreset.appendChild(row);
     }
     var secDvb=db41Section(body,"📡 DVB-T (antenne TNT)");
     secDvb.appendChild(db41El("p","db41Note",
@@ -14824,16 +15503,319 @@ function db42WatchTick(){
       "DVB-T de l'appareil. Aucune recherche de chaînes "+
       "terrestres n'est proposée ici ; passe par l'app native "+
       "de la TV ou un boîtier compatible pour l'antenne."));
-    var secKeys=db41Section(body,"⌨️ Raccourcis 1.6.42");
+    var secKeys=db41Section(body,"⌨️ Raccourcis 1.6.43");
     secKeys.appendChild(db41El("p","db41Note",
       "Direct plein écran : ←/→ naviguent à l'écran (pas de "+
       "zap), zap par Chaîne +/− ou ⏮/⏭, retour liste par "+
       "Retour/⏹. Film/série : ←/→ = ±10 s. F ou touche "+
-      "jaune/Favori : favori de la chaîne sans lancer la "+
-      "lecture (aussi appui long sur une chaîne, ou ☆)."));
+      "jaune/Favori : favori de la chaîne focalisée, du guide "+
+      "ou en lecture, sans lancer la lecture (aussi appui long "+
+      "sur une chaîne, ou ☆). Guide TV : EPG des chaînes "+
+      "visibles chargé automatiquement, une requête à la fois."));
   };
 })();
+/* --- Paramètres / Personnaliser : fenêtre persistante ---
+   Correctif demandé : une action dans Personnaliser (thème,
+   onglet Direct/Films/Séries, filtre, épingler/masquer/
+   verrouiller un groupe, code parental, sauvegarde, recalcul
+   ou ajout des groupes HD aux favoris) ou dans Paramètres
+   (sources) ne ferme plus la fenêtre et n'oblige plus à y
+   retourner. Chaque action reconstruisait le corps de la
+   fenêtre (innerHTML="") : le bouton focalisé disparaissait,
+   le focus D-pad retombait sur le corps de page, le
+   défilement repartait en haut et, sur TV, la fenêtre
+   semblait se fermer. Désormais chaque re-rendu capture puis
+   restaure : fenêtre ouverte, onglet Groupes courant,
+   défilements (feuille + listes), élément focalisé (même
+   groupe + même action, même si la rangée change de place),
+   curseur du filtre et texte de sauvegarde chiffrée/statut.
+   Les secrets saisis (code parental, mot de passe de
+   sauvegarde) ne sont volontairement pas restaurés après un
+   re-rendu. Fermeture uniquement par Fermer, Retour/Échap
+   ou clic sur le fond, hors feuille. Exceptions explicites
+   ouvrant un autre écran plein : restauration confirmée
+   (rechargement), sélecteur de fichier d'import, export
+   (téléchargement), et côté sources Utiliser/Ajouter/
+   Importer/secours (connexion + catalogue plein écran). */
+(function(){
+  function walkSettings(root,fn){
+    if(!root||!root.children)return;
+    Array.prototype.forEach.call(root.children,function(c){
+      fn(c);walkSettings(c,fn);});
+  }
+  function focusablesIn(root){
+    var out=[];
+    walkSettings(root,function(el){
+      var tag=(el.tagName||"").toUpperCase();
+      if((tag==="BUTTON"||tag==="INPUT"||tag==="TEXTAREA"||
+          tag==="SELECT")&&!el.hidden&&!el.disabled)out.push(el);
+    });
+    return out;
+  }
+  function rowContext(el){
+    var p=el.parentNode;
+    while(p){
+      if(p.classList&&p.classList.contains&&
+         p.classList.contains("db41GroupRow")){
+        var g=p.children&&p.children[0];
+        return g?String(g.textContent||""):"";
+      }
+      p=p.parentNode;
+    }
+    return "";
+  }
+  function keyOf(el,seen){
+    var base;
+    if(el.id)base="id:"+el.id;
+    else{
+      var label=String(el.textContent||el.placeholder||
+        (el.getAttribute&&el.getAttribute("aria-label"))||"")
+        .replace(/\s+/g," ").trim();
+      /* Le libellé change après la première définition. */
+      if(label==="Définir le code"||label==="Changer le code")
+        label="code-parental";
+      base=(el.tagName||"")+":"+rowContext(el)+"|"+label;
+    }
+    var n=seen[base]||0;seen[base]=n+1;
+    return base+"#"+n;
+  }
+  function keysOf(list){
+    var seen={},out=[];
+    list.forEach(function(el){out.push(keyOf(el,seen));});
+    return out;
+  }
+  function modalIsOpen(modal,id){
+    if(modal&&modal.classList&&modal.classList.contains("open"))
+      return true;
+    var el=id?$(id):null;
+    return !!(el&&el.classList&&el.classList.contains("open"));
+  }
+  function modalSetOpen(modal,id){
+    if(modal&&modal.classList)modal.classList.add("open");
+    var el=id?$(id):null;
+    if(el&&el!==modal&&el.classList)el.classList.add("open");
+  }
+  function focusKeep(el){
+    if(!el)return;
+    try{el.focus({preventScroll:true});}
+    catch(e){try{el.focus();}catch(e2){}}
+  }
+  /* Clic d'action dans une feuille : jamais transmis au fond
+     de la fenêtre. Même si le bouton cliqué est détruit par
+     le re-rendu pendant le clic, le fond ne peut pas recevoir
+     un clic « dehors » qui fermerait la fenêtre. Le clic sur
+     le fond lui-même (hors feuille) reste une fermeture
+     explicite de l'utilisateur. */
+  [db41SettingsModal,db41ConfirmModal,db41PinModal,
+   db41GuideModal,db41HomeModal,db41SearchModal]
+  .forEach(function(m){
+    var sheet=m&&m.children?m.children[0]:null;
+    if(sheet&&sheet.addEventListener)
+      sheet.addEventListener("click",function(ev){
+        ev.stopPropagation();});
+  });
+  if(document.querySelectorAll)
+    Array.prototype.forEach.call(
+      document.querySelectorAll(".modal .sheet"),
+      function(sheet){
+        sheet.addEventListener("click",function(ev){
+          ev.stopPropagation();});
+      });
+
+  /* Personnaliser : re-rendu sans perdre fenêtre/onglet/
+     défilement/focus, quelle que soit l'action déclencheuse. */
+  var origRenderSettings=db41RenderSettings;
+  db41RenderSettings=function(){
+    var body=$("db41SettingsBody");
+    var wasOpen=modalIsOpen(db41SettingsModal,"db41Settings");
+    var sheet=db41SettingsModal&&db41SettingsModal.children?
+      db41SettingsModal.children[0]:null;
+    var before=body?focusablesIn(body):[];
+    var beforeKeys=keysOf(before);
+    var focusIdx=before.indexOf(document.activeElement);
+    var focusKey=focusIdx>=0?beforeKeys[focusIdx]:null;
+    var selStart=null,selEnd=null;
+    if(focusIdx>=0){
+      try{
+        selStart=document.activeElement.selectionStart;
+        selEnd=document.activeElement.selectionEnd;
+      }catch(e){}
+    }
+    var listScrolls=[];
+    if(body)walkSettings(body,function(el){
+      if(el.classList&&el.classList.contains&&
+         el.classList.contains("db41List"))
+        listScrolls.push(el.scrollTop||0);
+    });
+    var sheetTop=sheet?sheet.scrollTop||0:0;
+    var sheetLeft=sheet?sheet.scrollLeft||0:0;
+    var keepText={},keepStatus=null;
+    var oldText=$("db41BackupText");
+    if(oldText&&oldText.value)keepText.value=oldText.value;
+    var oldStatus=$("db41BackupStatus");
+    if(oldStatus&&oldStatus.textContent)
+      keepStatus=oldStatus.textContent;
+    var tabBefore=db41SettingsTab;
+    var result=origRenderSettings();
+    if(!wasOpen)return result;
+    /* Action terminée : fenêtre toujours ouverte, même onglet
+       Groupes (le clic d'onglet l'a déjà changé avant rendu). */
+    db41SettingsTab=tabBefore;
+    if(!modalIsOpen(db41SettingsModal,"db41Settings"))
+      modalSetOpen(db41SettingsModal,"db41Settings");
+    if(keepText.value){
+      var newText=$("db41BackupText");
+      if(newText&&!newText.value)newText.value=keepText.value;
+    }
+    if(keepStatus){
+      var newStatus=$("db41BackupStatus");
+      if(newStatus&&!newStatus.textContent)
+        newStatus.textContent=keepStatus;
+    }
+    var after=body?focusablesIn(body):[];
+    var afterKeys=keysOf(after);
+    var target=null;
+    if(focusKey){
+      var hit=afterKeys.indexOf(focusKey);
+      if(hit>=0)target=after[hit];
+      else if(after.length)
+        target=after[Math.min(focusIdx,after.length-1)];
+    }
+    if(target){
+      focusKeep(target);
+      if(selStart!=null&&target.setSelectionRange){
+        try{target.setSelectionRange(selStart,selEnd);}
+        catch(e){}
+      }
+    }
+    var lists=[];
+    if(body)walkSettings(body,function(el){
+      if(el.classList&&el.classList.contains&&
+         el.classList.contains("db41List"))lists.push(el);
+    });
+    lists.forEach(function(el,i){
+      if(i<listScrolls.length)el.scrollTop=listScrolls[i];
+    });
+    if(sheet){
+      sheet.scrollTop=sheetTop;sheet.scrollLeft=sheetLeft;
+      /* Rangée épinglée déplacée hors de la zone visible :
+         ajustement minimal pour garder le focus visible,
+         sans repartir en haut de la fenêtre. */
+      if(target&&target.getBoundingClientRect&&
+         sheet.getBoundingClientRect){
+        var tr=target.getBoundingClientRect();
+        var sr=sheet.getBoundingClientRect();
+        if(tr&&(tr.bottom<sr.top||tr.top>sr.bottom)&&
+           target.scrollIntoView){
+          try{target.scrollIntoView({block:"nearest"});}
+          catch(e){}
+        }
+      }
+    }
+    return result;
+  };
+
+  /* Paramètres (sources) : même persistance pour les actions
+     qui restent dans la fenêtre (Modifier, Supprimer une
+     source non active, enregistrement d'une modification de
+     source non active). Utiliser/Ajouter/Importer/secours
+     ouvrent explicitement connexion + catalogue plein écran :
+     fermeture assumée, inchangée. */
+  var origRenderSources=renderSources;
+  renderSources=function(){
+    var box=$("srcList"),scrollEl=$("sourcesScroll");
+    var wasOpen=modalIsOpen(null,"modalSources");
+    var ae=document.activeElement;
+    var rows=box&&box.children?
+      Array.prototype.slice.call(box.children):[];
+    var rowIdx=-1,label="";
+    rows.forEach(function(row,i){
+      walkSettings(row,function(el){
+        if(el===ae){
+          rowIdx=i;
+          label=String(el.textContent||"")
+            .replace(/\s+/g," ").trim();
+        }
+      });
+    });
+    var top=scrollEl?scrollEl.scrollTop||0:0;
+    var result=origRenderSources();
+    if(!wasOpen)return result;
+    if(!modalIsOpen(null,"modalSources"))
+      modalSetOpen(null,"modalSources");
+    if(scrollEl)scrollEl.scrollTop=top;
+    if(rowIdx>=0&&box&&box.children&&box.children.length){
+      var newRows=Array.prototype.slice.call(box.children);
+      var row=newRows[Math.min(rowIdx,newRows.length-1)];
+      var found=null,first=null;
+      walkSettings(row,function(el){
+        if((el.tagName||"").toUpperCase()==="BUTTON"){
+          if(!first)first=el;
+          if(String(el.textContent||"")
+               .replace(/\s+/g," ").trim()===label)found=el;
+        }
+      });
+      focusKeep(found||first);
+      if(scrollEl)scrollEl.scrollTop=top;
+    }
+    return result;
+  };
+  /* Annuler une modification masque le bouton focalisé :
+     focus rendu au bouton d'ajout du même formulaire,
+     fenêtre toujours ouverte. */
+  var origCancelEdit=cancelEdit;
+  cancelEdit=function(){
+    var ae=document.activeElement;
+    var map={btnCancelEditM3u:"btnAddM3u",
+      btnCancelEditXt:"btnAddXt",btnCancelEditSt:"btnAddSt"};
+    var targetId=ae&&ae.id?map[ae.id]:null;
+    var result=origCancelEdit();
+    if(targetId&&$(targetId))focusKeep($(targetId));
+    return result;
+  };
+  /* Les boutons Annuler avaient capturé l'ancienne référence. */
+  ["btnCancelEditM3u","btnCancelEditXt","btnCancelEditSt"]
+  .forEach(function(id){
+    if($(id))$(id).onclick=cancelEdit;
+  });
+  /* Journal ouvert depuis Paramètres (sources) : Fermer,
+     Retour ou clic fond ne ferment que le Journal et
+     rendent le focus à Paramètres, restée ouverte dessous
+     avec son défilement intact. Hors Paramètres, comportement
+     inchangé (fermeture complète). */
+  function closeJournalOnly(){
+    var journal=$("modalJournal");
+    if(journal&&journal.classList)
+      journal.classList.remove("open");
+    focusKeep($("btnJournal2"));
+  }
+  var journalModal=$("modalJournal");
+  if(journalModal&&journalModal.addEventListener)
+    journalModal.addEventListener("click",function(ev){
+      if(!modalIsOpen(null,"modalSources"))return;
+      var closeBtn=$("btnJournalClose");
+      if(ev.target===journalModal||ev.target===closeBtn){
+        ev.preventDefault();ev.stopPropagation();
+        if(ev.stopImmediatePropagation)
+          ev.stopImmediatePropagation();
+        closeJournalOnly();
+      }
+    },true);
+  document.addEventListener("keydown",function(ev){
+    if(!modalIsOpen(null,"modalSources")||
+       !modalIsOpen(null,"modalJournal"))return;
+    var key=ev.key||"",code=ev.keyCode||ev.which||0;
+    if(key==="Escape"||key==="BrowserBack"||
+       code===10009||code===461){
+      ev.preventDefault();ev.stopPropagation();
+      if(ev.stopImmediatePropagation)
+        ev.stopImmediatePropagation();
+      closeJournalOnly();
+    }
+  },true);
+})();
 db42RenderPresetBar();
+db43MaybeAutoFav();
 </script>
 </body>
 </html>
