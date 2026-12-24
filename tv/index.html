@@ -827,7 +827,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.41</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.42</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -1136,11 +1136,13 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 
 <div id="player">
   <div class="bar">
-    <button id="btnPrev" class="small">⏮</button>
+    <button id="btnPrev" class="small" title="Chaîne précédente">⏮</button>
     <div class="t" id="playerTitle"></div>
-    <button id="btnNext" class="small">⏭</button>
+    <button id="btnNext" class="small" title="Chaîne suivante">⏭</button>
     <button id="btnPlayerFav" class="small favBtn" aria-pressed="false">☆ Favori</button>
     <button id="btnPlayerSubs" class="small" aria-haspopup="true" aria-expanded="false" hidden>💬 Sous-titres</button>
+    <button id="btnPlayerRestart" class="small" title="Relancer la chaîne (Direct)">↻ Relancer</button>
+    <button id="btnPlayerStop" class="small" title="Arrêter et revenir à la liste">⏹ Arrêter</button>
     <button id="btnClosePlayer" class="primary small">Fermer</button>
   </div>
   <div id="playerMsg"></div>
@@ -1153,8 +1155,8 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
   <div id="seekFlash" aria-hidden="true"></div>
   <div class="playerControls" id="playerControls">
     <button id="btnPlayPause" class="small" aria-label="Lecture ou pause">⏸</button>
-    <button id="btnSeekBack" class="small" aria-label="Reculer de 30 secondes">−30 s</button>
-    <button id="btnSeekFwd" class="small" aria-label="Avancer de 30 secondes">+30 s</button>
+    <button id="btnSeekBack" class="small" aria-label="Reculer de 10 secondes">−10 s</button>
+    <button id="btnSeekFwd" class="small" aria-label="Avancer de 10 secondes">+10 s</button>
     <input id="playerSeek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position dans la vidéo">
     <span id="playerTime">0:00</span>
     <button id="btnFullscreen" class="small" aria-label="Plein écran">⛶</button>
@@ -1175,7 +1177,7 @@ function playerBarShouldHide(st){
 /* 1.6.40 : seek flèches borné, Retour lecteur en deux temps
    (panneau sous-titres, puis masquer les contrôles, puis fermer),
    navigation spatiale générique (toutes zones). */
-var SEEK_STEP_SECONDS=30;
+var SEEK_STEP_SECONDS=10;
 function seekTargetSeconds(current,delta,duration,seekableEnd){
   current=+current;delta=+delta;
   if(!isFinite(current)||!isFinite(delta))return null;
@@ -4207,6 +4209,110 @@ function channelNumberTarget(items,digits){
   return null;
 }
 
+
+/* ===== 1.6.42 : logique pure (grille EPG 2D, watchdog Direct,
+   flèches lecteur, favori sans lecture, groupes favoris HD) ===== */
+var DB42_PRESET_NAMES=["France HD","Belgique HD","Sport HD"];
+var DB42_WATCHDOG_STALL_MS=12000,DB42_WATCHDOG_MAX_RESTARTS=2;
+function db42Tokens(s){return norm(s||"").split(" ").filter(Boolean);}
+function channelQuality(it){
+  if(!it)return null;
+  var t=db42Tokens((it.name||"")+" "+(it.group||""));
+  function has(x){return t.indexOf(x)>=0;}
+  if(has("4k")||has("uhd")||has("2160p")||has("2160"))return "4k";
+  if(has("sd")||has("480p")||has("480")||has("576p")||has("576")||
+     has("lq"))return "sd";
+  if(has("fhd")||has("1080p")||has("1080")||
+     (has("full")&&has("hd")))return "fhd";
+  if(has("hd")||has("720p")||has("720"))return "hd";
+  return null;
+}
+function db42BaseName(it){
+  var drop={hd:1,fhd:1,sd:1,"4k":1,uhd:1,fr:1,be:1,france:1,
+    belgique:1,belgium:1,belge:1,francais:1,francaise:1,
+    "1080p":1,"720p":1,"2160p":1,"1080":1,"720":1};
+  return db42Tokens(it&&it.name).filter(function(x){
+    return !drop[x];}).join(" ");
+}
+function presetFavGroups(items,cap){
+  cap=cap||300;
+  var out={"France HD":[],"Belgique HD":[],"Sport HD":[]};
+  var best={"France HD":{},"Belgique HD":{},"Sport HD":{}};
+  var order={"France HD":[],"Belgique HD":[],"Sport HD":[]};
+  (items||[]).forEach(function(it){
+    if(!it||!it.name)return;
+    var q=channelQuality(it);
+    if(q!=="hd"&&q!=="fhd")return; /* strict : ni SD, ni 4K, ni inconnu */
+    var gt=db42Tokens(it.group),nt=db42Tokens(it.name);
+    var g=gt.join(" "),n=nt.join(" ");
+    var isFr=gt.indexOf("france")>=0||gt.indexOf("francais")>=0||
+      gt.indexOf("francaise")>=0||gt[0]==="fr"||nt[0]==="fr";
+    var isBe=gt.indexOf("belgique")>=0||gt.indexOf("belgium")>=0||
+      gt.indexOf("belge")>=0||gt[0]==="be"||nt[0]==="be";
+    var isSport=gt.indexOf("sport")>=0||gt.indexOf("sports")>=0||
+      nt.indexOf("sport")>=0||nt.indexOf("sports")>=0||
+      /(^| )(bein|eurosport|espn|dazn|eleven|rmc sport|canal sport)( |$)/.test(g+" "+n);
+    var base=db42BaseName(it)||norm(it.name);
+    [["France HD",isFr],["Belgique HD",isBe],
+     ["Sport HD",isSport]].forEach(function(pair){
+      if(!pair[1])return;
+      var cur=best[pair[0]][base];
+      if(!cur){best[pair[0]][base]={it:it,q:q};
+        order[pair[0]].push(base);}
+      else if(cur.q!=="fhd"&&q==="fhd")
+        best[pair[0]][base]={it:it,q:q}; /* FHD préférée, sans doublon */
+    });
+  });
+  DB42_PRESET_NAMES.forEach(function(name){
+    out[name]=order[name].slice(0,cap).map(function(base){
+      return best[name][base].it;});
+  });
+  return out;
+}
+/* Cellules d'une ligne de grille 2D, bornées à la fenêtre horaire. */
+function epgGridCells(programs,startMs,endMs,maxCells){
+  var span=Math.max(1,endMs-startMs),out=[];
+  (programs||[]).forEach(function(p){
+    if(!p||p.end<=startMs||p.start>=endMs)return;
+    if(out.length>=(maxCells||24))return;
+    var s=Math.max(p.start,startMs),e=Math.min(p.end,endMs);
+    out.push({prog:p,
+      left:Math.round((s-startMs)/span*100000)/1000,
+      width:Math.max(1.5,Math.round((e-s)/span*100000)/1000)});
+  });
+  return out;
+}
+function epgGridWindowStart(nowMs){
+  /* Fenêtre de 3 h : début aligné sur la demi-heure, 30 min avant. */
+  var half=30*60*1000;
+  return Math.floor((nowMs-half)/half)*half;
+}
+function windowSlice(total,start,count){
+  total=Math.max(0,total|0);count=Math.max(1,count|0);
+  start=Math.max(0,Math.min(start|0,Math.max(0,total-count)));
+  return{start:start,end:Math.min(total,start+count)};
+}
+/* Watchdog Direct : relance bornée, jamais de préchargement voisin. */
+function watchdogDecision(st){
+  st=st||{};
+  if(!st.open||!st.live||st.paused||st.ended)return "ignore";
+  if((st.stallMs||0)<DB42_WATCHDOG_STALL_MS)return "ok";
+  return (st.attempts||0)<DB42_WATCHDOG_MAX_RESTARTS?
+    "restart":"giveup";
+}
+/* Flèches gauche/droite lecteur : VOD = seek ±10 s, Direct =
+   navigation à l'écran (jamais zap). Zap = Chaîne +/-, boutons
+   précédent/suivant ou retour liste. */
+function playerArrowAction(kind,dir){
+  if(kind==="movies"||kind==="series")
+    return{action:"seek",delta:dir==="right"?10:-10};
+  return{action:"focus",dir:dir};
+}
+function isFavKey(key,code){
+  return key==="f"||key==="F"||key==="Favorite"||key==="Favorites"||
+    key==="ColorF2Yellow"||code===405||code===404;
+}
+
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,SEEK_STEP_SECONDS:SEEK_STEP_SECONDS,seekTargetSeconds:seekTargetSeconds,playerBackAction:playerBackAction,pickNextSpatial:pickNextSpatial,subtitleChoices:subtitleChoices,pickSubtitle:pickSubtitle,subtitleLabel:subtitleLabel,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -4313,7 +4419,17 @@ if(typeof module!=="undefined"&&module.exports){
     parentalLockedGroup:parentalLockedGroup,
     rootBackAction:rootBackAction,
     backupEnvelopeValid:backupEnvelopeValid,
-    channelNumberTarget:channelNumberTarget,pad2:pad2};
+    channelNumberTarget:channelNumberTarget,pad2:pad2,
+    DB42_PRESET_NAMES:DB42_PRESET_NAMES,
+    channelQuality:channelQuality,
+    presetFavGroups:presetFavGroups,
+    epgGridCells:epgGridCells,
+    epgGridWindowStart:epgGridWindowStart,
+    windowSlice:windowSlice,
+    watchdogDecision:watchdogDecision,
+    DB42_WATCHDOG_STALL_MS:DB42_WATCHDOG_STALL_MS,
+    DB42_WATCHDOG_MAX_RESTARTS:DB42_WATCHDOG_MAX_RESTARTS,
+    playerArrowAction:playerArrowAction,isFavKey:isFavKey};
 }
 </script>
 
@@ -4413,7 +4529,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null;
-var APP_VERSION="1.6.41";
+var APP_VERSION="1.6.42";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -9883,7 +9999,8 @@ function playerFocusLists(){
     return !r||(r.width>=2&&r.height>=2);
   }
   var top=[$("btnPrev"),$("btnNext"),$("btnPlayerFav"),
-    $("btnPlayerSubs"),$("btnClosePlayer")].filter(vis);
+    $("btnPlayerSubs"),$("btnPlayerRestart"),$("btnPlayerStop"),
+    $("btnClosePlayer")].filter(vis);
   var bottom=[$("btnPlayPause"),$("btnSeekBack"),$("btnSeekFwd"),
     $("playerSeek"),$("btnFullscreen")].filter(vis);
   return{top:top,bottom:bottom,all:top.concat(bottom)};
@@ -9960,7 +10077,6 @@ function spatialCandidates(){
       if(seen.indexOf(el)>=0)continue;
       seen.push(el);
       if(el.disabled||el.hidden)continue;
-      if(el.classList&&el.classList.contains("star"))continue;
       if(el.closest&&el.closest("[hidden]"))continue;
       var r=el.getBoundingClientRect?el.getBoundingClientRect():null;
       if(r&&(r.width<2||r.height<2))continue;
@@ -10088,12 +10204,14 @@ function bindPlayerBar(){
         moveSpatialFocus(dir);showPlayerBar(false);return;
       }
       ev.preventDefault();ev.stopPropagation();
-      /* Film/série : seek ±30 s (même contrôles masqués, flash
-         seul). Direct : zapping chaîne précédente/suivante. */
-      if(playerIsVod())
-        seekBySeconds(dir==="right"?SEEK_STEP_SECONDS:
-          -SEEK_STEP_SECONDS);
-      else zap(dir==="right"?1:-1);
+      /* 1.6.42 : film/série = seek ±10 s ; Direct plein écran =
+         navigation à l'écran (afficher les contrôles puis focus),
+         jamais zap. Zap Direct : Chaîne +/-, ⏮/⏭ ou retour liste. */
+      var act=playerArrowAction(
+        currentPlaying?currentPlaying.item.kind:"live",dir);
+      if(act.action==="seek")seekBySeconds(act.delta);
+      else if(wasHidden)showPlayerBar(true);
+      else{moveSpatialFocus(dir);showPlayerBar(false);}
       return;
     }
     if(dir==="up"||dir==="down"){
@@ -12487,7 +12605,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=41",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=42",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
@@ -12996,10 +13114,9 @@ function db41OpenGuide(channel){
     return;
   }
   db41Guide.channel=channel||selectedLive||catalog.live[0];
-  db41Guide.mode="channel";
+  db41Guide.mode="grid"; /* 1.6.42 : grille 2D par défaut */
   db41RenderGuide();
   db41Open(db41GuideModal);
-  db41LoadGuideChannel(db41Guide.channel);
 }
 function db41RenderGuide(){
   var body=$("db41GuideBody");body.innerHTML="";
@@ -13010,14 +13127,14 @@ function db41RenderGuide(){
     db41Guide.mode="channel";db41RenderGuide();
     db41LoadGuideChannel(db41Guide.channel);};
   var bGrid=db41El("button",db41Guide.mode==="grid"?"on":"",
-    "Grille maintenant / suivant");
+    "Grille 2D chaînes × heures");
   bGrid.onclick=function(){
     db41Guide.mode="grid";db41RenderGuide();};
   row.appendChild(bChan);row.appendChild(bGrid);
   body.appendChild(row);
   var note=db41El("p","db41Note");note.id="db41GuideNote";
   note.textContent=db41Guide.mode==="grid"?
-    "Grille légère : programmes déjà connus seulement, aucune requête en rafale. Choisis une chaîne pour charger ses programmes.":
+    "Grille 2D fenêtrée : EPG déjà chargé affiché, chaîne inconnue chargée à la demande (une requête, cache). Replay seulement si archive déclarée.":
     "Programmes chargés à la demande, une chaîne à la fois. Replay seulement si ton fournisseur propose le catchup sur cette chaîne.";
   body.appendChild(note);
   var filter=db41El("input");filter.type="search";
@@ -13033,6 +13150,11 @@ function db41RenderGuide(){
         f.value.length);}catch(e){}}
     },250);});
   body.appendChild(filter);
+  if(db41Guide.mode==="grid"&&
+     typeof db42RenderGuideGrid==="function"){
+    db42RenderGuideGrid(body,db41GuideChannels());
+    return;
+  }
   var cols=db41El("div");cols.id="db41GuideCols";
   var chans=db41El("div","db41List");chans.id="db41GuideChans";
   var progs=db41El("div","db41List");progs.id="db41GuideProgs";
@@ -13157,17 +13279,20 @@ function db41ProgramAction(it,p,state){
     "Programme hors de la fenêtre de replay du fournisseur.":
     "Pas de replay fournisseur pour ce programme.");
 }
-function db41LoadGuideChannel(it){
+function db41LoadGuideChannel(it,onDone){
   if(!it)return;
   var token=++db41GuideToken;
   var key=itemKey(it),cached=db41EpgCache[key];
   if(cached&&Date.now()-cached.at<10*60*1000){
-    db41RenderPrograms(it,cached.list,
-      cached.list.length?"":"Aucun programme fourni pour cette chaîne.");
+    if(db41Guide.mode==="channel")
+      db41RenderPrograms(it,cached.list,
+        cached.list.length?"":"Aucun programme fourni pour cette chaîne.");
+    if(onDone)onDone(cached.list);
     return;
   }
   var src=activeSource();
-  db41RenderPrograms(it,[],"Chargement des programmes…");
+  if(db41Guide.mode==="channel")
+    db41RenderPrograms(it,[],"Chargement des programmes…");
   function done(list,message){
     if(token!==db41GuideToken)return;
     list=list||[];
@@ -13175,12 +13300,16 @@ function db41LoadGuideChannel(it){
     var nn=epgNowNext(list,Date.now());
     if(nn.now)it.epgNow=nn.now.title;
     if(nn.next)it.epgNext=nn.next.title;
-    db41RenderPrograms(it,list,message||
-      (list.length?"":"Aucun programme fourni pour cette chaîne."));
+    if(db41Guide.mode==="channel")
+      db41RenderPrograms(it,list,message||
+        (list.length?"":"Aucun programme fourni pour cette chaîne."));
+    if(onDone)onDone(list);
   }
   function fail(msg){
     if(token!==db41GuideToken)return;
-    db41RenderPrograms(it,[],msg);
+    if(db41Guide.mode==="channel")db41RenderPrograms(it,[],msg);
+    else showFavToast(msg);
+    if(onDone)onDone([]);
   }
   if(src&&src.type==="xtream"&&it.xtreamId!=null){
     var opts={section:"Guide TV",gatePriority:8,
@@ -13829,6 +13958,522 @@ if(activeSource()&&(db41Groups(tab).hidden.length||
     if(!loading){buildCats();render();}
   },50);
 }
+</script>
+
+<style>
+/* ===== 1.6.42 : grille EPG 2D, groupes favoris HD, lecteur ===== */
+#db42Presets{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+#db42Presets button{border:2px solid transparent}
+#db42Presets button.on{background:var(--db41acc);color:#171200;font-weight:800;border-color:var(--db41acc2)}
+.db42GridWrap{overflow:auto;max-height:58dvh;border:1px solid #38321f;border-radius:12px;position:relative;background:rgba(0,0,0,.35)}
+.db42GridInner{min-width:860px;position:relative}
+.db42Ruler{display:flex;margin-left:190px;position:sticky;top:0;z-index:3;background:var(--db41card)}
+.db42Ruler span{flex:1;padding:6px 8px;font-size:.85em;color:var(--mut);border-left:1px solid #38321f}
+.db42Row{display:flex;align-items:stretch;height:64px;border-top:1px solid #2a2517}
+.db42Chan{flex:0 0 190px;width:190px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--db41card);color:#f7f2e7;border:0;border-right:1px solid #38321f;padding:8px 10px;position:sticky;left:0;z-index:2}
+.db42Track{flex:1;position:relative}
+.db42Cell{position:absolute;top:4px;bottom:4px;overflow:hidden;text-align:left;background:#1d1a12;color:#f7f2e7;border:1px solid #4a3d1c;border-radius:8px;padding:4px 8px;font-size:.88em;line-height:1.2}
+.db42Cell small{display:block;color:var(--mut);font-size:.82em}
+.db42Cell.now{border-color:var(--db41acc);box-shadow:inset 4px 0 0 var(--db41acc)}
+.db42Cell.unknown{border-style:dashed;color:var(--mut)}
+.db42Cell:focus,.db42Chan:focus{outline:4px solid var(--db41acc2);outline-offset:-2px;z-index:4}
+.db42NowLine{position:absolute;top:0;bottom:0;width:2px;background:#e05260;z-index:1;pointer-events:none}
+.star:focus{outline:4px solid var(--db41acc2);outline-offset:2px}
+@media(max-width:699px){.db42GridInner{min-width:720px}.db42Chan{flex-basis:120px;width:120px}.db42Ruler{margin-left:120px}.db42Row{height:56px}}
+@media(min-width:1400px){.db42Row{height:92px}.db42Chan{flex-basis:300px;width:300px}.db42Ruler{margin-left:300px}.db42Cell{font-size:23px}.db42GridWrap{max-height:62dvh}}
+
+/* 1.6.42 Samsung TV : navigation télécommande du haut seulement,
+   jamais de barre du bas en doublon. */
+#bottomNav{display:none!important}
+
+</style>
+
+<script>
+"use strict";
+/* ===== Donbonbon TV 1.6.42 (web) =====
+   Grille EPG 2D fenêtrée (données déjà chargées ou une chaîne à
+   la demande via la porte unique, cache 10 min, aucune rafale),
+   anti-blocage zap Direct (watchdog, relance bornée, boutons
+   arrêter/relancer, 1 connexion, aucun préchargement voisin),
+   flèches Direct = navigation écran, favori chaîne sans lecture,
+   groupes favoris France/Belgique/Sport HD stricts persistés par
+   source (favoris manuels intacts). DVB-T impossible en web :
+   message clair dans Personnaliser, rien d'inventé. */
+var db42State=(function(){
+  var s=LS.get("v42",null);
+  if(!s||typeof s!=="object"||Array.isArray(s))s={};
+  if(!s.presets||typeof s.presets!=="object")s.presets={};
+  return s;
+})();
+function db42Save(){LS.set("v42",db42State);}
+var db42ActivePreset=null,db42PresetMemo=null;
+
+/* --- Groupes favoris préprogrammés HD --- */
+function db42PresetSig(){
+  var live=catalog.live||[];
+  return (activeId||"")+"|"+live.length+"|"+
+    (live.length?itemKey(live[0])+"|"+itemKey(live[live.length-1]):"");
+}
+function db42ComputePresets(force){
+  var live=catalog.live||[];
+  if(!activeId||!live.length)return null;
+  var sig=db42PresetSig();
+  var saved=db42State.presets[activeId];
+  if(!force&&saved&&saved.sig===sig&&saved.groups){
+    var byKey={};
+    live.forEach(function(it){byKey[itemKey(it)]=it;});
+    var out={};
+    DB42_PRESET_NAMES.forEach(function(name){
+      out[name]=(saved.groups[name]||[]).map(function(k){
+        return byKey[k];}).filter(Boolean);});
+    return out;
+  }
+  var groups=presetFavGroups(live);
+  var stored={};
+  DB42_PRESET_NAMES.forEach(function(name){
+    stored[name]=groups[name].map(function(it){return itemKey(it);});});
+  /* Persisté par source : clés seulement, favoris manuels intacts. */
+  db42State.presets[activeId]={sig:sig,at:Date.now(),groups:stored};
+  db42Save();
+  return groups;
+}
+function db42PresetItems(name){
+  var sig=db42PresetSig()+"|"+name;
+  if(db42PresetMemo&&db42PresetMemo.sig===sig)
+    return db42PresetMemo.items;
+  var groups=db42ComputePresets(false);
+  var items=groups?(groups[name]||[]):[];
+  db42PresetMemo={sig:sig,items:items};
+  return items;
+}
+function db42RenderPresetBar(){
+  var bar=$("db42Presets");if(!bar)return;
+  var show=tab==="live"&&view==="all"&&
+    catalog.live&&catalog.live.length;
+  bar.hidden=!show;
+  if(!show)return;
+  var groups=db42ComputePresets(false)||{};
+  bar.innerHTML="";
+  DB42_PRESET_NAMES.forEach(function(name){
+    var n=(groups[name]||[]).length;
+    var b=db41El("button",db42ActivePreset===name?"on":"",
+      "★ "+name+" ("+n+")");
+    b.setAttribute("aria-pressed",
+      db42ActivePreset===name?"true":"false");
+    b.title="Groupe favori préprogrammé : chaînes "+name+
+      " strictes (SD et 4K exclues), depuis la source active. "+
+      "Tes favoris manuels ne sont pas modifiés.";
+    b.onclick=function(){
+      db42ActivePreset=db42ActivePreset===name?null:name;
+      if(db42ActivePreset){$("cat").value="";syncChoiceButtons();}
+      resetShown();db42RenderPresetBar();render();
+    };
+    bar.appendChild(b);
+  });
+}
+(function(){
+  var chips=$("viewChips");
+  if(chips&&chips.parentNode){
+    var bar=db41El("div");bar.id="db42Presets";bar.hidden=true;
+    bar.setAttribute("aria-label","Groupes favoris préprogrammés");
+    chips.parentNode.insertBefore(bar,chips.nextSibling);
+  }
+  var origTabItems=tabItems;
+  tabItems=function(){
+    if(db42ActivePreset&&tab==="live"&&view==="all")
+      return db42PresetItems(db42ActivePreset);
+    return origTabItems();
+  };
+  var origSetTab=setTab;
+  setTab=function(name){
+    var r=origSetTab(name);
+    setTimeout(db42RenderPresetBar,60);
+    return r;
+  };
+  /* Catalogue prêt/changé : barre à jour, sans reconnexion auto. */
+  var origRender=render;
+  render=function(){
+    var r=origRender();
+    if(r&&r.then)r.then(function(){db42RenderPresetBar();});
+    else setTimeout(db42RenderPresetBar,60);
+    return r;
+  };
+})();
+
+/* --- Grille EPG 2D chaînes × heures, fenêtrée --- */
+var db42Grid={startMs:0,hours:3,rowStart:0,channels:[]};
+var DB42_GRID_ROWS=14,DB42_ROW_H=64;
+function db42GridRowH(){return window.innerWidth>=1400?92:
+  (window.innerWidth<700?56:64);}
+function db42RenderGuideGrid(body,channels){
+  db42Grid.channels=channels;
+  if(!db42Grid.startMs)
+    db42Grid.startMs=epgGridWindowStart(Date.now());
+  var selIdx=0;
+  channels.forEach(function(it,i){
+    if(db41Guide.channel&&itemKey(it)===itemKey(db41Guide.channel))
+      selIdx=i;});
+  db42Grid.rowStart=windowSlice(channels.length,
+    Math.max(0,selIdx-2),DB42_GRID_ROWS).start;
+  var row=db41El("div","db41Row");
+  var prev=db41El("button","ghost","◀ 3 h");
+  prev.onclick=function(){db42Grid.startMs-=3*3600*1000;
+    db42RenderGuide();};
+  var nowB=db41El("button","ghost","Maintenant");
+  nowB.onclick=function(){
+    db42Grid.startMs=epgGridWindowStart(Date.now());
+    db42RenderGuide();};
+  var next=db41El("button","ghost","3 h ▶");
+  next.onclick=function(){db42Grid.startMs+=3*3600*1000;
+    db42RenderGuide();};
+  row.appendChild(prev);row.appendChild(nowB);row.appendChild(next);
+  row.appendChild(db41El("span","db41Note",
+    channels.length+" chaînes · fenêtre "+DB42_GRID_ROWS+
+    " lignes (DOM borné) · EPG déjà chargé ou 1 chaîne à la "+
+    "demande, aucune rafale · replay si archive déclarée."));
+  body.appendChild(row);
+  var wrap=db41El("div","db42GridWrap");wrap.id="db42GridWrap";
+  wrap.setAttribute("aria-label","Grille des programmes");
+  var inner=db41El("div","db42GridInner");
+  var ruler=db41El("div","db42Ruler");
+  for(var h=0;h<db42Grid.hours;h++){
+    var lab=db41El("span",null,
+      db41FmtTime(db42Grid.startMs+h*3600*1000));
+    ruler.appendChild(lab);
+  }
+  inner.appendChild(ruler);
+  var spacer=db41El("div");spacer.style.position="relative";
+  spacer.style.height=(channels.length*db42GridRowH())+"px";
+  var rowsBox=db41El("div");rowsBox.id="db42GridRows";
+  rowsBox.style.position="absolute";rowsBox.style.left="0";
+  rowsBox.style.right="0";rowsBox.style.top="0";
+  spacer.appendChild(rowsBox);
+  inner.appendChild(spacer);
+  wrap.appendChild(inner);
+  body.appendChild(wrap);
+  db42RenderGridRows();
+  wrap.scrollTop=db42Grid.rowStart*db42GridRowH();
+  var ticking=false;
+  wrap.addEventListener("scroll",function(){
+    if(ticking)return;ticking=true;
+    var run=function(){
+      ticking=false;
+      var start=Math.floor(wrap.scrollTop/db42GridRowH());
+      start=windowSlice(db42Grid.channels.length,start,
+        DB42_GRID_ROWS).start;
+      if(start!==db42Grid.rowStart){
+        db42Grid.rowStart=start;db42RenderGridRows();}
+    };
+    if(window.requestAnimationFrame)requestAnimationFrame(run);
+    else setTimeout(run,16);
+  },{passive:true});
+  wrap.addEventListener("keydown",db42GridKey);
+}
+function db42RenderGridRows(){
+  var box=$("db42GridRows");if(!box)return;
+  var ae=document.activeElement;
+  var focusKey=ae&&ae.getAttribute&&box.contains(ae)?
+    ae.getAttribute("data-gk"):null;
+  var startMs=db42Grid.startMs,
+      endMs=startMs+db42Grid.hours*3600*1000,now=Date.now();
+  var slice=windowSlice(db42Grid.channels.length,
+    db42Grid.rowStart,DB42_GRID_ROWS);
+  db42Grid.rowStart=slice.start;
+  box.style.transform="translateY("+
+    (slice.start*db42GridRowH())+"px)";
+  box.innerHTML="";
+  for(var ri=slice.start;ri<slice.end;ri++){
+    (function(it,rowIdx){
+      var rowEl=db41El("div","db42Row");
+      var chan=db41El("button","db42Chan","📺 "+(it.name||""));
+      chan.title=it.name||"";
+      chan.setAttribute("data-gk",rowIdx+":chan");
+      chan.onclick=function(){
+        db41Guide.channel=it;db41Guide.mode="channel";
+        db41RenderGuide();db41LoadGuideChannel(it);};
+      rowEl.appendChild(chan);
+      var track=db41El("div","db42Track");
+      if(now>=startMs&&now<endMs){
+        var line=db41El("div","db42NowLine");
+        line.style.left=((now-startMs)/(endMs-startMs)*100)+"%";
+        track.appendChild(line);
+      }
+      var cached=db41EpgCache[itemKey(it)];
+      var list=cached&&cached.list?cached.list:null;
+      if(list&&list.length){
+        epgGridCells(list,startMs,endMs).forEach(function(cell,ci){
+          var p=cell.prog,state=catchupState(it,p,now);
+          var b=db41El("button",
+            "db42Cell"+(state==="live"?" now":""));
+          b.style.left=cell.left+"%";b.style.width=cell.width+"%";
+          b.setAttribute("data-gk",rowIdx+":"+ci);
+          b.appendChild(document.createTextNode(p.title));
+          b.appendChild(db41El("small",null,
+            db41FmtTime(p.start)+"–"+db41FmtTime(p.end)+
+            (state==="replay"?" · REPLAY":
+             state==="live"?" · EN DIRECT":
+             state==="future"?" · RAPPEL":"")));
+          b.title=p.title+" ("+db41FmtTime(p.start)+"–"+
+            db41FmtTime(p.end)+")";
+          b.onclick=function(){db41ProgramAction(it,p,state);};
+          track.appendChild(b);
+        });
+        if(!track.querySelector(".db42Cell")){
+          var empty=db41El("button","db42Cell unknown",
+            "Aucun programme dans cette fenêtre");
+          empty.style.left="0%";empty.style.width="100%";
+          empty.setAttribute("data-gk",rowIdx+":0");
+          empty.onclick=function(){
+            db41Guide.channel=it;db41Guide.mode="channel";
+            db41RenderGuide();db41LoadGuideChannel(it);};
+          track.appendChild(empty);
+        }
+      }else{
+        var u=db41El("button","db42Cell unknown",
+          (it.epgNow?"▶ "+it.epgNow+" · ":"")+
+          "EPG non chargé — toucher pour charger cette chaîne");
+        u.style.left="0%";u.style.width="100%";
+        u.setAttribute("data-gk",rowIdx+":0");
+        u.onclick=function(){
+          u.textContent="Chargement EPG (une requête)…";
+          u.disabled=true;
+          db41LoadGuideChannel(it,function(){
+            if(db41Guide.mode==="grid")db42RenderGridRows();
+          });
+        };
+        track.appendChild(u);
+      }
+      rowEl.appendChild(track);
+      box.appendChild(rowEl);
+    })(db42Grid.channels[ri],ri);
+  }
+  if(focusKey){
+    var target=box.querySelector('[data-gk="'+focusKey+'"]');
+    if(target)try{target.focus({preventScroll:true});}
+      catch(e){try{target.focus();}catch(e2){}}
+  }
+}
+function db42GridKey(ev){
+  var ae=document.activeElement;
+  if(!ae||!ae.getAttribute)return;
+  var gk=ae.getAttribute("data-gk");if(!gk)return;
+  var parts=gk.split(":"),rowIdx=+parts[0];
+  var key=ev.key||"",code=ev.keyCode||ev.which||0,dir=null;
+  if(key==="ArrowDown"||code===40)dir="down";
+  else if(key==="ArrowUp"||code===38)dir="up";
+  else if(key==="ArrowRight"||code===39)dir="right";
+  else if(key==="ArrowLeft"||code===37)dir="left";
+  else if(key==="PageDown"||code===34)dir="pagedown";
+  else if(key==="PageUp"||code===33)dir="pageup";
+  if(!dir)return;
+  ev.preventDefault();ev.stopPropagation();
+  var box=$("db42GridRows"),wrap=$("db42GridWrap");
+  function focusGk(k){
+    var el=box.querySelector('[data-gk="'+k+'"]');
+    if(el){try{el.focus({preventScroll:true});}
+      catch(e){try{el.focus();}catch(e2){}}return true;}
+    return false;
+  }
+  if(dir==="left"||dir==="right"){
+    var cells=Array.prototype.slice.call(
+      ae.closest(".db42Row").querySelectorAll(
+        ".db42Chan,.db42Cell"));
+    var i=cells.indexOf(ae);
+    var nx=dir==="right"?i+1:i-1;
+    if(nx>=0&&nx<cells.length){
+      try{cells[nx].focus({preventScroll:true});}
+      catch(e){try{cells[nx].focus();}catch(e2){}}
+    }else{
+      /* Bord de fenêtre : décaler d'1 h, même ligne. */
+      db42Grid.startMs+=(dir==="right"?1:-1)*3600*1000;
+      db41RenderGuide();
+      setTimeout(function(){focusGk(rowIdx+":0");},30);
+    }
+    return;
+  }
+  var delta=dir==="down"?1:dir==="up"?-1:
+    dir==="pagedown"?DB42_GRID_ROWS:-DB42_GRID_ROWS;
+  var target=Math.max(0,Math.min(
+    db42Grid.channels.length-1,rowIdx+delta));
+  if(target<db42Grid.rowStart||
+     target>=db42Grid.rowStart+DB42_GRID_ROWS){
+    db42Grid.rowStart=windowSlice(db42Grid.channels.length,
+      target-(delta>0?DB42_GRID_ROWS-1:0),DB42_GRID_ROWS).start;
+    db42RenderGridRows();
+    if(wrap)wrap.scrollTop=db42Grid.rowStart*db42GridRowH();
+  }
+  if(!focusGk(target+":"+parts[1]))focusGk(target+":0");
+}
+
+/* --- Anti-blocage zap Direct : watchdog + boutons --- */
+var db42Watch={attempts:0,lastTime:-1,lastProgressAt:0,key:null,
+  timer:null,gaveUp:false};
+function db42PlayerMsg(text,keep){
+  var m=$("playerMsg");if(!m)return;
+  m.style.display="block";m.textContent=text;
+  if(keep)keepPlayerBar();
+}
+function db42RestartLive(manual){
+  var it=currentPlaying&&currentPlaying.item;
+  if(!it||it.kind!=="live")return;
+  var v=$("video");
+  try{v.pause();v.removeAttribute("src");v.load();}catch(e){}
+  /* Une seule connexion : l'ancien flux est libéré avant relance,
+     aucun voisin préchargé. */
+  db42Watch.lastProgressAt=Date.now();db42Watch.lastTime=-1;
+  if(manual){db42Watch.attempts=0;db42Watch.gaveUp=false;}
+  playItem(it,currentList,playerIdx);
+  db42PlayerMsg("↻ Relance de la chaîne…",true);
+}
+function db42WatchTick(){
+  var open=$("player").classList.contains("open");
+  var it=currentPlaying&&currentPlaying.item;
+  var v=$("video"),now=Date.now();
+  if(!open||!it||it.kind!=="live"){
+    db42Watch.key=null;return;
+  }
+  var key=itemKey(it);
+  if(db42Watch.key!==key){
+    db42Watch.key=key;db42Watch.attempts=0;db42Watch.gaveUp=false;
+    db42Watch.lastTime=-1;db42Watch.lastProgressAt=now;
+  }
+  var t=isFinite(v.currentTime)?v.currentTime:0;
+  if(!v.paused&&v.readyState>=3&&t!==db42Watch.lastTime){
+    db42Watch.lastTime=t;db42Watch.lastProgressAt=now;
+    if(db42Watch.attempts||db42Watch.gaveUp){
+      db42Watch.attempts=0;db42Watch.gaveUp=false;
+    }
+    return;
+  }
+  var decision=watchdogDecision({open:open,live:true,
+    paused:v.paused,ended:v.ended,
+    stallMs:now-db42Watch.lastProgressAt,
+    attempts:db42Watch.attempts});
+  if(decision==="restart"){
+    db42Watch.attempts++;
+    db42PlayerMsg("⏳ Flux bloqué : relance automatique "+
+      db42Watch.attempts+"/"+DB42_WATCHDOG_MAX_RESTARTS+"…",true);
+    db42RestartLive(false);
+  }else if(decision==="giveup"&&!db42Watch.gaveUp){
+    db42Watch.gaveUp=true;
+    db42PlayerMsg("Flux bloqué après "+
+      DB42_WATCHDOG_MAX_RESTARTS+" relances. "+
+      "↻ Relancer pour réessayer, ⏹ Arrêter pour revenir à la "+
+      "liste, ou Chaîne +/− pour zapper.",true);
+    var b=$("btnPlayerRestart");
+    if(b)try{b.focus({preventScroll:true});}catch(e){}
+  }
+}
+(function(){
+  var restart=$("btnPlayerRestart"),stop=$("btnPlayerStop");
+  if(restart)restart.onclick=function(){
+    if(currentPlaying&&currentPlaying.item.kind==="live")
+      db42RestartLive(true);
+    else showFavToast("Relance : Direct seulement.");};
+  if(stop)stop.onclick=function(){closePlayer();};
+  db42Watch.timer=setInterval(db42WatchTick,2000);
+  if(db42Watch.timer&&db42Watch.timer.unref)
+    db42Watch.timer.unref();
+})();
+
+/* --- Favori chaîne sans lancer la lecture --- */
+(function(){
+  var pressTimer=null,pressItem=null,suppressClick=false;
+  var list=$("chanList");
+  if(list){
+    list.addEventListener("pointerdown",function(ev){
+      var li=ev.target&&ev.target.closest?
+        ev.target.closest(".chan"):null;
+      if(!li||!li._item)return;
+      if(ev.target.closest(".star"))return;
+      pressItem=li._item;
+      clearTimeout(pressTimer);
+      pressTimer=setTimeout(function(){
+        if(pressItem){suppressClick=true;
+          toggleFav(pressItem,li);pressItem=null;}
+      },550);
+    },{passive:true});
+    ["pointerup","pointercancel","pointerleave"].forEach(
+      function(type){
+        list.addEventListener(type,function(){
+          clearTimeout(pressTimer);pressItem=null;
+        },{passive:true});
+      });
+    list.addEventListener("click",function(ev){
+      if(suppressClick){
+        suppressClick=false;
+        ev.preventDefault();ev.stopPropagation();
+      }
+    },true);
+  }
+  document.addEventListener("keydown",function(ev){
+    var key=ev.key||"",code=ev.keyCode||ev.which||0;
+    if(!isFavKey(key,code))return;
+    var ae=document.activeElement;
+    var tag=ae&&ae.tagName?ae.tagName.toLowerCase():"";
+    if(tag==="input"||tag==="textarea"||tag==="select")return;
+    if(document.querySelector(".modal.open"))return;
+    var it=null;
+    if($("player").classList.contains("open")){
+      if(currentPlaying&&currentPlaying.item.kind==="live")
+        it=currentPlaying.item;
+    }else if(tab==="live"){
+      var li=ae&&ae.closest?ae.closest(".chan"):null;
+      it=(li&&li._item)||selectedLive;
+    }
+    if(!it)return;
+    ev.preventDefault();ev.stopPropagation();
+    toggleFav(it,ae&&ae.closest?ae.closest(".chan"):null);
+  },true);
+})();
+
+/* --- Réglages : groupes HD + DVB-T (message clair) --- */
+(function(){
+  var orig=db41RenderSettings;
+  db41RenderSettings=function(){
+    orig();
+    var body=$("db41SettingsBody");if(!body)return;
+    var secPreset=db41Section(body,"★ Groupes favoris préprogrammés HD");
+    var groups=db42ComputePresets(false);
+    if(!groups){
+      secPreset.appendChild(db41El("p","db41Note",
+        "Catalogue Direct non chargé : les groupes France HD, "+
+        "Belgique HD et Sport HD seront calculés depuis la "+
+        "source active dès son chargement."));
+    }else{
+      secPreset.appendChild(db41El("p","db41Note",
+        DB42_PRESET_NAMES.map(function(name){
+          return name+" : "+(groups[name]||[]).length+
+            " chaîne(s)";}).join(" · ")+
+        ". HD/FHD strictes (SD et 4K exclues), sans doublons, "+
+        "persistés par source. Boutons ★ sous les vues en "+
+        "Direct. Tes favoris manuels (☆) ne sont jamais modifiés."));
+      var row=db41El("div","db41Row");
+      var recalc=db41El("button","ghost",
+        "Recalculer depuis la source active");
+      recalc.onclick=function(){
+        db42PresetMemo=null;db42ComputePresets(true);
+        db42RenderPresetBar();db41RenderSettings();
+        showFavToast("Groupes favoris HD recalculés.");};
+      row.appendChild(recalc);secPreset.appendChild(row);
+    }
+    var secDvb=db41Section(body,"📡 DVB-T (antenne TNT)");
+    secDvb.appendChild(db41El("p","db41Note",
+      "Non disponible dans la version web : un navigateur "+
+      "ne peut pas accéder au tuner "+
+      "DVB-T de l'appareil. Aucune recherche de chaînes "+
+      "terrestres n'est proposée ici ; passe par l'app native "+
+      "de la TV ou un boîtier compatible pour l'antenne."));
+    var secKeys=db41Section(body,"⌨️ Raccourcis 1.6.42");
+    secKeys.appendChild(db41El("p","db41Note",
+      "Direct plein écran : ←/→ naviguent à l'écran (pas de "+
+      "zap), zap par Chaîne +/− ou ⏮/⏭, retour liste par "+
+      "Retour/⏹. Film/série : ←/→ = ±10 s. F ou touche "+
+      "jaune/Favori : favori de la chaîne sans lancer la "+
+      "lecture (aussi appui long sur une chaîne, ou ☆)."));
+  };
+})();
+db42RenderPresetBar();
 </script>
 </body>
 </html>
