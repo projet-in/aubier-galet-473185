@@ -932,6 +932,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
     <button id="btnMenuSettings" data-menu="settings">⚙️ Paramètres (sources)</button>
     <button id="btnMenuRescue" data-menu="rescue">⚡ Connexion directe (secours)</button>
     <button id="btnMenuJournal" data-menu="journal">🧾 Journal de connexion</button>
+    <button id="btnMenuRestart" data-menu="restart">↻ Redémarrer l'app (sans redémarrer la TV)</button>
     <button id="btnMenuQuit" data-menu="quit" class="ghost">✕ Quitter le menu</button>
   </nav>
 </div></div>
@@ -4218,6 +4219,28 @@ function isFavKey(key,code){
     key==="ColorF2Yellow"||code===405||code===404;
 }
 
+/* --- Anti-blocage catalogue inactif + ouverture chaîne
+   après longue inactivité (1.6.42, logique pure) --- */
+var IDLE_LONG_MS=5*60*1000,IDLE_STALE_PAUSE_MS=60*1000;
+var CHANNEL_OPEN_TIMEOUT_MS=12000;
+function longIdleBeforeOpen(lastInteractionMs,pausedMs,nowMs){
+  return (pausedMs||0)>=IDLE_STALE_PAUSE_MS||
+    (lastInteractionMs>0&&nowMs-lastInteractionMs>=IDLE_LONG_MS);
+}
+/* Affiche en échec final : réessai de plus en plus espacé
+   (60 s -> 5 min), jamais de boucle réseau écran inactif. */
+function posterFailBackoffMs(failCount){
+  var n=Math.max(0,failCount|0);
+  return Math.min(300000,60000*Math.pow(2,Math.min(3,n)));
+}
+/* Reprise visible : jamais de rescan/reconnexion/rendu si
+   le catalogue est déjà affiché ; un scan visible borné. */
+function idleResumeAction(st){
+  st=st||{};
+  if(st.playerOpen||st.modalOpen)return "none";
+  if(!st.catalogDisplayed)return "none";
+  return "poster-scan-only";
+}
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,SEEK_STEP_SECONDS:SEEK_STEP_SECONDS,seekTargetSeconds:seekTargetSeconds,playerBackAction:playerBackAction,pickNextSpatial:pickNextSpatial,subtitleChoices:subtitleChoices,pickSubtitle:pickSubtitle,subtitleLabel:subtitleLabel,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -4332,6 +4355,11 @@ if(typeof module!=="undefined"&&module.exports){
     epgGridWindowStart:epgGridWindowStart,
     windowSlice:windowSlice,
     watchdogDecision:watchdogDecision,
+    IDLE_LONG_MS:IDLE_LONG_MS,
+    CHANNEL_OPEN_TIMEOUT_MS:CHANNEL_OPEN_TIMEOUT_MS,
+    longIdleBeforeOpen:longIdleBeforeOpen,
+    posterFailBackoffMs:posterFailBackoffMs,
+    idleResumeAction:idleResumeAction,
     DB42_WATCHDOG_STALL_MS:DB42_WATCHDOG_STALL_MS,
     DB42_WATCHDOG_MAX_RESTARTS:DB42_WATCHDOG_MAX_RESTARTS,
     playerArrowAction:playerArrowAction,isFavKey:isFavKey};
@@ -7603,7 +7631,8 @@ var MENU_ITEMS=[["live","btnMenuLive"],["movies","btnMenuMovies"],
   ["series","btnMenuSeries"],["fav","btnMenuFav"],
   ["recent","btnMenuRecent"],["sources","btnMenuSources"],
   ["settings","btnMenuSettings"],["rescue","btnMenuRescue"],
-  ["journal","btnMenuJournal"],["quit","btnMenuQuit"]];
+  ["journal","btnMenuJournal"],["restart","btnMenuRestart"],
+  ["quit","btnMenuQuit"]];
 var menuOpen=false,menuReturnFocus=null;
 function menuButtons(){
   return MENU_ITEMS.map(function(p){return $(p[1]);})
@@ -7634,7 +7663,9 @@ function focusVisibleFirst(selectors){
   return null;
 }
 function openMenu(){
-  if(menuOpen||loading)return;
+  /* Récupération sans redémarrer la TV : menu accessible
+     même pendant un chargement, après inactivité. */
+  if(menuOpen)return;
   if($("player").classList.contains("open"))return;
   if(document.querySelector(".modal.open"))return;
   var ae=document.activeElement;
@@ -7663,6 +7694,7 @@ function closeMenu(restoreFocus){
 }
 function chooseMenu(action){
   if(action==="quit"){closeMenu(true);return;}
+  if(action==="restart"){restartAppClean();return;}
   if(action==="rescue"){
     closeMenu(false);loadActive({directRescue:true,manual:true});return;
   }
@@ -7730,7 +7762,7 @@ document.addEventListener("keydown",function(ev){
     }
     return;
   }
-  if((key==="Menu"||key==="ContextMenu"||code===10133)&&!loading&&
+  if((key==="Menu"||key==="ContextMenu"||code===10133)&&
      !$("player").classList.contains("open")&&
      !document.querySelector(".modal.open")){
     ev.preventDefault();ev.stopPropagation();openMenu();
@@ -7941,6 +7973,8 @@ var posterStatsTimer=null,posterStatsPending=0;
 var posterScanQueued=false;
 function posterMaxParallel(){return IS_TV?6:8;}
 function posterPaused(){
+  if(typeof document!=="undefined"&&document.hidden)
+    return true;
   /* Catalogue couvert (fiche, menu, lecteur) : ses affiches ne
      concurrencent ni la fiche ni le flux ; reprise au retour. */
   var p=$("player");
@@ -8130,9 +8164,16 @@ function posterAdvance(li){
   }else posterFinalFail(li);
   pumpPosters();
 }
+var posterFailCount={};
 function posterFinalFail(li){
-  if(li._posterLogo)
-    posterFailUntil[li._posterLogo]=Date.now()+60000;
+  if(li._posterLogo){
+    var n=(posterFailCount[li._posterLogo]||0)+1;
+    if(Object.keys(posterFailCount).length>800)
+      posterFailCount={};
+    posterFailCount[li._posterLogo]=n;
+    posterFailUntil[li._posterLogo]=
+      Date.now()+posterFailBackoffMs(n-1);
+  }
   posterStat("err",li._posterLogo,
     posterFailReason("exhausted",li._posterLogo,
       (window.location&&location.protocol)||""));
@@ -8193,15 +8234,24 @@ function posterScanVisible(){
   });
   pumpPosters();
 }
+/* rAF peut ne jamais tirer après veille TV/onglet caché :
+   filet setTimeout, le premier gagne, l'autre est annulé.
+   Sans ceci, posterScanQueued restait vrai et plus aucune
+   affiche ne chargeait au réveil (écran « bloqué »). */
+function rafOrTimeout(fn,ms){
+  var done=false;
+  function run(){if(done)return;done=true;fn();}
+  if(window.requestAnimationFrame)
+    requestAnimationFrame(run);
+  var t=setTimeout(run,ms||120);
+  if(t&&t.unref)t.unref();
+  return run;
+}
 function schedulePosterScan(){
+  if(typeof document!=="undefined"&&document.hidden)return;
   if(posterScanQueued)return;
   posterScanQueued=true;
-  if(window.requestAnimationFrame)
-    requestAnimationFrame(posterScanVisible);
-  else{
-    var t=setTimeout(posterScanVisible,16);
-    if(t&&t.unref)t.unref();
-  }
+  rafOrTimeout(posterScanVisible,50);
 }
 /* Affiche autonome (hero, fiche film/série, acteur) : même
    cascade de candidats, délai maximal, aucun échec définitif
@@ -8752,8 +8802,9 @@ function topRowsSig(tabName){
   return rec.length+":"+(rec.length?rec[0]._recentAt:0)+":"+
     fav.length+":"+(fav.length?fav[0]._favAt:0);
 }
-var topRowsRefreshTimer=null;
+var topRowsRefreshTimer=null,topRowsRefreshPending=false;
 function scheduleTopRowsRefresh(){
+  topRowsRefreshPending=false;
   /* Favori ajouté/retiré ou lecture terminée en vue catalogue :
      rangées de tête à jour sans perdre position/focus exacts
      (capture au moment du rendu, restauration après). Coalescé ;
@@ -8761,9 +8812,15 @@ function scheduleTopRowsRefresh(){
   if(topRowsRefreshTimer)clearTimeout(topRowsRefreshTimer);
   topRowsRefreshTimer=setTimeout(function(){
     topRowsRefreshTimer=null;
+    if(document.hidden){
+      /* Différé, pas perdu ni exécuté écran éteint. */
+      topRowsRefreshPending=true;return;
+    }
     if(view!=="all"||(tab!=="movies"&&tab!=="series")||loading)return;
     if(document.querySelector(".modal.open")||
-       $("player").classList.contains("open"))return;
+       $("player").classList.contains("open")){
+      topRowsRefreshPending=true;return;
+    }
     var snap=captureNav();
     render().then(function(){if(snap)applyNav(snap,{});});
   },250);
@@ -9027,8 +9084,7 @@ function queueCaptureNavScroll(){
   if(navScrollQueued)return;
   navScrollQueued=true;
   var run=function(){navScrollQueued=false;captureNav();};
-  if(window.requestAnimationFrame)requestAnimationFrame(run);
-  else setTimeout(run,50);
+  rafOrTimeout(run,60);
 }
 function applyNav(snap,opts){
   opts=opts||{};
@@ -9189,8 +9245,7 @@ function onRowTrackScroll(track){
       extendRow(row,1);
     }
   };
-  if(window.requestAnimationFrame)requestAnimationFrame(run);
-  else setTimeout(run,16);
+  rafOrTimeout(run,60);
 }
 function counterText(){
   var total=currentList.length;
@@ -9487,7 +9542,8 @@ function validateLive(){
   if(loading||!selectedLive)return;
   var it=selectedLive,idx=selectedLiveIdx;
   previewGate.cancel();
-  if(previewPlaying&&previewUrl&&previewItemKey===itemKey(it)){
+  if(!longIdlePending&&previewPlaying&&previewUrl&&
+     previewItemKey===itemKey(it)){
     var url=previewUrl,t=0;
     try{t=$("previewVideo").currentTime||0;}catch(e){}
     stopPreviewStream();
@@ -9582,6 +9638,20 @@ function render(){
   if(!src)return Promise.resolve(false);
   var gen=++renderGen;
   renderPendingGen=gen;
+  /* Watchdog rendu : filtrage figé > 15 s = génération
+     abandonnée, écran actuel conservé, pagination débloquée,
+     aucun rescan/reconnexion automatique. */
+  (function(g){
+    var t=setTimeout(function(){
+      if(renderPendingGen===g&&gen===renderGen){
+        renderPendingGen=0;renderGen++;
+        try{loadLog("Catalogue",
+          "code=render-watchdog abandon");}catch(e){}
+        schedulePosterScan();
+      }
+    },15000);
+    if(t&&t.unref)t.unref();
+  })(gen);
   var prevVodKey=selectedVod?itemKey(selectedVod):null;
   var ae=document.activeElement;
   var focusKey=IS_TV&&ae&&ae.getAttribute?ae.getAttribute("data-key"):null;
@@ -10431,8 +10501,53 @@ function bindSubtitles(){
   },true);
 }
 
+/* --- Anti-blocage inactivité (1.6.42) --- */
+var lastInteractionMs=Date.now(),hiddenSinceMs=0;
+var longIdlePending=false,freshSingleAttempt=false;
+var freshOpenStartedAt=0,playerOpenInFlight=false;
+function noteUserInteraction(){
+  var now=Date.now();
+  if(longIdleBeforeOpen(lastInteractionMs,0,now))
+    longIdlePending=true;
+  lastInteractionMs=now;
+}
+document.addEventListener("keydown",noteUserInteraction,true);
+document.addEventListener("pointerdown",noteUserInteraction,true);
+/* Redémarrage propre de l'APP (pas de la TV) : flux fermés,
+   session/catalogue persistés, rechargement unique. */
+function restartAppClean(){
+  try{
+    savePlaybackPosition();
+    previewGate.cancel();stopPreviewStream();
+    var v=$("video");
+    try{v.pause();v.removeAttribute("src");v.load();}catch(e){}
+    persistSession({allSections:true});
+    var src=activeSource();
+    if(src&&displayedSourceId===src.id&&catalogHasItems())
+      saveCatalogCache(src);
+  }catch(e){}
+  location.reload();
+}
 function playItem(it,list,idx,presetUrl,presetTime){
   if(loading)return;
+  /* Ouverture chaîne après longue inactivité : session
+     périmée fermée (aperçu/flux), aucun preset d'aperçu
+     figé réutilisé, 1 seul essai borné 12 s côté watchdog,
+     aucun empilement (playGen annule les résolutions). */
+  if(it&&it.kind==="live"&&longIdlePending){
+    longIdlePending=false;
+    freshSingleAttempt=true;
+    freshOpenStartedAt=Date.now();
+    presetUrl=null;presetTime=0;
+    previewGate.cancel();stopPreviewStream();
+    if(typeof db42Watch!=="undefined"){
+      db42Watch.attempts=0;db42Watch.gaveUp=false;
+      db42Watch.lastProgressAt=Date.now();
+      db42Watch.lastTime=-1;db42Watch.key=itemKey(it);
+    }
+  }else if(it&&it.kind!=="live"){
+    freshSingleAttempt=false;
+  }
   captureCatalogReturn();
   var gen=++playGen; /* annule toute résolution précédente */
   savePlaybackPosition();
@@ -10510,6 +10625,7 @@ function zap(dir){
 /* Retour liste : focus restauré sur l'élément d'origine et, en Direct,
    aperçu relancé après le même délai de stabilité. */
 function closePlayer(){
+  freshSingleAttempt=false;
   closeSubsPanel(false);
   playGen++; /* résolution en cours abandonnée */
   var v=$("video");v.pause();v.removeAttribute("src");v.load();
@@ -12282,6 +12398,7 @@ $("btnHeroFav").onclick=function(){if(selectedVod)toggleFav(selectedVod,selected
 $("btnSeriesFav").onclick=function(){if(currentSeries)toggleFav(currentSeries);};
 $("btnPlayerFav").onclick=function(){if(currentPlaying)toggleFav(currentPlaying.item);};
 $("previewVideo").addEventListener("playing",function(){
+  longIdlePending=false; /* aperçu frais prouvé */
   if(!previewItemKey||!selectedLive||previewItemKey!==itemKey(selectedLive))return;
   previewPlaying=true;previewState="playing";
   $("previewIdle").style.display="none";
@@ -12298,6 +12415,18 @@ $("previewVideo").addEventListener("error",function(){
 });
 document.addEventListener("visibilitychange",function(){
   if(document.hidden){
+    hiddenSinceMs=Date.now();
+    /* Pause travail arrière-plan : scans/retries/rangées
+       différés, aucun rendu écran éteint. */
+    posterScanQueued=false;navScrollQueued=false;
+    fillQueued=false;
+    if(topRowsRefreshTimer){
+      clearTimeout(topRowsRefreshTimer);
+      topRowsRefreshTimer=null;topRowsRefreshPending=true;
+    }
+    posterQueue.slice().forEach(function(li){
+      cancelPoster(li,"annule-veille");});
+    posterQueue=[];
     savePlaybackPosition();
     /* 1.6.33 : sortie = session + catalogue persistés tout de suite,
        réouverture depuis le cache sans reconnexion. */
@@ -12308,6 +12437,38 @@ document.addEventListener("visibilitychange",function(){
     }catch(e){}
     previewGate.cancel();stopPreviewStream();
     if(selectedLive){previewState="stopped";setPreviewIdle("Aperçu arrêté.");updatePreviewButtons();}
+  }else{
+    /* Reprise après veille/inactivité : catalogue déjà
+       affiché conservé tel quel (position/focus exacts),
+       aucun rescan, aucune reconnexion, aucun rendu.
+       Seulement : flags rAF débloqués, un scan d'affiches
+       visibles, rangées de tête différées si dues, rappels
+       une fois, focus récupéré s'il est perdu. */
+    var pausedMs=hiddenSinceMs?Date.now()-hiddenSinceMs:0;
+    hiddenSinceMs=0;
+    if(longIdleBeforeOpen(0,pausedMs,Date.now()))
+      longIdlePending=true;
+    posterScanQueued=false;navScrollQueued=false;
+    fillQueued=false;
+    var action=idleResumeAction({
+      playerOpen:$("player").classList.contains("open"),
+      modalOpen:!!document.querySelector(".modal.open"),
+      catalogDisplayed:!!currentList.length});
+    if(action==="poster-scan-only"){
+      if(topRowsRefreshPending){
+        topRowsRefreshPending=false;
+        scheduleTopRowsRefresh();
+      }
+      schedulePosterScan();
+      var ae=document.activeElement;
+      if((!ae||ae===document.body)&&
+         (tab==="movies"||tab==="series")){
+        var snap=navByTabView[tab+"|"+view];
+        if(snap)applyNav(snap,{});
+      }
+    }
+    if(typeof db41CheckReminders==="function")
+      db41CheckReminders();
   }
 });
 window.addEventListener("pagehide",function(){
@@ -12365,10 +12526,18 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=43",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=44",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
+    var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
-      if(document.visibilityState==="visible")reg.update().catch(function(){});
+      /* Pas de vérification/rechargement à chaque réveil :
+         au plus une fois par 30 min, différée de 5 s. */
+      if(document.visibilityState!=="visible")return;
+      if(Date.now()-lastSwUpdateAt<30*60*1000)return;
+      lastSwUpdateAt=Date.now();
+      setTimeout(function(){
+        if(!document.hidden)reg.update().catch(function(){});
+      },5000);
     });
   }).catch(function(){});
 }
@@ -12796,6 +12965,7 @@ function db41OpenHome(){
   db41Open(db41HomeModal);
 }
 function db41CheckReminders(){
+  if(typeof document!=="undefined"&&document.hidden)return;
   var now=Date.now(),changed=false;
   db41State.reminders.forEach(function(r){
     if(r&&reminderState(r,now)==="due"){
@@ -14149,11 +14319,20 @@ function db42RestartLive(manual){
   /* Une seule connexion : l'ancien flux est libéré avant relance,
      aucun voisin préchargé. */
   db42Watch.lastProgressAt=Date.now();db42Watch.lastTime=-1;
-  if(manual){db42Watch.attempts=0;db42Watch.gaveUp=false;}
+  if(manual){
+    db42Watch.attempts=0;db42Watch.gaveUp=false;
+    /* Réessai manuel après inactivité : nouvel essai
+       unique borné, pas d'empilement automatique. */
+    if(longIdlePending||freshOpenStartedAt){
+      freshSingleAttempt=true;
+      freshOpenStartedAt=Date.now();
+    }
+  }
   playItem(it,currentList,playerIdx);
   db42PlayerMsg("↻ Relance de la chaîne…",true);
 }
 function db42WatchTick(){
+  if(typeof document!=="undefined"&&document.hidden)return;
   var open=$("player").classList.contains("open");
   var it=currentPlaying&&currentPlaying.item;
   var v=$("video"),now=Date.now();
@@ -14165,6 +14344,25 @@ function db42WatchTick(){
     db42Watch.key=key;db42Watch.attempts=0;db42Watch.gaveUp=false;
     db42Watch.lastTime=-1;db42Watch.lastProgressAt=now;
   }
+  /* 1 essai borné après inactivité : pas de relance auto,
+     flux fermé, message clair, Arrêter (retour liste)
+     focalisé. Réessai manuel = nouvel essai unique. */
+  if(freshSingleAttempt&&v.readyState<3&&
+     freshOpenStartedAt&&
+     now-freshOpenStartedAt>=CHANNEL_OPEN_TIMEOUT_MS){
+    freshSingleAttempt=false;
+    try{v.pause();v.removeAttribute("src");v.load();}catch(e){}
+    db42PlayerMsg("La chaîne n'a pas démarré dans les "+
+      "12 secondes après la longue inactivité. Session "+
+      "périmée fermée, un seul essai effectué : ⏹ Arrêter "+
+      "pour revenir à la liste, ou ↻ Relancer pour un "+
+      "nouvel essai unique.",true);
+    var stopBtn=$("btnPlayerStop");
+    if(stopBtn)try{stopBtn.focus({preventScroll:true});}catch(e2){}
+    return;
+  }
+  if(freshSingleAttempt&&!v.paused&&v.readyState>=3)
+    freshSingleAttempt=false; /* démarré : watchdog normal */
   var t=isFinite(v.currentTime)?v.currentTime:0;
   if(!v.paused&&v.readyState>=3&&t!==db42Watch.lastTime){
     db42Watch.lastTime=t;db42Watch.lastProgressAt=now;
