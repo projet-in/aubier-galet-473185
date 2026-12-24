@@ -290,9 +290,24 @@ public final class Store {
         public long durationMs = 0;
     }
 
+    /**
+     * Entrées persistées, ou null si présentes mais
+     * illisibles (déchiffrement/JSON en échec : mémoire,
+     * Keystore, stockage lent/corrompu sur boîtier ancien).
+     * Absent = map vide. Ne jamais confondre les deux :
+     * traiter un illisible comme vide puis réécrire
+     * écrasait tous les favoris (post-1.6.43).
+     */
     private Map<String, Entry> readEntries(String prefKey) {
+        String json = crypto.getEncryptedChecked(prefKey);
+        if (json == null) return null;
+        if (json.isEmpty()) return new LinkedHashMap<>();
+        return parseEntriesJson(json);
+    }
+
+    /** Parse un JSON d'entrées ; null si corrompu. */
+    private Map<String, Entry> parseEntriesJson(String json) {
         Map<String, Entry> map = new LinkedHashMap<>();
-        String json = crypto.getEncrypted(prefKey, "[]");
         try {
             JSONArray arr = new JSONArray(json);
             for (int i = 0; i < arr.length(); i++) {
@@ -327,40 +342,73 @@ public final class Store {
                     map.put(e.key, e);
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            return null;
+        }
         return map;
     }
 
-    private void writeEntries(String prefKey, Map<String, Entry> map) {
+    /**
+     * Sérialise les entrées en omettant les champs vides/
+     * par défaut (relus avec les mêmes défauts, anciennes
+     * versions comprises) : avec les groupes HD auto, le
+     * JSON favoris peut compter des milliers d'entrées ;
+     * l'alléger réduit mémoire, chiffrement et écriture
+     * sur stockage lent (Z8 Pro / Z+ Neo / Z10 SE, 2 Go).
+     */
+    private String entriesJson(Map<String, Entry> map) {
         JSONArray arr = new JSONArray();
         for (Entry e : map.values()) {
             JSONObject o = new JSONObject();
             try {
                 o.put("key", e.key);
-                o.put("name", e.name);
-                o.put("logo", e.logo);
-                o.put("group", e.group);
-                o.put("sourceId", e.sourceId);
-                o.put("vod", e.vod);
-                o.put("when", e.when);
-                o.put("kind", e.kind);
-                o.put("streamId", e.streamId);
-                o.put("seriesId", e.seriesId);
-                o.put("archiveId", e.archiveId);
-                o.put("groupKey", e.groupKey);
-                o.put("ext", e.ext);
-                o.put("season", e.season);
-                o.put("episode", e.episode);
-                o.put("parentKey", e.parentKey);
-                o.put("stalkerCmd", e.stalkerCmd);
-                o.put("stalkerType", e.stalkerType);
-                o.put("stalkerEpisodes", e.stalkerEpisodes);
-                o.put("positionMs", e.positionMs);
-                o.put("durationMs", e.durationMs);
+                putIfNotEmpty(o, "name", e.name);
+                putIfNotEmpty(o, "logo", e.logo);
+                putIfNotEmpty(o, "group", e.group);
+                putIfNotEmpty(o, "sourceId", e.sourceId);
+                if (e.vod) o.put("vod", true);
+                if (e.when != 0) o.put("when", e.when);
+                putIfNotEmpty(o, "kind", e.kind);
+                putIfNotEmpty(o, "streamId", e.streamId);
+                putIfNotEmpty(o, "seriesId", e.seriesId);
+                putIfNotEmpty(o, "archiveId", e.archiveId);
+                putIfNotEmpty(o, "groupKey", e.groupKey);
+                putIfNotEmpty(o, "ext", e.ext);
+                if (e.season != -1) o.put("season", e.season);
+                if (e.episode != -1) o.put("episode", e.episode);
+                putIfNotEmpty(o, "parentKey", e.parentKey);
+                putIfNotEmpty(o, "stalkerCmd", e.stalkerCmd);
+                putIfNotEmpty(o, "stalkerType", e.stalkerType);
+                putIfNotEmpty(o, "stalkerEpisodes",
+                        e.stalkerEpisodes);
+                if (e.positionMs != 0) {
+                    o.put("positionMs", e.positionMs);
+                }
+                if (e.durationMs != 0) {
+                    o.put("durationMs", e.durationMs);
+                }
             } catch (Exception ignored) {}
             arr.put(o);
         }
-        crypto.putEncrypted(prefKey, arr.toString());
+        return arr.toString();
+    }
+
+    private static void putIfNotEmpty(JSONObject o, String field,
+                                      String value)
+            throws Exception {
+        if (value != null && !value.isEmpty()) o.put(field, value);
+    }
+
+    /** Écriture asynchrone (récents fréquents) ; succès dit. */
+    private boolean writeEntries(String prefKey,
+                                 Map<String, Entry> map) {
+        return crypto.putEncrypted(prefKey, entriesJson(map));
+    }
+
+    /** Écriture synchrone confirmée (favoris) ; succès dit. */
+    private boolean writeEntriesSync(String prefKey,
+                                     Map<String, Entry> map) {
+        return crypto.putEncryptedSync(prefKey, entriesJson(map));
     }
 
     private static Entry entryOf(Channel c, Channel parent) {
@@ -412,22 +460,221 @@ public final class Store {
     // Caches mémoire (une ligne affichée ne déchiffre pas tout le
     // JSON). reloadFavoritesRecents() après un passage par le lecteur,
     // qui écrit via sa propre instance de Store.
+    //
+    // Correctif favoris post-1.6.43 (Z8 Pro / Z+ Neo / Z10 SE) :
+    // - favoritesBaseKeys = clés au dernier état confirmé
+    //   commun avec le disque (chargement/écriture réussie),
+    //   base de la fusion à trois voies avant écriture ;
+    // - favoritesDirty = écriture non confirmée (échec,
+    //   stockage plein/lent, persisté illisible jamais lu) :
+    //   le cache mémoire fait foi, il n'est jamais jeté à la
+    //   relecture et l'écriture est retentée à la prochaine
+    //   occasion ;
+    // - favoritesLoadedOk = un état persisté valide a déjà
+    //   été lu dans cette session (copie de secours si le
+    //   disque devient illisible).
     private Map<String, Entry> favoritesCache;
     private Map<String, Entry> recentsCache;
+    private java.util.Set<String> favoritesBaseKeys;
+    private boolean favoritesDirty;
+    private boolean favoritesLoadedOk;
+    private boolean recentsUnreadable;
+    // Brut chiffré au dernier état confirmé : inchangé =
+    // aucune autre instance n'a écrit, on évite de
+    // redéchiffrer/reparser tout le JSON favoris à chaque
+    // bascule/reprise (boîtier lent, milliers d'entrées).
+    private String favoritesPersistedRaw;
+
+    /** Écriture favoris non encore confirmée sur disque. */
+    public boolean favoritesDirty() {
+        return favoritesDirty;
+    }
 
     public void reloadFavoritesRecents() {
-        favoritesCache = null;
-        recentsCache = null;
+        // Favoris : relire sans jamais jeter un cache non
+        // confirmé ni remplacer par un persisté illisible
+        // (c'est ce qui faisait disparaître tous les favoris
+        // d'un coup au retour premier plan). Persisté
+        // lisible et rien en attente = il fait foi (le
+        // lecteur a pu écrire via sa propre instance).
+        String rawNow = crypto.rawEncrypted(KEY_FAVS);
+        boolean unchanged = favoritesCache != null
+                && !favoritesDirty && rawNow != null
+                && rawNow.equals(favoritesPersistedRaw);
+        Map<String, Entry> persisted = unchanged
+                ? null : readEntries(KEY_FAVS);
+        if (persisted != null) {
+            favoritesLoadedOk = true;
+            favoritesPersistedRaw = rawNow;
+            if (favoritesCache == null || !favoritesDirty) {
+                favoritesCache = persisted;
+                favoritesBaseKeys =
+                        new java.util.LinkedHashSet<>(
+                                persisted.keySet());
+            } else {
+                favoritesCache = mergeEntries(
+                        FavoritePersistence.mergeThreeWay(
+                                favoritesBaseKeys,
+                                persisted.keySet(),
+                                favoritesCache.keySet()),
+                        persisted, favoritesCache);
+                // Retenter l'écriture en attente maintenant
+                // que le disque répond.
+                persistFavorites();
+            }
+        }
+        Map<String, Entry> persistedRecents =
+                readEntries(KEY_RECENTS);
+        if (persistedRecents != null) {
+            recentsCache = persistedRecents;
+            recentsUnreadable = false;
+        }
+        // Persisté illisible : caches mémoire conservés tels
+        // quels, aucune disparition à l'écran.
     }
 
     private Map<String, Entry> favoritesMap() {
-        if (favoritesCache == null) favoritesCache = readEntries(KEY_FAVS);
+        if (favoritesCache == null) {
+            Map<String, Entry> persisted = readEntries(KEY_FAVS);
+            if (persisted != null) {
+                favoritesCache = persisted;
+                favoritesLoadedOk = true;
+                favoritesPersistedRaw =
+                        crypto.rawEncrypted(KEY_FAVS);
+                favoritesBaseKeys =
+                        new java.util.LinkedHashSet<>(
+                                persisted.keySet());
+            } else {
+                // Présent mais illisible : affichage vide pour
+                // l'instant, mais écritures bloquées tant
+                // qu'aucun état valide n'a été lu (ne pas
+                // écraser des favoris récupérables).
+                favoritesCache = new LinkedHashMap<>();
+            }
+        }
         return favoritesCache;
     }
 
     private Map<String, Entry> recentsMap() {
-        if (recentsCache == null) recentsCache = readEntries(KEY_RECENTS);
+        if (recentsCache == null) {
+            Map<String, Entry> persisted =
+                    readEntries(KEY_RECENTS);
+            if (persisted != null) {
+                recentsCache = persisted;
+            } else {
+                recentsCache = new LinkedHashMap<>();
+                recentsUnreadable = true;
+            }
+        }
         return recentsCache;
+    }
+
+    /** Entrées dans l'ordre des clés ; mémoire gagne à clé
+     *  égale (métadonnées les plus fraîches de cette
+     *  instance), sinon entrée persistée. */
+    private static Map<String, Entry> mergeEntries(
+            java.util.Set<String> keys,
+            Map<String, Entry> persisted,
+            Map<String, Entry> memory) {
+        Map<String, Entry> out = new LinkedHashMap<>();
+        for (String key : keys) {
+            Entry e = memory != null ? memory.get(key) : null;
+            if (e == null && persisted != null) {
+                e = persisted.get(key);
+            }
+            if (e != null) out.put(key, e);
+        }
+        return out;
+    }
+
+    /**
+     * Persiste les favoris sans jamais en écraser d'autres :
+     * relecture du disque, fusion à trois voies (base
+     * confirmée / persisté / mémoire — un ajout d'une autre
+     * instance survit, un retrait explicite est respecté,
+     * les auto-groupes/rechargements ne retirent rien),
+     * écriture synchrone confirmée (commit). Échec =
+     * favoritesDirty, cache conservé, nouvel essai plus
+     * tard ; retourne le succès disque.
+     */
+    private boolean persistFavorites() {
+        Map<String, Entry> memory = favoritesMap();
+        String rawNow = crypto.rawEncrypted(KEY_FAVS);
+        if (favoritesLoadedOk && rawNow != null
+                && rawNow.equals(favoritesPersistedRaw)) {
+            // Aucune autre instance n'a écrit depuis la base
+            // confirmée : la mémoire est déjà la fusion,
+            // écriture directe sans redéchiffrer tout le JSON.
+            boolean ok = writeEntriesSync(KEY_FAVS, memory);
+            favoritesDirty = !ok;
+            if (ok) {
+                favoritesBaseKeys =
+                        new java.util.LinkedHashSet<>(
+                                memory.keySet());
+                favoritesPersistedRaw =
+                        crypto.rawEncrypted(KEY_FAVS);
+            }
+            return ok;
+        }
+        Map<String, Entry> persisted = readEntries(KEY_FAVS);
+        boolean readable = persisted != null;
+        if (!FavoritePersistence.canOverwrite(
+                favoritesLoadedOk, readable)) {
+            favoritesDirty = true;
+            return false;
+        }
+        Map<String, Entry> merged;
+        if (readable) {
+            favoritesLoadedOk = true;
+            merged = mergeEntries(
+                    FavoritePersistence.mergeThreeWay(
+                            favoritesBaseKeys,
+                            persisted.keySet(),
+                            memory.keySet()),
+                    persisted, memory);
+        } else {
+            // Disque illisible mais état valide déjà lu : le
+            // cache mémoire est la copie de secours à écrire.
+            merged = new LinkedHashMap<>(memory);
+        }
+        favoritesCache = merged;
+        boolean ok = writeEntriesSync(KEY_FAVS, merged);
+        favoritesDirty = !ok;
+        if (ok) {
+            favoritesLoadedOk = true;
+            favoritesBaseKeys = new java.util.LinkedHashSet<>(
+                    merged.keySet());
+            favoritesPersistedRaw =
+                    crypto.rawEncrypted(KEY_FAVS);
+        }
+        return ok;
+    }
+
+    /**
+     * Récents : écriture asynchrone inchangée (fréquente
+     * pendant la lecture), sauf si le persisté était
+     * illisible au chargement — alors on retente la
+     * lecture et on fusionne en union avant d'écrire,
+     * jamais d'écrasement d'un illisible par un cache
+     * vide/partiel.
+     */
+    private void writeRecents(Map<String, Entry> map) {
+        if (recentsUnreadable) {
+            Map<String, Entry> persisted =
+                    readEntries(KEY_RECENTS);
+            if (persisted == null) return;
+            recentsUnreadable = false;
+            Map<String, Entry> merged = mergeEntries(
+                    FavoritePersistence.mergeUnion(
+                            persisted.keySet(), map.keySet(),
+                            null),
+                    persisted, map);
+            trimRecents(merged);
+            recentsCache = merged;
+            writeEntries(KEY_RECENTS, merged);
+            return;
+        }
+        writeEntries(KEY_RECENTS, map);
     }
 
     public boolean isFavorite(Channel c) {
@@ -441,34 +688,48 @@ public final class Store {
 
     public boolean toggleFavorite(Channel c, Channel parent) {
         Map<String, Entry> map = favoritesMap();
+        boolean now;
         if (map.containsKey(c.key())) {
             map.remove(c.key());
-            writeEntries(KEY_FAVS, map);
-            return false;
+            now = false;
+        } else {
+            map.put(c.key(), entryOf(c, parent));
+            now = true;
         }
-        map.put(c.key(), entryOf(c, parent));
-        writeEntries(KEY_FAVS, map);
-        return true;
+        // Fusion + écriture confirmée ; échec = cache gardé
+        // (favoritesDirty), favori visible et retenté, jamais
+        // perdu en silence à la relecture.
+        persistFavorites();
+        return now;
     }
 
     /**
-     * Ajout en masse aux favoris (groupes HD 1.6.42) : une
-     * seule écriture, dédoublonné, ne retire jamais rien —
-     * les favoris manuels existants sont intacts.
-     * Retourne le nombre réellement ajouté.
+     * Ajout en masse aux favoris (groupes HD 1.6.42/auto
+     * 1.6.43) : une seule écriture fusionnée et confirmée,
+     * dédoublonné, ne retire jamais rien — les favoris
+     * manuels existants (y compris ajoutés par une autre
+     * instance entre-temps) sont intacts. Groupes déjà
+     * activés = 0 ajouté, aucun doublon. Retourne le
+     * nombre réellement ajouté ; vérifier
+     * {@link #favoritesDirty()} pour le succès disque
+     * avant de poser un drapeau « déjà fait ».
      */
     public int addFavoritesBulk(java.util.List<Channel> channels) {
-        if (channels == null || channels.isEmpty()) return 0;
         Map<String, Entry> map = favoritesMap();
         int added = 0;
-        for (Channel c : channels) {
-            if (c == null || !c.isFavoriteable()) continue;
-            if (!map.containsKey(c.key())) {
-                map.put(c.key(), entryOf(c, null));
-                added++;
+        if (channels != null) {
+            for (Channel c : channels) {
+                if (c == null || !c.isFavoriteable()) continue;
+                if (!map.containsKey(c.key())) {
+                    map.put(c.key(), entryOf(c, null));
+                    added++;
+                }
             }
         }
-        if (added > 0) writeEntries(KEY_FAVS, map);
+        // Écrire aussi si une écriture précédente est en
+        // attente : l'appel auto/manuel sert de nouvel essai
+        // même quand tout est déjà favori (idempotent).
+        if (added > 0 || favoritesDirty) persistFavorites();
         return added;
     }
 
@@ -516,7 +777,7 @@ public final class Store {
         }
         map.put(c.key(), e);
         trimRecents(map);
-        writeEntries(KEY_RECENTS, map);
+        writeRecents(map);
     }
 
     /** Plafonds : 50 récents par source, 300 au total ; les plus
@@ -603,7 +864,7 @@ public final class Store {
         }
         map.put(c.key(), e);
         trimRecents(map);
-        writeEntries(KEY_RECENTS, map);
+        writeRecents(map);
     }
 
     /** Efface la reprise (repartir du début, fin de lecture). */
@@ -613,7 +874,7 @@ public final class Store {
         Entry e = map.get(c.key());
         if (e == null || e.positionMs == 0) return;
         e.positionMs = 0;
-        writeEntries(KEY_RECENTS, map);
+        writeRecents(map);
     }
 
     // ---- Fonctions TV 1.6.41 (non sensibles sauf PIN hashé) ----
@@ -681,17 +942,55 @@ public final class Store {
     }
 
     public String favoritesJson() {
-        return crypto.getEncrypted(KEY_FAVS, "[]");
+        // Cache mémoire = vérité affichée, y compris écriture
+        // disque en attente (dirty) : la sauvegarde ne doit
+        // pas repartir d'un persisté plus ancien/illisible.
+        return entriesJson(favoritesMap());
     }
 
     public String recentsJson() {
-        return crypto.getEncrypted(KEY_RECENTS, "[]");
+        return entriesJson(recentsMap());
     }
 
+    /**
+     * Restauration sauvegarde : sources remplacées comme
+     * avant, mais favoris FUSIONNÉS en union (correctif
+     * post-1.6.43) — une sauvegarde ancienne/vide ne peut
+     * plus effacer les favoris manuels actuels, les
+     * entrées restaurées s'ajoutent, à clé égale l'actuel
+     * gagne. Écriture favoris synchrone confirmée.
+     */
     public void restoreJson(String sources, String favorites,
                             String recents) {
         if (sources != null) crypto.putEncrypted(KEY_SOURCES, sources);
-        if (favorites != null) crypto.putEncrypted(KEY_FAVS, favorites);
+        if (favorites != null) {
+            Map<String, Entry> restored =
+                    parseEntriesJson(favorites);
+            if (restored != null) {
+                Map<String, Entry> memory = favoritesMap();
+                Map<String, Entry> persisted =
+                        readEntries(KEY_FAVS);
+                Map<String, Entry> current = persisted != null
+                        ? mergeEntries(
+                                FavoritePersistence.mergeThreeWay(
+                                        favoritesBaseKeys,
+                                        persisted.keySet(),
+                                        memory.keySet()),
+                                persisted, memory)
+                        : new LinkedHashMap<>(memory);
+                favoritesCache = mergeEntries(
+                        FavoritePersistence.mergeUnion(
+                                current.keySet(),
+                                restored.keySet(), null),
+                        restored, current);
+                if (persisted != null) {
+                    favoritesLoadedOk = true;
+                }
+                persistFavorites();
+            }
+            // Sauvegarde favoris corrompue : favoris actuels
+            // intacts, rien n'est écrasé.
+        }
         if (recents != null) crypto.putEncrypted(KEY_RECENTS, recents);
         reloadFavoritesRecents();
     }

@@ -44,6 +44,7 @@ import be.donbonbon.tv.TvFeatures;
 import be.donbonbon.tv.RemoteKeys;
 import be.donbonbon.tv.EpgGrid;
 import be.donbonbon.tv.FavoriteGroups;
+import be.donbonbon.tv.FavoritePersistence;
 import be.donbonbon.tv.PlayerWatchdog;
 import be.donbonbon.tv.DvbTuner;
 import be.donbonbon.tv.IdleCatalogPolicy;
@@ -139,6 +140,7 @@ public class TestMain {
         testAffichesPosition1637();
         test1642();
         test1643();
+        testFavorisPersistancePost1643();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -7762,6 +7764,192 @@ public class TestMain {
                         "\"Ouverture de \" + chosen.name")
                 && playerSrc.contains("donbonbon-ui-watchdog")
                 && playerSrc.contains("lastUiHeartbeatMs"));
+        // Image figée AVEC audio (récidive 1.6.43, Z8 Pro /
+        // Z+ Neo / Z10 SE) : position avance, frames non.
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker frz =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        frz.resetForNewStream(0);
+        be.donbonbon.tv.VideoSurfacePolicy.VideoState sup =
+                be.donbonbon.tv.VideoSurfacePolicy.VideoState
+                        .PRESENT_SUPPORTED;
+        check("post-1.6.43 gel: frames qui avancent = sain, "
+                + "passation aperçu prouvée sans first-frame",
+                frz.observe(0, true, 0, sup, 500)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.observe(2000, true, 2000, sup, 550)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.hasFirstFrame());
+        check("post-1.6.43 gel: audio avance, 0 frame -> "
+                + "réattache surface (sans recharger)",
+                frz.observe(4000, true, 4000, sup, 550)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.observe(6000, true, 6000, sup, 550)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.HIDE_OVERLAY_REATTACH
+                && frz.frozenIncidents() == 1);
+        check("post-1.6.43 gel: réattache sans frame -> "
+                + "relance même flux 1 fois",
+                frz.observe(8000, true, 8000, sup, 550)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.observe(10000, true, 10000, sup, 550)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.RELAUNCH_SAME);
+        frz.noteRelaunched(10000);
+        check("post-1.6.43 gel: relance sans frame -> erreur "
+                + "bornée, pas de boucle",
+                frz.observe(12000, true, 2000, sup, 0)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.observe(14000, true, 4000, sup, 0)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz.observe(18000, true, 8000, sup, 0)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.SHOW_VIDEO_ERROR
+                && frz.observe(30000, true, 20000, sup, 0)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE);
+        // Récupération par réattache, puis gels répétés bornés.
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker frz2 =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        frz2.resetForNewStream(0);
+        frz2.observe(0, true, 0, sup, 10);
+        frz2.observe(2000, true, 2000, sup, 60);
+        check("post-1.6.43 gel: frames reparties après "
+                + "réattache = incident clos",
+                frz2.observe(6000, true, 6000, sup, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.HIDE_OVERLAY_REATTACH
+                && frz2.observe(8000, true, 8000, sup, 110)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz2.observe(10000, true, 10000, sup, 160)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE);
+        check("post-1.6.43 gel: 2e gel récupéré, 3e sans "
+                + "stabilité longue -> erreur",
+                frz2.observe(14000, true, 14000, sup, 160)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.HIDE_OVERLAY_REATTACH
+                && frz2.observe(16000, true, 16000, sup, 210)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz2.observe(20000, true, 20000, sup, 210)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.SHOW_VIDEO_ERROR);
+        // Faux positifs interdits : pause, buffering, seek,
+        // audio seul, compteur inconnu.
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker frz3 =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        frz3.resetForNewStream(0);
+        frz3.observe(0, true, 0, sup, 10);
+        frz3.observe(2000, true, 2000, sup, 60);
+        check("post-1.6.43 gel: pause/buffering/seek/audio "
+                + "seul/inconnu ne déclenchent pas",
+                frz3.observe(30000, false, 2000, sup, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz3.observe(32000, true, 4000, sup, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz3.observe(40000, true, 4000, sup, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz3.observe(42000, true, 64000, sup, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz3.observe(60000, true, 82000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.ABSENT, 60)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && frz3.observe(80000, true, 102000, sup, -1)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE);
+        // Appui long alimentation : minuteur + UP, codes
+        // Z8 Pro/Z+ Neo, apprentissage séparé, menu honnête.
+        check("post-1.6.43 power: codes power/sleep/wakeup + "
+                + "appris, apprentissage protégé",
+                RemoteKeys.isPowerKey(26)
+                && RemoteKeys.isPowerKey(177)
+                && RemoteKeys.isPowerKey(179)
+                && RemoteKeys.isPowerKey(181)
+                && RemoteKeys.isPowerKey(223)
+                && RemoteKeys.isPowerKey(224)
+                && RemoteKeys.isPowerKey(276)
+                && RemoteKeys.isPowerKey(999, 999)
+                && !RemoteKeys.isPowerKey(999, 0)
+                && RemoteKeys.canLearnPowerKey(999, 0)
+                && !RemoteKeys.canLearnPowerKey(999, 999)
+                && !RemoteKeys.canLearnPowerKey(174, 0)
+                && !RemoteKeys.canLearnPowerKey(23, 0)
+                && !RemoteKeys.canLearnPowerKey(26, 0)
+                && !RemoteKeys.isLearnable(223)
+                && RemoteKeys.isKnownKey(276));
+        RemoteKeys.PowerLongPress pw =
+                new RemoteKeys.PowerLongPress();
+        check("post-1.6.43 power: minuteur ouvre, UP consommé, "
+                + "court laissé au système",
+                pw.onDown(0, 0)
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER
+                && pw.onTimer(500)
+                        == RemoteKeys.PowerAction.NONE
+                && pw.onTimer(RemoteKeys.LONG_POWER_MS)
+                        == RemoteKeys.PowerAction.OPEN_MENU
+                && pw.onUp(1000, false)
+                        == RemoteKeys.PowerAction.CONSUME
+                && pw.onDown(2000, 0)
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER
+                && pw.onUp(2300, false)
+                        == RemoteKeys.PowerAction.NONE);
+        RemoteKeys.PowerLongPress pw2 =
+                new RemoteKeys.PowerLongPress();
+        check("post-1.6.43 power: UP long / flag système / "
+                + "répétition tardive ouvrent aussi",
+                pw2.onDown(0, 0)
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER
+                && pw2.onUp(1000, false)
+                        == RemoteKeys.PowerAction.OPEN_MENU
+                && pw2.onDown(2000, 0)
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER
+                && pw2.onUp(2500, true)
+                        == RemoteKeys.PowerAction.OPEN_MENU
+                && pw2.onDown(4000, 0)
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER
+                && pw2.onDown(5000, 3)
+                        == RemoteKeys.PowerAction.OPEN_MENU
+                && pw2.onDown(5100, 4)
+                        == RemoteKeys.PowerAction.CONSUME);
+        String[] powerLabels = RemoteKeys.powerMenuLabels();
+        check("post-1.6.43 power: menu Redémarrer/Arrêter app "
+                + "+ limite boîtier dans le menu",
+                powerLabels.length == 3
+                && powerLabels[0].contains("Redémarrer l'app")
+                && powerLabels[1].contains("Arrêter l'app")
+                && powerLabels[2].contains("boîtier")
+                && powerLabels[2].contains("impossible")
+                && RemoteKeys.POWER_BOX_LIMIT_TEXT
+                        .contains("non système"));
+        check("post-1.6.43 structure: gel branché plein écran "
+                + "+ aperçu, power minuteur, aucune fausse "
+                + "extinction boîtier",
+                playerSrc.contains("renderedVideoFrames()")
+                && playerSrc.contains("getVideoDecoderCounters()")
+                && playerSrc.contains("showPowerMenuDialog()")
+                && playerSrc.contains("power_key_code")
+                && main.contains("observePreviewSurface()")
+                && main.contains("previewWatchdogTick")
+                && main.contains("handlePowerKey(event)")
+                && main.contains("showPowerKeyDialog()")
+                && main.contains("power_key_code")
+                && !playerSrc.contains("ACTION_REQUEST_SHUTDOWN")
+                && !main.contains("ACTION_REQUEST_SHUTDOWN")
+                && !playerSrc.contains(".reboot(")
+                && !main.contains(".reboot("));
         check("1.6.43 structure: apprentissage Favori 1.6.42 "
                 + "intact, aucune refonte diagnostic",
                 main.contains("favorite_key_code")
@@ -7878,6 +8066,221 @@ public class TestMain {
                 playerSrc.contains("freshSingleAttempt")
                 && playerSrc.contains("CHANNEL_OPEN_TIMEOUT_MS")
                 && playerSrc.contains("errorBackButton"));
+    }
+
+    /**
+     * Non-régression favoris post-1.6.43 (Z8 Pro / Z+ Neo /
+     * Z10 SE, 2 Go, stockage lent) : favori manuel ajouté,
+     * puis rechargement catalogue + auto-groupes HD +
+     * redémarrage simulé (relecture persistance) = favoris
+     * toujours là, aucun doublon. Simule la persistance par
+     * ensembles de clés et la fusion réelle
+     * FavoritePersistence utilisée par Store.
+     */
+    private static void testFavorisPersistancePost1643()
+            throws IOException {
+        java.util.function.Function<String, Channel> direct =
+                name -> {
+                    Channel c = new Channel();
+                    c.name = name;
+                    c.url = "https://exemple.invalid/"
+                            + name.replaceAll("[^A-Za-z0-9]", "");
+                    c.sourceId = "source-test";
+                    return c;
+                };
+        Channel manuel = direct.apply("Chaine Locale");
+        manuel.group = "Belgique";
+        Channel frHd = direct.apply("[FR] TF1 HD");
+        frHd.group = "France";
+        Channel beHd = direct.apply("[BE] RTBF HD");
+        beHd.group = "Belgique";
+        Channel sportHd = direct.apply("[FR] beIN Sports 1 HD");
+        sportHd.group = "France Sport";
+        List<Channel> catalogue = java.util.Arrays.asList(
+                manuel, frHd, beHd, sportHd);
+
+        // 1) Ajout manuel, écriture confirmée.
+        java.util.LinkedHashSet<String> persisted =
+                new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> base =
+                new java.util.LinkedHashSet<>(persisted);
+        java.util.LinkedHashSet<String> memory =
+                new java.util.LinkedHashSet<>(persisted);
+        memory.add(manuel.key());
+        persisted = FavoritePersistence.mergeThreeWay(
+                base, persisted, memory);
+        base = new java.util.LinkedHashSet<>(persisted);
+        check("favoris post-1.6.43: manuel persisté",
+                persisted.contains(manuel.key())
+                && persisted.size() == 1);
+
+        // 2) Rechargement catalogue (nouveaux objets, mêmes
+        // identités) + auto-groupes HD en masse.
+        List<Channel> catalogueRecharge = new java.util.ArrayList<>();
+        for (Channel c : catalogue) {
+            Channel copy = direct.apply(c.name);
+            copy.group = c.group;
+            catalogueRecharge.add(copy);
+        }
+        check("favoris post-1.6.43: clé stable après "
+                + "rechargement catalogue",
+                catalogueRecharge.get(0).key()
+                        .equals(manuel.key()));
+        java.util.Map<String, List<Channel>> groups =
+                FavoriteGroups.generate(catalogueRecharge);
+        List<Channel> unique =
+                FavoriteGroups.uniqueChannels(groups);
+        memory = new java.util.LinkedHashSet<>(persisted);
+        for (Channel c : unique) memory.add(c.key());
+        persisted = FavoritePersistence.mergeThreeWay(
+                base, persisted, memory);
+        base = new java.util.LinkedHashSet<>(persisted);
+        check("favoris post-1.6.43: manuel + auto-groupes, "
+                + "sans doublon",
+                persisted.contains(manuel.key())
+                && persisted.size() == 1 + unique.size()
+                && unique.size() == 3);
+
+        // 3) Redémarrage simulé : relecture persistance,
+        // catalogue rechargé, auto-groupes déjà faits
+        // (drapeau) et même ré-appliqués = idempotent.
+        java.util.LinkedHashSet<String> memoryRestart =
+                new java.util.LinkedHashSet<>(persisted);
+        java.util.LinkedHashSet<String> baseRestart =
+                new java.util.LinkedHashSet<>(persisted);
+        for (Channel c : FavoriteGroups.uniqueChannels(
+                FavoriteGroups.generate(catalogueRecharge))) {
+            memoryRestart.add(c.key());
+        }
+        java.util.LinkedHashSet<String> afterRestart =
+                FavoritePersistence.mergeThreeWay(baseRestart,
+                        persisted, memoryRestart);
+        check("favoris post-1.6.43: redémarrage + rechargement"
+                + " + auto-groupes = favoris toujours là",
+                afterRestart.equals(persisted)
+                && afterRestart.contains(manuel.key())
+                && !FavoriteGroups.shouldAutoAdd(true,
+                        catalogueRecharge.size(), true));
+
+        // 4) Instance périmée (lecteur/recreate/rappel
+        // différé) : son ajout en masse ne doit pas écraser
+        // un manuel ajouté entre-temps par une autre
+        // instance, ni ressusciter un retrait d'une autre
+        // instance ; son retrait explicite est respecté.
+        Channel manuel2 = direct.apply("Autre Chaine");
+        java.util.LinkedHashSet<String> staleBase =
+                new java.util.LinkedHashSet<>(
+                        java.util.Arrays.asList(manuel.key()));
+        java.util.LinkedHashSet<String> persistedNewer =
+                new java.util.LinkedHashSet<>(
+                        java.util.Arrays.asList(
+                                manuel.key(), manuel2.key()));
+        java.util.LinkedHashSet<String> staleMemory =
+                new java.util.LinkedHashSet<>(staleBase);
+        staleMemory.add(frHd.key());
+        java.util.LinkedHashSet<String> mergedStale =
+                FavoritePersistence.mergeThreeWay(staleBase,
+                        persistedNewer, staleMemory);
+        check("favoris post-1.6.43: cache périmé n'écrase pas "
+                + "le manuel récent",
+                mergedStale.contains(manuel.key())
+                && mergedStale.contains(manuel2.key())
+                && mergedStale.contains(frHd.key())
+                && mergedStale.size() == 3);
+        java.util.LinkedHashSet<String> persistedRemoved =
+                new java.util.LinkedHashSet<>(
+                        java.util.Arrays.asList(manuel.key()));
+        check("favoris post-1.6.43: retrait autre instance "
+                + "non ressuscité",
+                !FavoritePersistence.mergeThreeWay(
+                        persistedNewer, persistedRemoved,
+                        persistedNewer).contains(manuel2.key()));
+        java.util.LinkedHashSet<String> memoryRemoved =
+                new java.util.LinkedHashSet<>(persistedNewer);
+        memoryRemoved.remove(manuel.key());
+        java.util.LinkedHashSet<String> mergedRemoved =
+                FavoritePersistence.mergeThreeWay(persistedNewer,
+                        persistedNewer, memoryRemoved);
+        check("favoris post-1.6.43: retrait explicite respecté, "
+                + "autres intacts",
+                !mergedRemoved.contains(manuel.key())
+                && mergedRemoved.contains(manuel2.key()));
+
+        // 5) Lecture illisible != vide ; écriture non
+        // confirmée : jamais d'écrasement ni d'abandon du
+        // cache mémoire à la relecture.
+        check("favoris post-1.6.43: illisible jamais lu = "
+                + "écriture bloquée",
+                !FavoritePersistence.canOverwrite(false, false)
+                && FavoritePersistence.canOverwrite(true, false)
+                && FavoritePersistence.canOverwrite(false, true));
+        check("favoris post-1.6.43: relecture garde le cache "
+                + "non confirmé/illisible",
+                FavoritePersistence.keepMemoryOnReload(true, true)
+                && FavoritePersistence.keepMemoryOnReload(
+                        false, false)
+                && !FavoritePersistence.keepMemoryOnReload(
+                        false, true));
+
+        // 6) Restauration sauvegarde ancienne/vide : union,
+        // favoris actuels jamais écrasés.
+        java.util.LinkedHashSet<String> restored =
+                FavoritePersistence.mergeUnion(persisted,
+                        java.util.Arrays.asList("ancienne-cle"),
+                        null);
+        check("favoris post-1.6.43: restauration = union, "
+                + "manuel conservé",
+                restored.contains(manuel.key())
+                && restored.contains("ancienne-cle")
+                && restored.size() == persisted.size() + 1
+                && FavoritePersistence.mergeUnion(persisted,
+                        java.util.Collections.emptyList(), null)
+                        .equals(persisted));
+
+        // 7) Favori absent du catalogue/index : entrée
+        // d'affichage à clé d'origine, visible et retirable.
+        Channel orphan = new Channel();
+        orphan.name = manuel.name;
+        orphan.sourceId = manuel.sourceId;
+        orphan.storedFavoriteKey = manuel.key();
+        check("favoris post-1.6.43: hors catalogue visible/"
+                + "retirable à clé d'origine",
+                orphan.key().equals(manuel.key())
+                && orphan.isFavoriteable());
+
+        // 8) Branchements réels Store/CryptoStore/MainActivity
+        // (persistance confirmée, fusion, drapeau après
+        // écriture, favoris non résolus gardés).
+        String store = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/Store.java"));
+        String crypto = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/CryptoStore.java"));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("favoris post-1.6.43 structure: fusion + commit "
+                + "+ illisible distingué",
+                store.contains("FavoritePersistence.mergeThreeWay(")
+                && store.contains("FavoritePersistence.mergeUnion(")
+                && store.contains("writeEntriesSync(KEY_FAVS")
+                && store.contains("favoritesDirty")
+                && store.contains("getEncryptedChecked")
+                && crypto.contains("putEncryptedSync")
+                && crypto.contains(".commit()")
+                && crypto.contains("getEncryptedChecked"));
+        check("favoris post-1.6.43 structure: drapeau auto "
+                + "après écriture confirmée, non-résolus gardés",
+                main.contains("boolean persisted = "
+                        + "!store.favoritesDirty();")
+                && main.contains("unresolvedFavorite(")
+                && main.contains("\"favoris\".equals(req.tab)"));
+        // Apprentissage touche Favori intact (non-régression).
+        check("favoris post-1.6.43: touche Favori apprise "
+                + "toujours reconnue",
+                RemoteKeys.isFavoriteKey(999, 999)
+                && RemoteKeys.isLearnable(999));
     }
 
 }

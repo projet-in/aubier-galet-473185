@@ -72,6 +72,15 @@ public class Channel {
     public String stalkerCmd = "";
     public String stalkerType = "";
     public String stalkerEpisodes = "";
+    /** Clé favorite d'origine, seulement pour l'entrée
+     *  reconstruite depuis les favoris quand la chaîne est
+     *  absente du catalogue/index courant (rechargement,
+     *  cache partiel, source M3U/Stalker sans URL
+     *  reconstructible) : le favori reste visible et
+     *  retirable au lieu de disparaître de l'onglet
+     *  Favoris. Jamais posée sur une chaîne catalogue,
+     *  jamais persistée dans le cache catalogue. */
+    public String storedFavoriteKey = "";
 
     private static final char[] HEX =
             "0123456789abcdef".toCharArray();
@@ -165,12 +174,15 @@ public class Channel {
      *  ne pouvait pas être mise en favori). */
     public boolean isFavoriteable() {
         if (transientPlayback) return false;
+        // Entrée favori reconstruite sans flux : retirable.
+        if (!storedFavoriteKey.isEmpty()) return true;
         return !url.isEmpty() || !archiveId.isEmpty() || groupedSeries
                 || !stalkerCmd.isEmpty()
                 || (series && !seriesId.isEmpty());
     }
 
     public String key() {
+        if (!storedFavoriteKey.isEmpty()) return storedFavoriteKey;
         String cached = cachedKey;
         if (cached != null) return cached;
         // Internet Archive : identité stable avant et après résolution

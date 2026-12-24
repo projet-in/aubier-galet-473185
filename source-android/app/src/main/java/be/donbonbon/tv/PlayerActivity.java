@@ -137,8 +137,20 @@ public class PlayerActivity extends Activity {
     private volatile boolean uiWatchdogArmed;
     private volatile boolean uiWatchdogStopped;
     private volatile boolean uiWatchdogRecovered;
-    private long powerDownMs = 0;
-    private boolean powerLongHandled = false;
+    // Appui long alimentation (post-1.6.43) : minuteur +
+    // ACTION_UP, voir RemoteKeys.PowerLongPress (l'ancien
+    // code attendait des répétitions ACTION_DOWN qui ne
+    // viennent pas sur Z8 Pro/Z+ Neo : rien ne se passait).
+    private final RemoteKeys.PowerLongPress powerLongPress =
+            new RemoteKeys.PowerLongPress();
+    private final Handler powerHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable powerTimer = () -> {
+        if (powerLongPress.onTimer(System.currentTimeMillis())
+                == RemoteKeys.PowerAction.OPEN_MENU) {
+            showPowerMenuDialog();
+        }
+    };
     private TextView seekIndicator;
     private final Handler seekHandler =
             new Handler(Looper.getMainLooper());
@@ -568,6 +580,20 @@ public class PlayerActivity extends Activity {
         player = handoff;
         surfaceTracker.resetForNewStream(
                 System.currentTimeMillis());
+        // Aperçu déjà en lecture avec une taille vidéo :
+        // l'image était rendue, onRenderedFirstFrame peut
+        // ne pas être refait après le changement de surface.
+        // Le watchdog frames figées prend le relais si la
+        // nouvelle surface ne rend plus rien.
+        try {
+            VideoSize size = player.getVideoSize();
+            if (player.getPlaybackState() == Player.STATE_READY
+                    && size != null && size.width > 0
+                    && size.height > 0) {
+                surfaceTracker.onFirstFrame();
+            }
+        } catch (Throwable ignored) {
+        }
         videoState = VideoSurfacePolicy.VideoState.UNKNOWN;
         titleView.setText(current.name);
         updateSubtitleButton();
@@ -794,6 +820,22 @@ public class PlayerActivity extends Activity {
         }
     }
 
+    /** Frames vidéo rendues cumulées (-1 inconnu), lues au
+     *  tick 2 s seulement : aucun coût par frame (Z8 Pro
+     *  2 Go). */
+    private long renderedVideoFrames() {
+        try {
+            if (player == null) return -1L;
+            androidx.media3.exoplayer.DecoderCounters counters =
+                    player.getVideoDecoderCounters();
+            if (counters == null) return -1L;
+            counters.ensureUpdated();
+            return counters.renderedOutputBufferCount;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     /** Politique surface observée au tick watchdog. */
     private boolean observeVideoSurface() {
         if (player == null || errorLayout == null
@@ -803,9 +845,13 @@ public class PlayerActivity extends Activity {
         VideoSurfacePolicy.Action action = surfaceTracker.observe(
                 System.currentTimeMillis(), player.isPlaying(),
                 Math.max(0, player.getCurrentPosition()),
-                videoState);
+                videoState, renderedVideoFrames());
         switch (action) {
             case HIDE_OVERLAY_REATTACH:
+                android.util.Log.w("DonbonbonPlayer",
+                        "image absente/figee (audio actif):"
+                                + " reattache surface, gel n="
+                                + surfaceTracker.frozenIncidents());
                 reattachVideoSurface();
                 return true;
             case HIDE_OVERLAY_AUDIO_ONLY:
@@ -837,13 +883,14 @@ public class PlayerActivity extends Activity {
                                 + " ne peut pas être affichée."
                                 + " Réessaie, passe à la chaîne"
                                 + " suivante ou reviens à la liste."
-                        : "Le son joue mais l'image ne"
-                                + " s'affiche pas sur ce boîtier,"
-                                + " malgré la réattache de la"
-                                + " surface et une relance du"
-                                + " flux. Réessaie, passe à la"
+                        : "Le son joue mais l'image est"
+                                + " absente ou figée sur ce"
+                                + " boîtier, malgré la réattache"
+                                + " de la surface et une relance"
+                                + " du flux. Réessaie, passe à la"
                                 + " chaîne suivante ou reviens à"
-                                + " la liste.");
+                                + " la liste (pas besoin de"
+                                + " redémarrer le boîtier).");
                 return true;
             default:
                 return false;
@@ -1676,28 +1723,57 @@ public class PlayerActivity extends Activity {
                 return true;
             }
         }
-        // Appui long alimentation (1.6.42), si le système
-        // l'expose : menu arrêt/redémarrage de l'APP.
-        // Android interdit d'éteindre le boîtier depuis une
-        // app ; appui court laissé au système.
-        if (RemoteKeys.isPowerKey(eventCode)) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && event.getRepeatCount() == 0) {
-                powerDownMs = System.currentTimeMillis();
-                powerLongHandled = false;
+        // Appui long alimentation (post-1.6.43), si le
+        // système/firmware l'expose à l'app : minuteur armé
+        // au DOWN + ouverture au UP long, menu dédié
+        // Redémarrer / Arrêter l'app + limite boîtier.
+        // Appui court laissé au système (non consommé).
+        // Si le firmware (Z8 Pro/Z+ Neo) intercepte tout,
+        // aucun code n'arrive : Menu donne le même menu.
+        int learnedPower = store == null ? 0
+                : store.intPref("power_key_code", 0);
+        if (RemoteKeys.isPowerKey(eventCode, learnedPower)) {
+            long nowMs = System.currentTimeMillis();
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                RemoteKeys.PowerAction action =
+                        powerLongPress.onDown(nowMs,
+                                event.getRepeatCount());
+                if (action
+                        == RemoteKeys.PowerAction.SCHEDULE_TIMER) {
+                    powerHandler.removeCallbacks(powerTimer);
+                    powerHandler.postDelayed(powerTimer,
+                            RemoteKeys.LONG_POWER_MS);
+                    return super.dispatchKeyEvent(event);
+                }
+                if (action
+                        == RemoteKeys.PowerAction.OPEN_MENU) {
+                    powerHandler.removeCallbacks(powerTimer);
+                    showPowerMenuDialog();
+                    return true;
+                }
+                if (action
+                        == RemoteKeys.PowerAction.CONSUME) {
+                    return true;
+                }
                 return super.dispatchKeyEvent(event);
             }
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && !powerLongHandled
-                    && (event.isLongPress()
-                            || RemoteKeys.isLongPress(powerDownMs,
-                                    System.currentTimeMillis(),
-                                    RemoteKeys.LONG_POWER_MS))) {
-                powerLongHandled = true;
-                showPlayerMenuDialog();
-                return true;
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                powerHandler.removeCallbacks(powerTimer);
+                RemoteKeys.PowerAction action =
+                        powerLongPress.onUp(nowMs,
+                                event.isLongPress());
+                if (action
+                        == RemoteKeys.PowerAction.OPEN_MENU) {
+                    showPowerMenuDialog();
+                    return true;
+                }
+                if (action
+                        == RemoteKeys.PowerAction.CONSUME) {
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
             }
-            if (powerLongHandled) return true;
+            return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN
                 && event.getRepeatCount() == 0
@@ -2036,19 +2112,49 @@ public class PlayerActivity extends Activity {
         });
         labels.add("↻ Redémarrer l'application proprement");
         actions.add(this::restartApp1642);
-        labels.add("⏻ Forcer l'arrêt de l'application");
+        labels.add("⏻ Arrêter l'app (forcer l'arrêt)");
         actions.add(this::confirmForceStopApp1642);
-        labels.add("Alimentation du boîtier : limite Android");
+        labels.add(RemoteKeys.POWER_BOX_LIMIT_LABEL);
         actions.add(() -> Toast.makeText(this,
-                "Android interdit à une app d'éteindre le"
-                + " boîtier. Ici : arrêter la lecture,"
-                + " redémarrer ou forcer l'arrêt de"
-                + " Donbonbon TV seulement.",
+                RemoteKeys.POWER_BOX_LIMIT_TEXT,
                 Toast.LENGTH_LONG).show());
         dialogOpen = true;
         topBarHandler.removeCallbacks(hideTopBarRunnable);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Menu — " + c.name)
+                .setItems(labels.toArray(new String[0]),
+                        (d, which) -> actions.get(which).run())
+                .setNegativeButton("Fermer", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            dialogOpen = false;
+            showTopBar(false);
+        });
+        dialog.show();
+        preparePlayerDialog(dialog);
+    }
+
+    /** Menu appui long alimentation : D-pad, libellés
+     *  partagés, limite boîtier écrite dans le menu. */
+    private void showPowerMenuDialog() {
+        if (dialogOpen) return;
+        String[] core = RemoteKeys.powerMenuLabels();
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add(core[0]);
+        actions.add(this::restartApp1642);
+        labels.add(core[1]);
+        actions.add(this::confirmForceStopApp1642);
+        labels.add("⏹ Arrêter la lecture et revenir à la liste");
+        actions.add(this::finish);
+        labels.add(core[2]);
+        actions.add(() -> Toast.makeText(this,
+                RemoteKeys.POWER_BOX_LIMIT_TEXT,
+                Toast.LENGTH_LONG).show());
+        dialogOpen = true;
+        topBarHandler.removeCallbacks(hideTopBarRunnable);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Alimentation — Donbonbon TV")
                 .setItems(labels.toArray(new String[0]),
                         (d, which) -> actions.get(which).run())
                 .setNegativeButton("Fermer", null)
@@ -2117,6 +2223,8 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        powerHandler.removeCallbacks(powerTimer);
+        powerLongPress.cancel();
         topBarHandler.removeCallbacks(hideTopBarRunnable);
         super.onPause();
         saveCurrentProgress();
@@ -2128,6 +2236,8 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        powerHandler.removeCallbacks(powerTimer);
+        powerLongPress.cancel();
         uiWatchdogStopped = true;
         zapGeneration++;
         if (pendingZap != null) {

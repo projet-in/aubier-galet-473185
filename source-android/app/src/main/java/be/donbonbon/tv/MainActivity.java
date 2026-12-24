@@ -334,8 +334,21 @@ public class MainActivity extends Activity {
     private long okDownMs = 0;
     private boolean okLongHandled = false;
     private boolean learnFavoriteKey = false;
-    private long powerDownMs = 0;
-    private boolean powerLongHandled = false;
+    // Appui long alimentation (post-1.6.43) : minuteur +
+    // ACTION_UP (RemoteKeys.PowerLongPress), apprentissage
+    // séparé power_key_code. L'apprentissage Favori
+    // ci-dessus est inchangé.
+    private boolean learnPowerKey = false;
+    private final RemoteKeys.PowerLongPress powerLongPress =
+            new RemoteKeys.PowerLongPress();
+    private final Handler powerHandler =
+            new Handler(Looper.getMainLooper());
+    private final Runnable powerTimer = () -> {
+        if (powerLongPress.onTimer(System.currentTimeMillis())
+                == RemoteKeys.PowerAction.OPEN_MENU) {
+            showAppControlDialog();
+        }
+    };
     private final java.util.Set<String> remindersShown =
             new java.util.HashSet<>();
     private String sortFilms = CatalogFilter.SORT_DEFAULT;
@@ -633,6 +646,27 @@ public class MainActivity extends Activity {
     private String previewStartedKey = "";
     private String previewFailedKey = "";
     private boolean previewTriedAlt;
+    // Image figée aperçu Direct (post-1.6.43, Z8 Pro /
+    // Z+ Neo / Z10 SE) : même politique que le plein écran,
+    // tick 2 s, compteur frames décodeur, aucune allocation
+    // par frame. Récupération bornée : réattache, relance
+    // même flux 1 fois (ancien fermé d'abord), sinon aperçu
+    // arrêté proprement, liste utilisable.
+    private final VideoSurfacePolicy.Tracker previewSurface =
+            new VideoSurfacePolicy.Tracker();
+    private VideoSurfacePolicy.VideoState previewVideoState =
+            VideoSurfacePolicy.VideoState.UNKNOWN;
+    private String previewCurrentUrl = "";
+    private boolean previewKeepSurfacePhase;
+    private final Runnable previewWatchdogTick = new Runnable() {
+        @Override
+        public void run() {
+            if (observePreviewSurface()) {
+                previewHandler.postDelayed(this,
+                        PlayerWatchdog.TICK_MS);
+            }
+        }
+    };
     private int directSelectedPos = -1;
     private Boolean lastWideLayout;
     private LinearLayout headerLayout;
@@ -1033,6 +1067,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        powerHandler.removeCallbacks(powerTimer);
+        powerLongPress.cancel();
         // Position exacte avant lecture plein écran (1.6.37).
         captureCatalogPosition();
         journalPosterStats();
@@ -1115,6 +1151,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        powerHandler.removeCallbacks(powerTimer);
+        powerLongPress.cancel();
         try {
             // 1.6.33 : sortie = annulation réelle du chargement,
             // fermeture de tous les sockets HTTP (libère la
@@ -3608,6 +3646,7 @@ public class MainActivity extends Activity {
     private java.util.List<Runnable> settingsActions;
     private java.util.List<Runnable> favGroupActions;
     private java.util.List<Runnable> favKeyActions;
+    private java.util.List<Runnable> powerKeyActions;
     private java.util.List<Runnable> parentalActions;
     private java.util.List<Runnable> appControlActions;
     private java.util.List<String> groupsDialogGroups;
@@ -5043,8 +5082,10 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(8));
         box.addView(makeLabel(
-                "La restauration remplace sources, favoris, "
-                        + "récents et réglages actuels.", 14, TEXT));
+                "La restauration remplace sources, récents et "
+                        + "réglages actuels ; les favoris sont "
+                        + "fusionnés (aucun favori actuel perdu).",
+                        14, TEXT));
         box.addView(field);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Restaurer la sauvegarde")
@@ -5200,28 +5241,56 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
             return true;
         }
-        // Appui long alimentation (si le système l'expose à
-        // l'app) : menu arrêt/redémarrage de l'APPLICATION.
-        // Android interdit à une app d'éteindre le boîtier :
-        // on ne prétend jamais le faire. Appui court : laissé
-        // au système (veille), non consommé.
-        if (RemoteKeys.isPowerKey(code)) {
-            if (down && event.getRepeatCount() == 0) {
-                powerDownMs = System.currentTimeMillis();
-                powerLongHandled = false;
-                return false;
-            }
-            if (down && !powerLongHandled
-                    && (event.isLongPress()
-                            || RemoteKeys.isLongPress(powerDownMs,
-                                    System.currentTimeMillis(),
-                                    RemoteKeys.LONG_POWER_MS))) {
-                powerLongHandled = true;
-                showAppControlDialog();
+        // Apprentissage touche Alimentation (séparé, sans
+        // toucher l'apprentissage Favori ci-dessus) : pour
+        // un bouton éteindre au code vendeur inconnu. Si le
+        // firmware intercepte l'appui avant l'app, aucun
+        // code n'arrive et rien ne peut être appris.
+        if (learnPowerKey) {
+            if (!down) return true;
+            if (code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_ESCAPE) {
+                learnPowerKey = false;
+                Toast.makeText(this,
+                        "Apprentissage annulé", Toast.LENGTH_SHORT)
+                        .show();
+                showPowerKeyDialog();
                 return true;
             }
-            return powerLongHandled;
+            int learnedFav = store == null ? 0
+                    : store.intPref("favorite_key_code", 0);
+            if (RemoteKeys.isPowerKey(code)) {
+                learnPowerKey = false;
+                Toast.makeText(this, "Cette touche est déjà"
+                        + " reconnue comme alimentation (code "
+                        + code + ") : appui long = menu"
+                        + " Redémarrer / Arrêter l'app.",
+                        Toast.LENGTH_LONG).show();
+                showPowerKeyDialog();
+                return true;
+            }
+            if (RemoteKeys.canLearnPowerKey(code, learnedFav)) {
+                learnPowerKey = false;
+                if (store != null) {
+                    store.setIntPref("power_key_code", code);
+                }
+                Toast.makeText(this, "⏻ Touche Alimentation"
+                        + " apprise (code " + code + ") : appui"
+                        + " long = menu Redémarrer / Arrêter"
+                        + " l'app.", Toast.LENGTH_LONG).show();
+                showPowerKeyDialog();
+                return true;
+            }
+            Toast.makeText(this, "Cette touche est réservée"
+                    + " (navigation/Retour/volume/Favori)."
+                    + " Appuie sur le bouton éteindre de la"
+                    + " télécommande, ou Retour pour annuler.",
+                    Toast.LENGTH_LONG).show();
+            return true;
         }
+        // Appui long alimentation : géré en tête de
+        // dispatchKeyEvent (handlePowerKey), avant le
+        // chargement bloquant, pour ne pas le perdre.
         // Étoile Direct au focus D-pad explicite.
         if (directStarFocusPos >= 0 && "direct".equals(tab)) {
             if (handleDirectStarKey(event)) return true;
@@ -5382,19 +5451,16 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Lecture arrêtée",
                     Toast.LENGTH_SHORT).show();
         });
-        labels.add("↻ Redémarrer l'application proprement");
+        String[] core = RemoteKeys.powerMenuLabels();
+        labels.add(core[0]);
         actions.add(this::restartApp1642);
-        labels.add("⏻ Forcer l'arrêt de l'application");
+        labels.add(core[1]);
         actions.add(this::confirmForceStopApp1642);
-        labels.add("À propos de l'alimentation du boîtier");
+        // Limite boîtier écrite dans le menu même, pas
+        // seulement après un clic.
+        labels.add(core[2]);
         actions.add(() -> showErrorDialog("Alimentation",
-                "Android ne permet pas à une application"
-                + " d'éteindre ou de redémarrer le boîtier :"
-                + " l'appui long alimentation reste géré par"
-                + " le système quand il ne l'expose pas à"
-                + " l'app. Ici, tu peux arrêter la lecture,"
-                + " redémarrer Donbonbon TV ou forcer son"
-                + " arrêt, sans toucher au boîtier."));
+                RemoteKeys.POWER_BOX_LIMIT_TEXT));
         appControlActions = actions;
         return labels;
     }
@@ -5526,6 +5592,68 @@ public class MainActivity extends Activity {
         return labels;
     }
 
+    // ---- Touche Alimentation : apprentissage séparé ----
+
+    private void showPowerKeyDialog() {
+        showPersistentItemsDialog("power-key",
+                "Touche Alimentation télécommande",
+                this::buildPowerKeyLabels,
+                which -> {
+                    if (powerKeyActions != null
+                            && which < powerKeyActions.size()) {
+                        powerKeyActions.get(which).run();
+                    }
+                }, 0);
+    }
+
+    private java.util.List<String> buildPowerKeyLabels() {
+        int learned = store == null ? 0
+                : store.intPref("power_key_code", 0);
+        java.util.List<String> labels = new ArrayList<>();
+        java.util.List<Runnable> actions = new ArrayList<>();
+        labels.add("Apprendre le bouton éteindre de ma"
+                + " télécommande");
+        actions.add(() -> {
+            dismissPersistentDialog("power-key");
+            dismissPersistentDialog("settings");
+            learnPowerKey = true;
+            Toast.makeText(this, "Appuie maintenant sur le"
+                    + " bouton éteindre de la télécommande"
+                    + " (Retour pour annuler). Si rien ne se"
+                    + " passe, le firmware du boîtier garde"
+                    + " cette touche pour lui.",
+                    Toast.LENGTH_LONG).show();
+        });
+        if (learned > 0) {
+            labels.add("Oublier la touche apprise (code "
+                    + learned + ")");
+            actions.add(() -> {
+                store.setIntPref("power_key_code", 0);
+                Toast.makeText(this, "Touche apprise oubliée",
+                        Toast.LENGTH_SHORT).show();
+                showPowerKeyDialog();
+            });
+        }
+        labels.add("Codes reconnus et limite boîtier");
+        actions.add(() -> showErrorDialog("Alimentation",
+                "Reconnus sans apprentissage, si le firmware"
+                + " les transmet à l'app : POWER (26),"
+                + " TV_POWER (177), STB_POWER (179),"
+                + " AVR_POWER (181), SLEEP (223), WAKEUP"
+                + " (224), SOFT_SLEEP (276)"
+                + (learned > 0
+                        ? ", plus ta touche apprise (code "
+                                + learned + ")"
+                        : "")
+                + ". Appui long (environ 1 s) = menu"
+                + " Redémarrer / Arrêter l'app, écran"
+                + " principal et lecteur. Appui court :"
+                + " laissé au système.\n\n"
+                + RemoteKeys.POWER_BOX_LIMIT_TEXT));
+        powerKeyActions = actions;
+        return labels;
+    }
+
     // ---- Groupes favoris HD préprogrammés ----
 
     private java.util.List<Channel> favoriteGroupChannels(
@@ -5618,8 +5746,19 @@ public class MainActivity extends Activity {
                                     groups.get(groupId)));
                 }
                 int added = store.addFavoritesBulk(unique);
-                store.setIntPref(FavoriteGroups
-                        .autoPrefKey(source.id), 1);
+                // Drapeau « déjà fait » seulement si l'écriture
+                // favoris est confirmée sur disque (correctif
+                // post-1.6.43, stockage lent/plein Z8 Pro /
+                // Z+ Neo / Z10 SE) : sinon nouvel essai au
+                // prochain catalogue complet, ajout en masse
+                // idempotent, aucun doublon, favoris manuels
+                // intacts. Favoris d'abord, drapeau ensuite :
+                // mourir entre les deux = ré-ajout sans effet.
+                boolean persisted = !store.favoritesDirty();
+                if (persisted) {
+                    store.setIntPref(FavoriteGroups
+                            .autoPrefKey(source.id), 1);
+                }
                 journalCatalog("groupes-hd auto france="
                         + groups.get(FavoriteGroups.FRANCE_HD)
                                 .size()
@@ -5631,7 +5770,9 @@ public class MainActivity extends Activity {
                         + groups.get(FavoriteGroups.SPORT_HD)
                                 .size()
                         + " ajoutes=" + added
-                        + " deja=" + (unique.size() - added));
+                        + " deja=" + (unique.size() - added)
+                        + " enregistre=" + (persisted
+                                ? "oui" : "non-reessai"));
                 if (adapter != null) {
                     adapter.notifyDataSetChanged();
                 }
@@ -5658,7 +5799,12 @@ public class MainActivity extends Activity {
                                     + " (" + added
                                     + " nouveau(x) favori(s),"
                                     + " une seule fois par"
-                                    + " source)",
+                                    + " source)"
+                                    + (persisted ? ""
+                                            : " — enregistrement"
+                                            + " disque en attente,"
+                                            + " nouvel essai"
+                                            + " automatique"),
                             Toast.LENGTH_LONG).show();
                 }
             });
@@ -6410,6 +6556,9 @@ public class MainActivity extends Activity {
         actions.add(this::showFavoriteGroupsDialog);
         labels.add("Touche Favori télécommande (apprendre / diagnostic)");
         actions.add(this::showFavoriteKeyDialog);
+        labels.add("Touche Alimentation télécommande"
+                + " (appui long, apprendre)");
+        actions.add(this::showPowerKeyDialog);
         labels.add("Tuner DVB-T USB / entrées TV système");
         actions.add(this::showDvbDialog);
         labels.add("Arrêter / redémarrer l'application");
@@ -6466,8 +6615,58 @@ public class MainActivity extends Activity {
      * et ignorés sans crash ; Retour/Échap annule proprement ;
      * volume/muet restent au système.
      */
+    /**
+     * Appui long alimentation, en tête de dispatch (avant
+     * chargement bloquant) : minuteur au DOWN, ouverture
+     * au minuteur / répétition tardive / UP long. Appui
+     * court non consommé, laissé au système. Retourne
+     * true si consommée. Pendant un apprentissage
+     * (Favori ou Alimentation), les touches appartiennent
+     * à l'apprentissage.
+     */
+    private boolean handlePowerKey(KeyEvent event) {
+        if (learnFavoriteKey || learnPowerKey) return false;
+        int learnedPower = store == null ? 0
+                : store.intPref("power_key_code", 0);
+        if (!RemoteKeys.isPowerKey(event.getKeyCode(),
+                learnedPower)) {
+            return false;
+        }
+        long nowMs = System.currentTimeMillis();
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            RemoteKeys.PowerAction action =
+                    powerLongPress.onDown(nowMs,
+                            event.getRepeatCount());
+            if (action
+                    == RemoteKeys.PowerAction.SCHEDULE_TIMER) {
+                powerHandler.removeCallbacks(powerTimer);
+                powerHandler.postDelayed(powerTimer,
+                        RemoteKeys.LONG_POWER_MS);
+                return false; // court : système
+            }
+            if (action == RemoteKeys.PowerAction.OPEN_MENU) {
+                powerHandler.removeCallbacks(powerTimer);
+                showAppControlDialog();
+                return true;
+            }
+            return action == RemoteKeys.PowerAction.CONSUME;
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            powerHandler.removeCallbacks(powerTimer);
+            RemoteKeys.PowerAction action =
+                    powerLongPress.onUp(nowMs, event.isLongPress());
+            if (action == RemoteKeys.PowerAction.OPEN_MENU) {
+                showAppControlDialog();
+                return true;
+            }
+            return action == RemoteKeys.PowerAction.CONSUME;
+        }
+        return false;
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handlePowerKey(event)) return true;
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             noteUserInteraction();
             // Récupération sans redémarrer le boîtier : Menu
@@ -7529,8 +7728,15 @@ public class MainActivity extends Activity {
         boolean now = store.toggleFavorite(channel, parent);
         Toast.makeText(this, (now
                 ? "★ Ajouté aux favoris : "
-                : "☆ Retiré des favoris : ") + channel.name,
-                Toast.LENGTH_SHORT).show();
+                : "☆ Retiré des favoris : ") + channel.name
+                + (store.favoritesDirty()
+                        ? " — enregistrement disque en attente"
+                                + " (stockage lent/plein),"
+                                + " nouvel essai automatique"
+                        : ""),
+                store.favoritesDirty()
+                        ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT)
+                .show();
         updatePreviewFavoriteButton();
         updateHeroFavoriteButton();
         if (isCatalogTab() && !favoritesOnlyCurrent()) {
@@ -15626,7 +15832,7 @@ public class MainActivity extends Activity {
             }
             case "favoris":
                 return resolve(store.favoritesForSource(
-                        activeSourceId()));
+                        activeSourceId()), true);
             case "recents":
                 return resolve(store.recentsForSource(
                         activeSourceId()));
@@ -15638,20 +15844,41 @@ public class MainActivity extends Activity {
     /** Résout favoris/récents de la source active, dédoublonnés.
      *  Un élément absent du catalogue chargé (épisode Xtream,
      *  catalogue pas encore complet) est reconstruit depuis son
-     *  id fournisseur — jamais depuis une URL stockée. */
+     *  id fournisseur — jamais depuis une URL stockée.
+     *  keepUnresolved (favoris seulement) : une entrée non
+     *  reconstructible (M3U/Stalker hors catalogue/index,
+     *  rechargement/cache partiel) reste VISIBLE et retirable
+     *  avec sa clé d'origine au lieu de disparaître de
+     *  l'onglet Favoris d'un coup (correctif post-1.6.43) ;
+     *  son ouverture dit honnêtement « flux indisponible »
+     *  tant que le catalogue ne l'a pas retrouvée. */
     private List<Channel> resolve(List<Store.Entry> entries) {
-        return resolve(entries, active, channelByKey);
+        return resolve(entries, false);
+    }
+
+    private List<Channel> resolve(List<Store.Entry> entries,
+                                  boolean keepUnresolved) {
+        return resolve(entries, active, channelByKey,
+                keepUnresolved);
     }
 
     /** Variante instantané (arrière-plan, 1.6.25). */
     private List<Channel> resolve(List<Store.Entry> entries,
                                   Source source,
                                   Map<String, Channel> index) {
+        return resolve(entries, source, index, false);
+    }
+
+    private List<Channel> resolve(List<Store.Entry> entries,
+                                  Source source,
+                                  Map<String, Channel> index,
+                                  boolean keepUnresolved) {
         List<Channel> out = new ArrayList<>();
         if (entries == null) return out;
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (Store.Entry e : entries) {
-            Channel c = resolveEntry(e, source, index);
+            Channel c = resolveEntry(e, source, index,
+                    keepUnresolved);
             if (c != null && seen.add(c.key())) out.add(c);
         }
         return out;
@@ -15663,20 +15890,29 @@ public class MainActivity extends Activity {
 
     private Channel resolveEntry(Store.Entry e, Source source,
                                  Map<String, Channel> index) {
+        return resolveEntry(e, source, index, false);
+    }
+
+    private Channel resolveEntry(Store.Entry e, Source source,
+                                 Map<String, Channel> index,
+                                 boolean keepUnresolved) {
         if (e == null || source == null
                 || !source.id.equals(e.sourceId)) {
             return null;
         }
         Channel c = index == null ? null : index.get(e.key);
         if (c != null) return c;
-        return reconstructEntry(e, source);
+        return reconstructEntry(e, source, keepUnresolved);
     }
 
     /** Reconstruction sans URL stockée : id Xtream + extension,
-     *  ou identifiant Internet Archive. La clé reconstruite
-     *  doit égaler la clé enregistrée (identité stable) ; sinon
-     *  l'entrée est ignorée plutôt que dupliquée. */
-    private Channel reconstructEntry(Store.Entry e, Source source) {
+     *  commande Stalker, ou identifiant Internet Archive. La
+     *  clé reconstruite doit égaler la clé enregistrée
+     *  (identité stable) ; sinon, favoris seulement
+     *  (keepUnresolved), entrée d'affichage à clé d'origine
+     *  plutôt que disparition silencieuse. */
+    private Channel reconstructEntry(Store.Entry e, Source source,
+                                     boolean keepUnresolved) {
         Channel c = new Channel();
         c.name = e.name;
         c.logo = e.logo;
@@ -15695,7 +15931,15 @@ public class MainActivity extends Activity {
             c.durationSeconds = (int) (e.durationMs / 1000L);
         }
         String ext = e.ext == null || e.ext.isEmpty() ? "mp4" : e.ext;
-        if (!e.archiveId.isEmpty()) {
+        if (!e.stalkerCmd.isEmpty()) {
+            // Stalker : identité = commande portail (déjà
+            // copiée), lien résolu à la lecture par
+            // create_link. Avant : source non-Xtream = entrée
+            // écartée dès l'absence d'index catalogue.
+            c.vod = Library.KIND_FILM.equals(e.kind);
+            c.series = Library.KIND_SERIES.equals(e.kind)
+                    || Library.KIND_EPISODE.equals(e.kind);
+        } else if (!e.archiveId.isEmpty()) {
             if (Library.KIND_SERIES.equals(e.kind)) {
                 c.series = true;
             } else if (Library.KIND_EPISODE.equals(e.kind)) {
@@ -15712,25 +15956,25 @@ public class MainActivity extends Activity {
         } else if ("xtream".equals(source.type)) {
             switch (e.kind == null ? "" : e.kind) {
                 case Library.KIND_SERIES:
-                    if (e.seriesId.isEmpty()) return null;
+                    if (e.seriesId.isEmpty()) return unresolvedFavorite(e, c, keepUnresolved);
                     c.series = true;
                     break;
                 case Library.KIND_EPISODE:
-                    if (e.streamId.isEmpty()) return null;
+                    if (e.streamId.isEmpty()) return unresolvedFavorite(e, c, keepUnresolved);
                     c.series = true;
                     c.url = XtreamUrls.seriesEpisodeUrl(source.server,
                             source.username, source.password,
                             e.streamId, ext);
                     break;
                 case Library.KIND_FILM:
-                    if (e.streamId.isEmpty()) return null;
+                    if (e.streamId.isEmpty()) return unresolvedFavorite(e, c, keepUnresolved);
                     c.vod = true;
                     c.url = XtreamUrls.vodStreamUrl(source.server,
                             source.username, source.password,
                             e.streamId, ext);
                     break;
                 default:
-                    if (e.streamId.isEmpty()) return null;
+                    if (e.streamId.isEmpty()) return unresolvedFavorite(e, c, keepUnresolved);
                     c.url = XtreamUrls.liveStreamUrl(source.server,
                             source.username, source.password,
                             e.streamId);
@@ -15740,9 +15984,23 @@ public class MainActivity extends Activity {
                     break;
             }
         } else {
-            return null;
+            return unresolvedFavorite(e, c, keepUnresolved);
         }
-        return c.key().equals(e.key) ? c : null;
+        return c.key().equals(e.key) ? c
+                : unresolvedFavorite(e, c, keepUnresolved);
+    }
+
+    /** Entrée favori non reconstructible : visible/retirable
+     *  à clé d'origine (keepUnresolved), sinon écartée
+     *  (récents/reprise : comportement inchangé). */
+    private Channel unresolvedFavorite(Store.Entry e, Channel c,
+                                       boolean keepUnresolved) {
+        if (!keepUnresolved) return null;
+        c.vod = Library.KIND_FILM.equals(e.kind);
+        c.series = Library.KIND_SERIES.equals(e.kind)
+                || Library.KIND_EPISODE.equals(e.kind);
+        c.storedFavoriteKey = e.key;
+        return c;
     }
 
     private void refreshCategories() {
@@ -16183,7 +16441,8 @@ public class MainActivity extends Activity {
         if (cancelled.getAsBoolean()) return null;
         List<Channel> base = req.baseEntries != null
                 ? resolve(req.baseEntries, req.source,
-                        req.channelIndex)
+                        req.channelIndex,
+                        "favoris".equals(req.tab))
                 : req.base;
         List<Channel> filtered;
         if (req.catalog) {
@@ -16260,7 +16519,8 @@ public class MainActivity extends Activity {
             // que les cartes de la première tranche.
             result.rows = CatalogRows.build(result.displayed,
                     catalogTypeOnly(resolve(req.favoriteEntries,
-                            req.source, req.channelIndex), req.tab),
+                            req.source, req.channelIndex, true),
+                            req.tab),
                     catalogTypeOnly(catalogRecents(
                             req.recentEntries, req.tab,
                             req.channelIndex, req.seriesSnapshot,
@@ -17018,8 +17278,14 @@ public class MainActivity extends Activity {
                 }
 
                 @Override
+                public void onRenderedFirstFrame() {
+                    previewSurface.onFirstFrame();
+                }
+
+                @Override
                 public void onTracksChanged(
                         androidx.media3.common.Tracks tracks) {
+                    updatePreviewVideoState(tracks);
                     try {
                         PlayerAudio.onTracksChanged(
                                 MainActivity.this,
@@ -17038,6 +17304,7 @@ public class MainActivity extends Activity {
                     if (!previewTriedAlt
                             && playableUrl(previewFallback)) {
                         previewTriedAlt = true;
+                        previewCurrentUrl = previewFallback;
                         PlayerAudio.configure(MainActivity.this, previewPlayer);
                         previewPlayer.stop();
                         previewPlayer.clearMediaItems();
@@ -17056,17 +17323,175 @@ public class MainActivity extends Activity {
             };
             previewPlayer.addListener(previewListener);
         }
+        if (previewKeepSurfacePhase) {
+            previewKeepSurfacePhase = false;
+        } else {
+            previewSurface.resetForNewStream(
+                    System.currentTimeMillis());
+            previewVideoState =
+                    VideoSurfacePolicy.VideoState.UNKNOWN;
+        }
         previewView.setPlayer(previewPlayer);
+        // Ancien flux fermé avant le nouveau (1 connexion).
         previewPlayer.stop();
         previewPlayer.clearMediaItems();
         PlayerAudio.configure(this, previewPlayer);
         // Direct .ts préféré au .m3u8 (1.6.36), repli auto.
-        previewPlayer.setMediaItem(MediaItem.fromUri(
-                FluidityPolicy.preferredUrl(channel)));
+        // Relance gel : même URL que celle qui jouait.
+        String url = previewRelaunchUrl != null
+                && !previewRelaunchUrl.isEmpty()
+                ? previewRelaunchUrl
+                : FluidityPolicy.preferredUrl(channel);
+        previewRelaunchUrl = "";
+        previewCurrentUrl = url;
+        previewPlayer.setMediaItem(MediaItem.fromUri(url));
         previewPlayer.prepare();
         PlayerAudio.ensureAudible(previewPlayer);
         previewPlayer.setPlayWhenReady(true);
         previewStartedKey = channel.key();
+        previewHandler.removeCallbacks(previewWatchdogTick);
+        previewHandler.postDelayed(previewWatchdogTick,
+                PlayerWatchdog.TICK_MS);
+    }
+
+    private String previewRelaunchUrl = "";
+
+    /** État piste vidéo aperçu (présente/supportée/absente). */
+    private void updatePreviewVideoState(
+            androidx.media3.common.Tracks tracks) {
+        try {
+            boolean present = false;
+            boolean supported = false;
+            if (tracks != null) {
+                for (androidx.media3.common.Tracks.Group group
+                        : tracks.getGroups()) {
+                    if (group.getType()
+                            != androidx.media3.common.C
+                                    .TRACK_TYPE_VIDEO) {
+                        continue;
+                    }
+                    for (int i = 0; i < group.length; i++) {
+                        present = true;
+                        if (group.isTrackSupported(i)) {
+                            supported = true;
+                        }
+                    }
+                }
+            }
+            previewVideoState = !present
+                    ? VideoSurfacePolicy.VideoState.ABSENT
+                    : supported
+                    ? VideoSurfacePolicy.VideoState
+                            .PRESENT_SUPPORTED
+                    : VideoSurfacePolicy.VideoState
+                            .PRESENT_UNSUPPORTED;
+        } catch (Throwable ignored) {
+            previewVideoState =
+                    VideoSurfacePolicy.VideoState.UNKNOWN;
+        }
+    }
+
+    /**
+     * Watchdog image aperçu Direct : retourne true si le
+     * tick doit continuer. Même récupération bornée que le
+     * plein écran ; au bout, aperçu arrêté et liste propre
+     * (jamais de redémarrage boîtier, 1 connexion : l'ancien
+     * flux est fermé avant la relance, aucun voisin préchargé).
+     */
+    private boolean observePreviewSurface() {
+        try {
+            if (previewPlayer == null || previewChannel == null
+                    || previewStartedKey.isEmpty()
+                    || !activityResumed
+                    || !"direct".equals(tab)) {
+                return false;
+            }
+            long frames = -1L;
+            try {
+                androidx.media3.exoplayer.DecoderCounters c =
+                        previewPlayer.getVideoDecoderCounters();
+                if (c != null) {
+                    c.ensureUpdated();
+                    frames = c.renderedOutputBufferCount;
+                }
+            } catch (Throwable ignored) {
+            }
+            VideoSurfacePolicy.Action action =
+                    previewSurface.observe(
+                            System.currentTimeMillis(),
+                            previewPlayer.isPlaying(),
+                            Math.max(0, previewPlayer
+                                    .getCurrentPosition()),
+                            previewVideoState, frames);
+            Channel channel = previewChannel;
+            switch (action) {
+                case HIDE_OVERLAY_REATTACH:
+                    Log.w("DonbonbonPreview",
+                            "image apercu absente/figee"
+                                    + " (audio actif): reattache");
+                    if (previewView != null) {
+                        previewView.setPlayer(null);
+                        previewView.post(() -> {
+                            if (previewPlayer != null
+                                    && previewChannel == channel
+                                    && previewView != null) {
+                                previewView.setPlayer(
+                                        previewPlayer);
+                            }
+                        });
+                    }
+                    return true;
+                case RELAUNCH_SAME:
+                    Log.w("DonbonbonPreview",
+                            "image apercu figee: relance"
+                                    + " meme flux bornee");
+                    previewSurface.noteRelaunched(
+                            System.currentTimeMillis());
+                    previewKeepSurfacePhase = true;
+                    previewRelaunchUrl = previewCurrentUrl;
+                    if (previewStatus != null) {
+                        previewStatus.setText(
+                                "Image figée : relance de"
+                                        + " l'aperçu…");
+                    }
+                    // startPreviewInternal ferme l'ancien
+                    // flux (stop + clear) avant le nouveau
+                    // et réarme ce tick.
+                    startPreviewInternal(channel);
+                    return false;
+                case HIDE_OVERLAY_AUDIO_ONLY:
+                    if (previewStatus != null) {
+                        previewStatus.setText(
+                                "Aperçu audio seul : pas de"
+                                        + " piste vidéo");
+                    }
+                    return true;
+                case SHOW_VIDEO_ERROR:
+                    Log.w("DonbonbonPreview",
+                            "image apercu figee persistante:"
+                                    + " arret apercu, liste propre");
+                    stopPreviewPlayer();
+                    previewFailedKey = channel.key();
+                    if (previewStatus != null) {
+                        previewStatus.setText(previewVideoState
+                                == VideoSurfacePolicy.VideoState
+                                        .PRESENT_UNSUPPORTED
+                                ? "Image non décodable sur ce"
+                                        + " boîtier — OK pour"
+                                        + " essayer en plein écran"
+                                : "Image figée malgré la"
+                                        + " relance — OK pour le"
+                                        + " plein écran ou change"
+                                        + " de chaîne");
+                    }
+                    return false;
+                default:
+                    return true;
+            }
+        } catch (Throwable ignored) {
+            // Le watchdog aperçu ne doit jamais fermer l'app.
+            return false;
+        }
     }
 
     private void cancelPendingPreview() {
@@ -17077,6 +17502,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopPreviewPlayer() {
+        previewHandler.removeCallbacks(previewWatchdogTick);
         if (previewPlayer != null) {
             previewPlayer.stop();
             previewPlayer.clearMediaItems();
@@ -17344,7 +17770,7 @@ public class MainActivity extends Activity {
         pendingCatalogRows = prebuiltRows != null ? prebuiltRows
                 : CatalogRows.build(displayed,
                 catalogTypeOnly(resolve(store.favoritesForSource(
-                        activeSourceId()))),
+                        activeSourceId()), true)),
                 catalogTypeOnly(catalogRecents()),
                 singleTitle, posterPolicy.maxSpecial,
                 posterPolicy.maxCategory, posterPolicy.maxSingle,

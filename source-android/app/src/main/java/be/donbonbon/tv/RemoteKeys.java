@@ -41,6 +41,14 @@ public final class RemoteKeys {
     public static final int KEY_TV_POWER = 177;
     public static final int KEY_STB_POWER = 179;
     public static final int KEY_AVR_POWER = 181;
+    // KEYCODE_SLEEP / WAKEUP / SOFT_SLEEP : certaines
+    // télécommandes (Formuler Z8 Pro selon firmware/mode
+    // IR ou Bluetooth) envoient ceux-ci au lieu de POWER.
+    // Valeurs numériques : aucun appel d'API récente, sûr
+    // sur Android ancien.
+    public static final int KEY_SLEEP = 223;
+    public static final int KEY_WAKEUP = 224;
+    public static final int KEY_SOFT_SLEEP = 276;
     public static final int KEY_BACK = 4;
     public static final int KEY_ESCAPE = 111;
     public static final int KEY_MENU = 82;
@@ -117,10 +125,140 @@ public final class RemoteKeys {
 
     /** Touches alimentation que le système expose parfois. */
     public static boolean isPowerKey(int keyCode) {
+        return isPowerKey(keyCode, 0);
+    }
+
+    /**
+     * Idem + code vendeur APPRIS séparément (Paramètres >
+     * « Touche Alimentation », pref power_key_code ; sans
+     * rapport avec l'apprentissage Favori, inchangé). Si le
+     * firmware Formuler intercepte l'appui long avant l'app,
+     * aucun code n'arrive : l'apprentissage ne peut rien y
+     * faire et le menu reste accessible par Menu/Paramètres.
+     */
+    public static boolean isPowerKey(int keyCode,
+                                     int learnedCode) {
+        if (learnedCode > 0 && keyCode == learnedCode) {
+            return true;
+        }
         return keyCode == KEY_POWER
                 || keyCode == KEY_TV_POWER
                 || keyCode == KEY_STB_POWER
-                || keyCode == KEY_AVR_POWER;
+                || keyCode == KEY_AVR_POWER
+                || keyCode == KEY_SLEEP
+                || keyCode == KEY_WAKEUP
+                || keyCode == KEY_SOFT_SLEEP;
+    }
+
+    /** Un code peut-il devenir la touche alimentation apprise ?
+     *  Jamais navigation/Retour/volume (isLearnable), jamais
+     *  un code déjà alimentation, jamais la touche Favori
+     *  (documentée ou apprise). */
+    public static boolean canLearnPowerKey(int keyCode,
+                                           int learnedFavorite) {
+        return isLearnable(keyCode)
+                && !isPowerKey(keyCode)
+                && !isFavoriteKey(keyCode, learnedFavorite);
+    }
+
+    /** Libellés du menu appui long alimentation, partagés
+     *  écran principal / lecteur. La limite boîtier est
+     *  écrite DANS le menu : une app non système ne peut ni
+     *  éteindre ni redémarrer le boîtier (PowerManager.reboot
+     *  / goToSleep et ACTION_REQUEST_SHUTDOWN exigent des
+     *  permissions signature système). */
+    public static final String POWER_BOX_LIMIT_LABEL =
+            "Éteindre / redémarrer le boîtier : impossible"
+            + " depuis l'app (Android) — bouton système de"
+            + " la télécommande ou du boîtier";
+    public static final String POWER_BOX_LIMIT_TEXT =
+            "Android interdit à une application non système"
+            + " d'éteindre ou de redémarrer le boîtier :"
+            + " ça reste le bouton alimentation système de"
+            + " la télécommande ou du boîtier (hors app)."
+            + "\n\nLe plus proche ici : arrêter Donbonbon"
+            + " TV (le boîtier reste allumé, retour à"
+            + " l'écran d'accueil) ou redémarrer l'app"
+            + " proprement, sans redémarrer le boîtier.";
+
+    public static String[] powerMenuLabels() {
+        return new String[]{
+                "↻ Redémarrer l'app",
+                "⏻ Arrêter l'app",
+                POWER_BOX_LIMIT_LABEL};
+    }
+
+    public enum PowerAction {
+        NONE, SCHEDULE_TIMER, OPEN_MENU, CONSUME
+    }
+
+    /**
+     * Appui long alimentation, logique pure. Correctif
+     * post-1.6.43 (Z8 Pro : « rien ne se passe ») : l'ancien
+     * code n'ouvrait le menu que sur une répétition
+     * ACTION_DOWN avec isLongPress()/seuil franchi. Or
+     * FLAG_LONG_PRESS n'est valide que sur ACTION_UP, et
+     * beaucoup de télécommandes/firmwares n'envoient aucune
+     * répétition pour Power : le menu ne s'ouvrait jamais.
+     * Ici : minuteur armé au DOWN (l'appelant poste un
+     * Handler à LONG_POWER_MS), ouverture au minuteur, à
+     * une répétition tardive, ou au UP long. Appui court :
+     * NONE, laissé au système (veille), non consommé.
+     */
+    public static final class PowerLongPress {
+        private long downMs = -1;
+        private boolean handled;
+
+        public PowerAction onDown(long nowMs, int repeatCount) {
+            if (repeatCount == 0) {
+                downMs = nowMs;
+                handled = false;
+                return PowerAction.SCHEDULE_TIMER;
+            }
+            if (!handled && downMs >= 0
+                    && nowMs - downMs >= LONG_POWER_MS) {
+                handled = true;
+                return PowerAction.OPEN_MENU;
+            }
+            return handled ? PowerAction.CONSUME
+                    : PowerAction.NONE;
+        }
+
+        /** Minuteur LONG_POWER_MS écoulé, touche toujours bas. */
+        public PowerAction onTimer(long nowMs) {
+            if (downMs >= 0 && !handled
+                    && nowMs - downMs >= LONG_POWER_MS) {
+                handled = true;
+                return PowerAction.OPEN_MENU;
+            }
+            return PowerAction.NONE;
+        }
+
+        public PowerAction onUp(long nowMs,
+                                boolean systemLongPress) {
+            boolean wasHandled = handled;
+            long down = downMs;
+            downMs = -1;
+            handled = false;
+            if (wasHandled) return PowerAction.CONSUME;
+            if (systemLongPress
+                    || (down >= 0
+                            && nowMs - down >= LONG_POWER_MS)) {
+                return PowerAction.OPEN_MENU;
+            }
+            return PowerAction.NONE;
+        }
+
+        /** Annulation (pause/destruction/dialogue) : le
+         *  minuteur de l'appelant doit aussi être retiré. */
+        public void cancel() {
+            downMs = -1;
+            handled = false;
+        }
+
+        public boolean isHandled() {
+            return handled;
+        }
     }
 
     /**
@@ -143,6 +281,8 @@ public final class RemoteKeys {
             case 176: // SETTINGS
             case KEY_POWER: case KEY_TV_POWER:
             case KEY_STB_POWER: case KEY_AVR_POWER:
+            case KEY_SLEEP: case KEY_WAKEUP:
+            case KEY_SOFT_SLEEP:
             case KEY_CHANNEL_UP: case KEY_CHANNEL_DOWN:
                 return false;
             default:
@@ -178,7 +318,8 @@ public final class RemoteKeys {
             case 180: case 181: case 182: case 183: case 184:
             case 185: case 186: case 219: case 220: case 221:
             case 222: case 226: case 227: case 228: case 229:
-            case 231: case 272: case 273: case 274: case 275:
+            case 223: case 224: case 231: case 272: case 273:
+            case 274: case 275: case 276:
                 return true;
             default:
                 return false;
