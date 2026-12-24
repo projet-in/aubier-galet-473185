@@ -139,7 +139,9 @@ public final class PhoneLayout {
             return new int[]{w - 24, 128, w - 24,
                     (w - 24) / 2, (w - 24) / 2};
         }
-        int[] pct = {23, 11, 21, 23, 14};
+        // 1.6.43 : tri élargi (libellé complet lisible,
+        // « Tri : Sortie récente » sans troncature).
+        int[] pct = {20, 10, 20, 26, 16};
         int[] out = new int[pct.length];
         int total = 0;
         for (int i = 0; i < pct.length; i++) {

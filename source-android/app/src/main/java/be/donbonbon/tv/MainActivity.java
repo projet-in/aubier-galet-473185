@@ -350,12 +350,12 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private ProgressBar progress;
     private ListView listView;
-    private Spinner categorySpinner;
+    private Button categoryButton;
     private EditText searchField;
     private Button clearSearchButton;
     private LinearLayout catalogFiltersLayout;
-    private Spinner sortSpinner;
-    private Spinner yearSpinner;
+    private Button sortButton;
+    private Button yearButton;
     /** Filtre « Favoris seulement » (1.6.20), par section. */
     private Button favoritesFilterButton;
     private Button previewFavoriteButton;
@@ -579,9 +579,33 @@ public class MainActivity extends Activity {
                 }
             };
     private boolean pendingUpdateCheck;
-    /** EPG différé après la fin du catalogue (pas de concurrence
-     *  mémoire/réseau avec Films/Séries ni avec l'aperçu). */
-    private Runnable pendingEpgLoad;
+    /** EPG (1.6.43) : état explicite + replanification
+     *  bornée avec backoff (voir EpgLoadPolicy). Avant, un
+     *  seul essai différé de 15 s était abandonné
+     *  définitivement si l'aperçu jouait / réseau occupé /
+     *  refroidissement / arrière-plan, et les chemins cache
+     *  seul et catalogue en mémoire ne planifiaient rien :
+     *  guide vide sans réessai. */
+    private final Handler epgHandler =
+            new Handler(Looper.getMainLooper());
+    private Runnable epgScheduledTask;
+    private int epgState = EpgLoadPolicy.ABSENT;
+    private String epgStateSourceId = "";
+    private int epgDeferAttempts;
+    private long epgLastAttemptMs;
+    private boolean epgLoadInFlight;
+    /** Guide déclaré dans l'en-tête M3U (x-tvg-url), mémoire
+     *  seule, jamais journalisé ni persisté tel quel. */
+    private String epgDiscoveredUrl = "";
+    /** Direct complet confirmé (réseau ou section cache
+     *  validée) : condition de l'ajout auto groupes HD. */
+    private boolean liveCatalogComplete;
+    private boolean favoriteGroupsAutoRunning;
+    /** Dialogue guide ouvert, rafraîchi quand l'EPG arrive. */
+    private AlertDialog openGuideDialog;
+    private String openGuideKind = "";
+    private Channel openGuideChannel;
+    private boolean openGuideAwaitingEpg;
     private LinearLayout emptyLayout;
     private LinearLayout mainLayout;
     private final List<Button> tabButtons = new ArrayList<>();
@@ -871,6 +895,22 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        // Thème changé depuis Paramètres : recreate() a
+        // fermé les dialogues, rouvrir à la même position.
+        if (store != null) {
+            int reopen = store.intPref("reopen_settings_pos", 0);
+            if (reopen > 0) {
+                store.setIntPref("reopen_settings_pos", 0);
+                settingsPosition = reopen - 1;
+                new Handler(Looper.getMainLooper()).postDelayed(
+                        () -> {
+                            if (!loadGate.isBlocking()) {
+                                showSettingsDialog();
+                                showThemeDialog();
+                            }
+                        }, 350L);
+            }
+        }
         // Anti-blocage (1.6.42) : favoris/récents relus (le
         // lecteur écrit via sa propre instance), mais un
         // simple réveil après inactivité (TV/HDMI/dialogue
@@ -921,6 +961,12 @@ public class MainActivity extends Activity {
             }
         }
         checkWatchlistReminders();
+        // Retour premier plan (pause, plein écran, veille) :
+        // si le guide n'est toujours pas chargé pour la
+        // source active, replanifier (borné, jamais pendant
+        // un chargement catalogue : le report s'en charge).
+        ensureEpgLoaded("reprise", false,
+                EpgLoadPolicy.INITIAL_DELAY_MS);
         if (pendingLoadFailureDialog != null) {
             Runnable pending = pendingLoadFailureDialog;
             pendingLoadFailureDialog = null;
@@ -992,6 +1038,16 @@ public class MainActivity extends Activity {
         journalPosterStats();
         activityResumed = false;
         pausedAtMs = System.currentTimeMillis();
+        // Pause longue : le report EPG est annulé, l'état
+        // repasse absent (pas échec) ; onResume replanifie.
+        if (epgScheduledTask != null) {
+            cancelScheduledEpg();
+            if (epgState == EpgLoadPolicy.SCHEDULED) {
+                epgState = EpgLoadPolicy.ABSENT;
+            }
+            journalCatalog("epg differe raison=pause"
+                    + " replanifie=au-retour");
+        }
         // Anti-blocage (1.6.42) : aucun timer d'affiche,
         // retry, hero ou recherche ne continue écran éteint /
         // app en arrière-plan ; les demandes d'image pas
@@ -1071,6 +1127,7 @@ public class MainActivity extends Activity {
             // la réouverture ne peut pas hériter d'un zombie.
             abandonCurrentLoad("sortie");
             io.shutdownNow();
+            cancelScheduledEpg();
             epgIo.shutdownNow();
             // 1.6.34 : attendre la fin réelle des écritures
             // cache par section (borné) avant de marquer la
@@ -1733,81 +1790,58 @@ public class MainActivity extends Activity {
                 v -> toggleFavoritesFilter());
         filtersRow.addView(favoritesFilterButton);
 
-        categorySpinner = new Spinner(this);
-        categorySpinner.setContentDescription("Catégorie");
-        installTopBarFocus(categorySpinner,
-                this::styleTopBarSpinners);
-        categorySpinner.setPopupBackgroundDrawable(panelBackground());
-        categorySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                // Reconstruction de l'adaptateur (refreshCategories)
-                // : ne pas redéclencher un filtrage ni perdre la
-                // catégorie courante (1.6.25).
-                if (updatingCategorySpinner) return;
-                String sel = String.valueOf(parent.getItemAtPosition(pos));
-                category = "Toutes les catégories".equals(sel) ? "" : sel;
-                styleTopBarSpinners();
-                displayLimit = PAGE_SIZE;
-                ensureCatalogLoaded();
-                refreshList();
-            }
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        filtersRow.addView(categorySpinner);
-
+        // Tri/année/catégorie en BOUTONS (1.6.43) : un
+        // Spinner Android consomme Gauche/Droite pour
+        // changer de valeur, donc depuis la recherche ou la
+        // catégorie le D-pad ne pouvait jamais atteindre le
+        // tri placé à droite (invisible/inatteignable sur
+        // boîtier malgré 1.6.42). Boutons + dialogues liste
+        // D-pad, libellé courant toujours lisible, tri placé
+        // AVANT la catégorie dans la ligne.
         catalogFiltersLayout = new LinearLayout(this);
         catalogFiltersLayout.setOrientation(LinearLayout.HORIZONTAL);
         catalogFiltersLayout.setGravity(Gravity.CENTER_VERTICAL);
-        sortSpinner = new Spinner(this);
-        installTopBarFocus(sortSpinner, this::styleTopBarSpinners);
-        sortSpinner.setPopupBackgroundDrawable(panelBackground());
-        sortSpinner.setContentDescription(
+        sortButton = makeButton("Tri : Sortie récente \u25BE");
+        sortButton.setContentDescription(
                 "Tri des films et séries : sortie récente par"
-                + " défaut, ajout récent ou ancien, année"
-                + " récente ou ancienne, A à Z, note");
-        sortSpinner.setLayoutParams(new LinearLayout.LayoutParams(
+                + " défaut, sortie ancienne, ajout récent ou"
+                + " ancien, année récente ou ancienne, A à Z,"
+                + " note");
+        sortButton.setSingleLine(true);
+        sortButton.setEllipsize(TextUtils.TruncateAt.END);
+        sortButton.setTextSize(15);
+        sortButton.setPadding(dp(12), dp(8), dp(12), dp(8));
+        installTopBarFocus(sortButton, this::styleTopBarSpinners);
+        sortButton.setOnClickListener(v -> showSortDialog());
+        sortButton.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        sortSpinner.setAdapter(makeSpinnerAdapter(
-                java.util.Arrays.asList(CatalogFilter.SORT_LABELS),
-                () -> sortSpinner.getSelectedItemPosition()));
-        sortSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> parent, View view,
-                                       int pos, long id) {
-                if (updatingCatalogControls || !isCatalogTab()) return;
-                captureCatalogPosition();
-                setCurrentSort(sortValueAt(pos));
-                styleTopBarSpinners();
-                displayLimit = PAGE_SIZE;
-                ensureCatalogLoaded();
-                refreshList();
-            }
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        catalogFiltersLayout.addView(sortSpinner);
-        yearSpinner = new Spinner(this);
-        installTopBarFocus(yearSpinner, this::styleTopBarSpinners);
-        yearSpinner.setPopupBackgroundDrawable(panelBackground());
-        yearSpinner.setContentDescription(
+        catalogFiltersLayout.addView(sortButton);
+        yearButton = makeButton("Année : Toutes \u25BE");
+        yearButton.setContentDescription(
                 "Filtre par année de sortie");
-        yearSpinner.setLayoutParams(new LinearLayout.LayoutParams(
+        yearButton.setSingleLine(true);
+        yearButton.setEllipsize(TextUtils.TruncateAt.END);
+        yearButton.setTextSize(15);
+        yearButton.setPadding(dp(12), dp(8), dp(12), dp(8));
+        installTopBarFocus(yearButton, this::styleTopBarSpinners);
+        yearButton.setOnClickListener(v -> showYearDialog());
+        yearButton.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        yearSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            public void onItemSelected(AdapterView<?> parent, View view,
-                                       int pos, long id) {
-                if (updatingCatalogControls || !isCatalogTab()
-                        || pos < 0 || pos >= yearOptionValues.size()) return;
-                captureCatalogPosition();
-                setCurrentYear(yearOptionValues.get(pos));
-                styleTopBarSpinners();
-                displayLimit = PAGE_SIZE;
-                ensureCatalogLoaded();
-                refreshList();
-            }
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        catalogFiltersLayout.addView(yearSpinner);
+        catalogFiltersLayout.addView(yearButton);
         catalogFiltersLayout.setVisibility(View.GONE);
         filtersRow.addView(catalogFiltersLayout);
+
+        categoryButton = makeButton("Toutes les catégories \u25BE");
+        categoryButton.setContentDescription("Catégorie");
+        categoryButton.setSingleLine(true);
+        categoryButton.setEllipsize(TextUtils.TruncateAt.END);
+        categoryButton.setTextSize(15);
+        categoryButton.setPadding(dp(12), dp(8), dp(12), dp(8));
+        installTopBarFocus(categoryButton,
+                this::styleTopBarSpinners);
+        categoryButton.setOnClickListener(
+                v -> showCategoryDialog());
+        filtersRow.addView(categoryButton);
         styleTopBarSpinners();
         updateFavoritesFilterButton();
 
@@ -2208,23 +2242,129 @@ public class MainActivity extends Activity {
     }
 
     private void styleTopBarSpinners() {
-        if (categorySpinner != null) {
+        if (categoryButton != null) {
             boolean active = category != null && !category.isEmpty();
-            categorySpinner.setBackground(
-                    topBarFieldBackground(active));
-            categorySpinner.setSelected(active);
+            styleTopBarButton(categoryButton, active);
         }
-        if (sortSpinner != null) {
-            boolean active = !CatalogFilter.SORT_DEFAULT
-                    .equals(currentSort());
-            sortSpinner.setBackground(topBarFieldBackground(active));
-            sortSpinner.setSelected(active);
+        if (sortButton != null) {
+            // Toujours accentué : le tri doit se voir d'un
+            // coup d'œil sur boîtier (1.6.43).
+            styleTopBarButton(sortButton, true);
         }
-        if (yearSpinner != null) {
+        if (yearButton != null) {
             boolean active = currentYear() != CatalogFilter.YEAR_ALL;
-            yearSpinner.setBackground(topBarFieldBackground(active));
-            yearSpinner.setSelected(active);
+            styleTopBarButton(yearButton, active);
         }
+    }
+
+    /** Libellés courants des boutons tri/année/catégorie. */
+    private void updateCatalogButtonLabels() {
+        if (sortButton != null) {
+            sortButton.setText(CatalogFilter.SORT_LABELS[
+                    sortPosition(currentSort())] + " \u25BE");
+        }
+        if (yearButton != null) {
+            int year = currentYear();
+            yearButton.setText((year == CatalogFilter.YEAR_ALL
+                    ? "Année : Toutes"
+                    : year == CatalogFilter.YEAR_NONE
+                    ? "Année : Sans année"
+                    : "Année : " + year) + " \u25BE");
+        }
+        if (categoryButton != null) {
+            categoryButton.setText((category == null
+                    || category.isEmpty()
+                    ? "Toutes les catégories" : category)
+                    + " \u25BE");
+        }
+    }
+
+    /** Choix du tri (dialogue liste D-pad, courant coché). */
+    private void showSortDialog() {
+        if (!isCatalogTab()) return;
+        String[] labels = CatalogFilter.SORT_LABELS.clone();
+        int current = sortPosition(currentSort());
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == current ? "\u2713 " : "")
+                    + labels[i];
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Tri des "
+                        + ("films".equals(tab)
+                                ? "films" : "séries"))
+                .setItems(labels, (dialog, pos) -> {
+                    captureCatalogPosition();
+                    setCurrentSort(sortValueAt(pos));
+                    updateCatalogButtonLabels();
+                    styleTopBarSpinners();
+                    displayLimit = PAGE_SIZE;
+                    ensureCatalogLoaded();
+                    refreshList();
+                })
+                .setNegativeButton("Fermer", null));
+    }
+
+    /** Choix de l'année de sortie (dialogue liste D-pad). */
+    private void showYearDialog() {
+        if (!isCatalogTab()) return;
+        refreshYearOptions();
+        if (appliedYearLabels == null
+                || appliedYearLabels.isEmpty()) return;
+        String[] labels = appliedYearLabels.toArray(
+                new String[0]);
+        int current = yearOptionValues.indexOf(currentYear());
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == current ? "\u2713 " : "")
+                    + labels[i];
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Année de sortie")
+                .setItems(labels, (dialog, pos) -> {
+                    if (pos < 0
+                            || pos >= yearOptionValues.size()) {
+                        return;
+                    }
+                    captureCatalogPosition();
+                    setCurrentYear(yearOptionValues.get(pos));
+                    updateCatalogButtonLabels();
+                    styleTopBarSpinners();
+                    displayLimit = PAGE_SIZE;
+                    ensureCatalogLoaded();
+                    refreshList();
+                })
+                .setNegativeButton("Fermer", null));
+    }
+
+    /** Choix de la catégorie (dialogue liste D-pad). */
+    private void showCategoryDialog() {
+        refreshCategories();
+        if (appliedCategoryItems == null
+                || appliedCategoryItems.isEmpty()) return;
+        String[] labels = appliedCategoryItems.toArray(
+                new String[0]);
+        int current = category == null || category.isEmpty()
+                ? 0 : appliedCategoryItems.indexOf(category);
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == current ? "\u2713 " : "")
+                    + labels[i];
+        }
+        showItemsDialog(new AlertDialog.Builder(this)
+                .setTitle("Catégorie")
+                .setItems(labels, (dialog, pos) -> {
+                    if (pos < 0
+                            || pos >= appliedCategoryItems.size()) {
+                        return;
+                    }
+                    String sel = appliedCategoryItems.get(pos);
+                    category = "Toutes les catégories".equals(sel)
+                            ? "" : sel;
+                    updateCatalogButtonLabels();
+                    styleTopBarSpinners();
+                    displayLimit = PAGE_SIZE;
+                    ensureCatalogLoaded();
+                    refreshList();
+                })
+                .setNegativeButton("Fermer", null));
     }
 
     private void updateTabStyles() {
@@ -2658,8 +2798,8 @@ public class MainActivity extends Activity {
                             : ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        if (categorySpinner != null) {
-            categorySpinner.setLayoutParams(phoneCatalog
+        if (categoryButton != null) {
+            categoryButton.setLayoutParams(phoneCatalog
                     ? new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             dp(42))
@@ -2696,23 +2836,70 @@ public class MainActivity extends Activity {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        if (sortSpinner != null) {
-            sortSpinner.setFocusable(true);
-            sortSpinner.setFocusableInTouchMode(true);
-            sortSpinner.setLayoutParams(tvCatalogLine
+        if (sortButton != null) {
+            sortButton.setFocusable(true);
+            sortButton.setFocusableInTouchMode(true);
+            sortButton.setLayoutParams(tvCatalogLine
                     ? new LinearLayout.LayoutParams(
                             dp(filterWidths[3]), dp(42))
                     : new LinearLayout.LayoutParams(
                             0, dp(42), 1f));
         }
-        if (yearSpinner != null) {
-            yearSpinner.setFocusable(true);
-            yearSpinner.setFocusableInTouchMode(true);
-            yearSpinner.setLayoutParams(tvCatalogLine
+        if (yearButton != null) {
+            yearButton.setFocusable(true);
+            yearButton.setFocusableInTouchMode(true);
+            yearButton.setLayoutParams(tvCatalogLine
                     ? new LinearLayout.LayoutParams(
                             dp(filterWidths[4]), dp(42))
                     : new LinearLayout.LayoutParams(
                             0, dp(42), 1f));
+        }
+        // Chaîne D-pad explicite de la ligne filtres
+        // (1.6.43) : Recherche -> Favoris -> Tri -> Année
+        // -> Catégorie, et retour. Sans elle, le champ
+        // recherche (curseur) et l'ancien Spinner catégorie
+        // piégeaient Gauche/Droite avant le tri. Haut depuis
+        // le favori hero = Tri directement.
+        if (searchField != null && favoritesFilterButton != null
+                && sortButton != null && yearButton != null
+                && categoryButton != null) {
+            if (isCatalogTab()) {
+                searchField.setNextFocusRightId(
+                        favoritesFilterButton.getId());
+                favoritesFilterButton.setNextFocusLeftId(
+                        searchField.getId());
+                favoritesFilterButton.setNextFocusRightId(
+                        sortButton.getId());
+                sortButton.setNextFocusLeftId(
+                        favoritesFilterButton.getId());
+                sortButton.setNextFocusRightId(
+                        yearButton.getId());
+                yearButton.setNextFocusLeftId(
+                        sortButton.getId());
+                yearButton.setNextFocusRightId(
+                        categoryButton.getId());
+                categoryButton.setNextFocusLeftId(
+                        yearButton.getId());
+                if (heroFavoriteButton != null) {
+                    heroFavoriteButton.setNextFocusUpId(
+                            sortButton.getId());
+                    sortButton.setNextFocusDownId(
+                            heroFavoriteButton.getId());
+                }
+            } else {
+                searchField.setNextFocusRightId(View.NO_ID);
+                favoritesFilterButton.setNextFocusLeftId(
+                        View.NO_ID);
+                favoritesFilterButton.setNextFocusRightId(
+                        categoryButton.getId());
+                categoryButton.setNextFocusLeftId(
+                        favoritesFilterButton.getId());
+                if (heroFavoriteButton != null) {
+                    heroFavoriteButton.setNextFocusUpId(
+                            View.NO_ID);
+                }
+                sortButton.setNextFocusDownId(View.NO_ID);
+            }
         }
         // Grande affiche fixe : jamais sur smartphone, les rangées
         // remontent ; détail seulement au toucher d'une affiche.
@@ -3395,6 +3582,144 @@ public class MainActivity extends Activity {
         return dialog;
     }
 
+
+    // ---- Dialogues persistants Paramètres (1.6.43) ----
+    // Avant : setItems fermait Paramètres à chaque choix,
+    // le sous-dialogue fermé ne rouvrait rien (retour
+    // manuel). Désormais Paramètres et la section ouverte
+    // restent affichés sous le sous-dialogue, position de
+    // liste et focus conservés ; fermeture seulement par
+    // Retour/Fermer de David. Exceptions plein écran
+    // (lecteur, guide, sélecteur fichier système,
+    // redémarrage) : le dialogue reste dessous et réapparaît
+    // au retour, sauf arrêt/redémarrage de l'app.
+    private final java.util.Map<String, AlertDialog>
+            persistentDialogs = new java.util.HashMap<>();
+    private final java.util.Map<String, ArrayAdapter<String>>
+            persistentAdapters = new java.util.HashMap<>();
+    private final java.util.Map<String,
+            java.util.function.IntConsumer> persistentHandlers =
+            new java.util.HashMap<>();
+    private final java.util.Map<String,
+            java.util.function.Supplier<java.util.List<String>>>
+            persistentSuppliers = new java.util.HashMap<>();
+    private int settingsPosition;
+    private boolean reopenSettingsAfterLearn;
+    private java.util.List<Runnable> settingsActions;
+    private java.util.List<Runnable> favGroupActions;
+    private java.util.List<Runnable> favKeyActions;
+    private java.util.List<Runnable> parentalActions;
+    private java.util.List<Runnable> appControlActions;
+    private java.util.List<String> groupsDialogGroups;
+    private java.util.List<String> watchlistEntries;
+
+    private void refreshPersistentDialog(String key) {
+        ArrayAdapter<String> adapter = persistentAdapters.get(key);
+        java.util.function.Supplier<java.util.List<String>> supplier =
+                persistentSuppliers.get(key);
+        AlertDialog dialog = persistentDialogs.get(key);
+        if (adapter == null || supplier == null
+                || dialog == null || !dialog.isShowing()) return;
+        ListView list = dialog.getListView();
+        int pos = list == null ? 0
+                : list.getSelectedItemPosition();
+        java.util.List<String> labels = supplier.get();
+        adapter.clear();
+        adapter.addAll(labels);
+        adapter.notifyDataSetChanged();
+        if (list != null && !labels.isEmpty()) {
+            list.setSelection(DialogNavPolicy.clampPosition(
+                    Math.max(0, pos), labels.size()));
+        }
+    }
+
+    private void dismissPersistentDialog(String key) {
+        AlertDialog dialog = persistentDialogs.get(key);
+        if (dialog != null && dialog.isShowing()) {
+            dialog.dismiss();
+        }
+    }
+
+    /**
+     * Liste qui ne se ferme pas au choix : l'action tourne,
+     * les libellés se rafraîchissent en place, la position
+     * est conservée. Réappel pendant qu'elle est ouverte
+     * (actions qui rouvraient le dialogue) = simple
+     * rafraîchissement, jamais un doublon empilé.
+     */
+    private AlertDialog showPersistentItemsDialog(
+            String key, String title,
+            java.util.function.Supplier<java.util.List<String>>
+                    supplier,
+            java.util.function.IntConsumer handler,
+            int initialPosition) {
+        persistentSuppliers.put(key, supplier);
+        persistentHandlers.put(key, handler);
+        AlertDialog existing = persistentDialogs.get(key);
+        if (existing != null && existing.isShowing()) {
+            refreshPersistentDialog(key);
+            return existing;
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_list_item_1,
+                new ArrayList<>(supplier.get())) {
+            @Override
+            public View getView(int pos, View convertView,
+                                ViewGroup parent) {
+                View v = super.getView(pos, convertView, parent);
+                if (v instanceof TextView) {
+                    styleChoiceRow((TextView) v, false);
+                }
+                return v;
+            }
+        };
+        persistentAdapters.put(key, adapter);
+        AlertDialog dialog = showItemsDialog(
+                new AlertDialog.Builder(this)
+                        .setTitle(title)
+                        .setAdapter(adapter, null)
+                        .setNegativeButton("Fermer", null));
+        persistentDialogs.put(key, dialog);
+        ListView list = dialog.getListView();
+        if (list != null) {
+            // Remplace le listener framework (qui fermait le
+            // dialogue à chaque choix) : action sans fermeture.
+            list.setOnItemClickListener((parent, view, pos, id) -> {
+                if ("settings".equals(key)) {
+                    settingsPosition = pos;
+                }
+                java.util.function.IntConsumer h =
+                        persistentHandlers.get(key);
+                if (h != null) h.accept(pos);
+                refreshPersistentDialog(key);
+                if ("settings".equals(key)) {
+                    refreshPersistentDialog("settings");
+                }
+            });
+            int target = DialogNavPolicy.clampPosition(initialPosition,
+                    adapter.getCount());
+            list.post(() -> {
+                if (dialog.isShowing()) {
+                    list.requestFocus();
+                    selectListPosition(list, target, true);
+                }
+            });
+        }
+        dialog.setOnDismissListener(d -> {
+            persistentDialogs.remove(key);
+            persistentAdapters.remove(key);
+            persistentHandlers.remove(key);
+            persistentSuppliers.remove(key);
+            // Retour au Paramètres resté ouvert dessous :
+            // libellés (thème, décalage, aperçu…) à jour,
+            // même position.
+            if (!"settings".equals(key)) {
+                refreshPersistentDialog("settings");
+            }
+        });
+        return dialog;
+    }
+
     /**
      * Sélection D-pad dans une ListView de dialogue avec
      * défilement garanti : ligne cible entièrement visible
@@ -3718,6 +4043,7 @@ public class MainActivity extends Activity {
 
     /** Guide maintenant/suivant 1.6.41, conservé. */
     private void showGuideNowNextDialog() {
+        triggerEpgOnGuideOpen();
         checkWatchlistReminders();
         if (live.isEmpty()) {
             showErrorDialog("Guide TV",
@@ -3765,20 +4091,32 @@ public class MainActivity extends Activity {
             labels[i] = (isChannelLocked(c) ? "🔒 " : "")
                     + c.name
                     + (nowNext.isEmpty()
-                            ? "\nGuide indisponible pour cette chaîne"
+                            ? "\n" + epgEmptyChannelLabel()
                             : "\n" + nowNext);
         }
+        String epgLabel = epgStatusLabel();
         String title = "Guide TV"
-                + (epg == null || epg.isEmpty()
-                        ? " (guide non chargé)" : "")
+                + (epgLabel.isEmpty() ? ""
+                        : " (" + epgLabel + ")")
                 + " — " + (guideWindow[0] + 1) + "–" + guideWindow[1]
                 + " / " + guideTotal;
-        showItemsDialog(new AlertDialog.Builder(this)
+        final boolean epgMissing = epg == null || epg.isEmpty();
+        AlertDialog guideDialog = showItemsDialog(
+                new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setItems(labels, (d, which) ->
                         showChannelGuide(shown.get(which)))
-                .setNeutralButton("Décalage…",
-                        (d, w) -> showEpgOffsetDialog())
+                .setNeutralButton(epgMissing
+                                ? "↻ Réessayer le guide"
+                                : "Décalage…",
+                        (d, w) -> {
+                            if (epgMissing) {
+                                retryEpgFromGuide();
+                                showGuideNowNextDialog();
+                            } else {
+                                showEpgOffsetDialog();
+                            }
+                        })
                 .setPositiveButton(guideWindow[1] < guideTotal
                                 ? "Chaînes suivantes ▶"
                                 : guideWindow[0] > 0
@@ -3798,10 +4136,12 @@ public class MainActivity extends Activity {
                         })
                 .setNegativeButton("Fermer", (d, w) ->
                         guideWindowStart = -1));
+        registerOpenGuideDialog(guideDialog, "maintenant", null);
     }
 
     /** Guide 1 chaîne : passé/en cours/futur, actions selon état. */
     private void showChannelGuide(Channel channel) {
+        triggerEpgOnGuideOpen();
         java.util.List<Epg.Programme> programmes = epg == null
                 ? new ArrayList<>() : epg.programmes(channel.tvgId);
         long now = System.currentTimeMillis();
@@ -3817,15 +4157,47 @@ public class MainActivity extends Activity {
                     shown.size() - 60, shown.size()));
         }
         if (shown.isEmpty()) {
-            showItemsDialog(new AlertDialog.Builder(this)
+            String epgLabel = epgStatusLabel();
+            boolean epgMissing = epg == null || epg.isEmpty();
+            AlertDialog emptyDialog = showItemsDialog(
+                    new AlertDialog.Builder(this)
                     .setTitle("Guide — " + channel.name)
-                    .setMessage("Aucun programme dans le guide "
-                            + "pour cette chaîne (guide absent, "
-                            + "en chargement, ou identifiant "
-                            + "de chaîne non reconnu).")
+                    .setMessage(epgMissing
+                            ? epgLabel + ". "
+                                    + (epgState
+                                            == EpgLoadPolicy
+                                                    .UNAVAILABLE
+                                            ? "Ta source ne déclare "
+                                                    + "pas de guide "
+                                                    + "exploitable "
+                                                    + "pour ses "
+                                                    + "chaînes."
+                                            : "Le chargement est "
+                                                    + "planifié sans "
+                                                    + "concurrencer "
+                                                    + "le flux (1 "
+                                                    + "connexion) ; "
+                                                    + "ce dialogue se "
+                                                    + "mettra à jour "
+                                                    + "à l'arrivée du "
+                                                    + "guide.")
+                            : "Aucun programme dans le guide "
+                                    + "pour cette chaîne "
+                                    + "(identifiant de chaîne "
+                                    + "non reconnu par le "
+                                    + "guide du fournisseur).")
                     .setPositiveButton("Lire la chaîne",
                             (d, w) -> openChannel1641(channel))
+                    .setNeutralButton(epgMissing
+                                    ? "↻ Réessayer le guide"
+                                    : null,
+                            (d, w) -> {
+                                retryEpgFromGuide();
+                                showChannelGuide(channel);
+                            })
                     .setNegativeButton("Fermer", null));
+            registerOpenGuideDialog(emptyDialog, "chaine",
+                    channel);
             return;
         }
         final java.util.List<Epg.Programme> list = shown;
@@ -3840,13 +4212,15 @@ public class MainActivity extends Activity {
             labels[i] = icon + programmeTimeLabel(p)
                     + " — " + p.title;
         }
-        showItemsDialog(new AlertDialog.Builder(this)
+        AlertDialog channelDialog = showItemsDialog(
+                new AlertDialog.Builder(this)
                 .setTitle("Guide — " + channel.name)
                 .setItems(labels, (d, which) ->
                         onGuideProgramme(channel, list.get(which)))
                 .setPositiveButton("Lire la chaîne",
                         (d, w) -> openChannel1641(channel))
                 .setNegativeButton("Fermer", null));
+        registerOpenGuideDialog(channelDialog, "chaine", channel);
     }
 
     private void onGuideProgramme(Channel channel,
@@ -3903,27 +4277,35 @@ public class MainActivity extends Activity {
         for (int m = -360; m <= 360; m += 30) offsets.add(m);
         int current = TvFeatures.clampEpgOffsetMinutes(
                 store.intPref("epg_offset_min", 0));
-        String[] labels = new String[offsets.size()];
-        for (int i = 0; i < offsets.size(); i++) {
-            int m = offsets.get(i);
-            labels[i] = (m == current ? "✓ " : "")
-                    + (m == 0 ? "Aucun décalage"
-                            : (m > 0 ? "+" : "") + (m / 60) + " h"
-                                    + (m % 60 == 0 ? ""
-                                            : " " + Math.abs(m % 60)
-                                                    + " min"));
-        }
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Décalage horaire EPG (affichage)")
-                .setItems(labels, (d, which) -> {
+        // Persistant (1.6.43) : choix appliqué, ✓ déplacé,
+        // dialogue et Paramètres restent ouverts (avant :
+        // fermeture + ouverture forcée du guide).
+        showPersistentItemsDialog("epg-offset",
+                "Décalage horaire EPG (affichage)",
+                () -> {
+                    int cur = TvFeatures.clampEpgOffsetMinutes(
+                            store.intPref("epg_offset_min", 0));
+                    java.util.List<String> labels =
+                            new ArrayList<>();
+                    for (int m : offsets) {
+                        labels.add((m == cur ? "✓ " : "")
+                                + (m == 0 ? "Aucun décalage"
+                                        : (m > 0 ? "+" : "")
+                                                + (m / 60) + " h"
+                                                + (m % 60 == 0 ? ""
+                                                        : " " + Math.abs(m % 60)
+                                                                + " min")));
+                    }
+                    return labels;
+                },
+                which -> {
                     store.setIntPref("epg_offset_min",
                             offsets.get(which));
                     Toast.makeText(this,
                             "Décalage EPG : " + epgOffsetLabel(),
                             Toast.LENGTH_SHORT).show();
-                    showGuideDialog();
-                })
-                .setNegativeButton("Fermer", null));
+                },
+                Math.max(0, offsets.indexOf(current)));
     }
 
     // ---- Recherche universelle ----
@@ -4047,39 +4429,52 @@ public class MainActivity extends Activity {
                             + "puis réessaie.");
             return;
         }
-        java.util.List<String> pinned = pinnedGroups();
-        java.util.Set<String> hidden = hiddenGroups();
-        java.util.Set<String> locked = lockedGroups();
-        String[] labels = new String[groups.size()];
-        for (int i = 0; i < groups.size(); i++) {
-            String g = groups.get(i);
-            labels[i] = (pinned.contains(g) ? "📌 " : "")
-                    + (hidden.contains(g) ? "🙈 " : "")
-                    + (locked.contains(g) ? "🔒 " : "") + g;
-        }
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Groupes Direct (📌 épinglé, 🙈 masqué, 🔒 verrouillé)")
-                .setItems(labels, (d, which) ->
-                        showGroupActions(groups.get(which)))
-                .setNegativeButton("Fermer", null));
+        groupsDialogGroups = groups;
+        showPersistentItemsDialog("groups",
+                "Groupes Direct (📌 épinglé, 🙈 masqué, 🔒 verrouillé)",
+                () -> {
+                    java.util.List<String> pinned = pinnedGroups();
+                    java.util.Set<String> hidden = hiddenGroups();
+                    java.util.Set<String> locked = lockedGroups();
+                    java.util.List<String> labels =
+                            new ArrayList<>();
+                    for (String g : groupsDialogGroups) {
+                        labels.add((pinned.contains(g) ? "📌 " : "")
+                                + (hidden.contains(g) ? "🙈 " : "")
+                                + (locked.contains(g) ? "🔒 " : "")
+                                + g);
+                    }
+                    return labels;
+                },
+                which -> showGroupActions(
+                        groupsDialogGroups.get(which)),
+                0);
     }
 
     private void showGroupActions(String group) {
-        java.util.List<String> pinned = pinnedGroups();
-        java.util.Set<String> hidden = hiddenGroups();
-        java.util.Set<String> locked = lockedGroups();
-        String[] labels = {
-                pinned.contains(group)
-                        ? "Retirer l'épingle" : "📌 Épingler en haut",
-                hidden.contains(group)
-                        ? "Afficher ce groupe" : "🙈 Masquer ce groupe",
-                locked.contains(group)
-                        ? "Déverrouiller (PIN)"
-                        : "🔒 Verrouiller par PIN",
-                "Ouvrir cette catégorie"};
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle(group)
-                .setItems(labels, (d, which) -> {
+        // Persistant : épingler/masquer/verrouiller sans
+        // fermer, libellés rafraîchis en place ; Retour
+        // revient à la liste des groupes restée ouverte.
+        showPersistentItemsDialog("group-actions", group,
+                () -> {
+                    java.util.List<String> pinned = pinnedGroups();
+                    java.util.Set<String> hidden = hiddenGroups();
+                    java.util.Set<String> locked = lockedGroups();
+                    return java.util.Arrays.asList(
+                            pinned.contains(group)
+                                    ? "Retirer l'épingle"
+                                    : "📌 Épingler en haut",
+                            hidden.contains(group)
+                                    ? "Afficher ce groupe"
+                                    : "🙈 Masquer ce groupe",
+                            locked.contains(group)
+                                    ? "Déverrouiller (PIN)"
+                                    : "🔒 Verrouiller par PIN",
+                            "Ouvrir cette catégorie");
+                },
+                which -> {
+                    java.util.List<String> pinned = pinnedGroups();
+                    java.util.Set<String> hidden = hiddenGroups();
                     if (which == 0) {
                         if (pinned.contains(group)) {
                             pinned.remove(group);
@@ -4101,14 +4496,19 @@ public class MainActivity extends Activity {
                     } else if (which == 2) {
                         toggleGroupLock(group);
                     } else {
+                        // Ouvrir la catégorie : plein écran,
+                        // les dialogues se ferment (exception
+                        // justifiée, on quitte les réglages).
+                        dismissPersistentDialog("group-actions");
+                        dismissPersistentDialog("groups");
+                        dismissPersistentDialog("settings");
                         tab = "direct";
                         category = group;
                         updateTabStyles();
                         refreshCategories();
                         refreshList();
                     }
-                })
-                .setNegativeButton("Retour", (d, w) -> showGroupsDialog()));
+                }, 0);
     }
 
     private void afterGroupsChanged() {
@@ -4117,7 +4517,9 @@ public class MainActivity extends Activity {
         appliedCategoryItems = null;
         refreshCategories();
         refreshList();
-        showGroupsDialog();
+        // Rafraîchit en place, sans empiler ni fermer.
+        refreshPersistentDialog("groups");
+        refreshPersistentDialog("group-actions");
     }
 
     private void toggleGroupLock(String group) {
@@ -4151,6 +4553,18 @@ public class MainActivity extends Activity {
     // ---- Contrôle parental ----
 
     private void showParentalDialog() {
+        showPersistentItemsDialog("parental",
+                "Contrôle parental",
+                this::buildParentalLabels,
+                which -> {
+                    if (parentalActions != null
+                            && which < parentalActions.size()) {
+                        parentalActions.get(which).run();
+                    }
+                }, 0);
+    }
+
+    private java.util.List<String> buildParentalLabels() {
         boolean hasPin = !store.stringPref("pin_hash", "").isEmpty();
         Channel selected = previewChannel;
         java.util.List<String> labels = new ArrayList<>();
@@ -4187,11 +4601,8 @@ public class MainActivity extends Activity {
         }
         labels.add("Verrouiller / masquer / épingler un groupe…");
         actions.add(this::showGroupsDialog);
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Contrôle parental")
-                .setItems(labels.toArray(new String[0]),
-                        (d, which) -> actions.get(which).run())
-                .setNegativeButton("Fermer", null));
+        parentalActions = actions;
+        return labels;
     }
 
     private void promptSetPin() {
@@ -4328,23 +4739,31 @@ public class MainActivity extends Activity {
                             + "l'ajouter avec un rappel local.");
             return;
         }
-        String[] labels = new String[entries.size()];
-        for (int i = 0; i < entries.size(); i++) {
-            String[] parts = TvFeatures.parseWatchlistEntry(
-                    entries.get(i));
-            labels[i] = parts == null ? entries.get(i)
-                    : "🔔 " + parts[2] + "\n" + parts[1] + " — "
-                            + new java.text.SimpleDateFormat(
-                                    "EEE dd/MM HH:mm",
-                                    java.util.Locale.FRENCH).format(
-                                    new java.util.Date(
-                                            parseLongSafe(parts[3])));
-        }
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Watchlist et rappels")
-                .setItems(labels, (d, which) -> {
+        watchlistEntries = entries;
+        showPersistentItemsDialog("watchlist",
+                "Watchlist et rappels",
+                () -> {
+                    java.util.List<String> labels =
+                            new ArrayList<>();
+                    for (String entry : watchlistEntries) {
+                        String[] parts =
+                                TvFeatures.parseWatchlistEntry(entry);
+                        labels.add(parts == null ? entry
+                                : "🔔 " + parts[2] + "\n"
+                                        + parts[1] + " — "
+                                        + new java.text.SimpleDateFormat(
+                                                "EEE dd/MM HH:mm",
+                                                java.util.Locale.FRENCH)
+                                                .format(new java.util.Date(
+                                                        parseLongSafe(parts[3]))));
+                    }
+                    return labels;
+                },
+                which -> {
+                    java.util.List<String> entriesNow =
+                            watchlistEntries;
                     String[] parts = TvFeatures.parseWatchlistEntry(
-                            entries.get(which));
+                            entriesNow.get(which));
                     Channel channel = parts == null ? null
                             : channelByKey.get(parts[0]);
                     java.util.List<String> actions = new ArrayList<>();
@@ -4366,15 +4785,21 @@ public class MainActivity extends Activity {
                                                 .equals(action)) {
                                             showChannelGuide(channel);
                                         } else {
-                                            entries.remove(which);
+                                            entriesNow.remove(which);
                                             store.setListPref(
-                                                    "watchlist", entries);
-                                            showWatchlistDialog();
+                                                    "watchlist",
+                                                    entriesNow);
+                                            if (entriesNow.isEmpty()) {
+                                                dismissPersistentDialog(
+                                                        "watchlist");
+                                            } else {
+                                                refreshPersistentDialog(
+                                                        "watchlist");
+                                            }
                                         }
                                     })
                             .setNegativeButton("Fermer", null));
-                })
-                .setNegativeButton("Fermer", null));
+                }, 0);
     }
 
     private static long parseLongSafe(String value) {
@@ -4418,23 +4843,41 @@ public class MainActivity extends Activity {
     private void showThemeDialog() {
         int current = TvFeatures.clampTheme(
                 store.intPref("theme", 0));
-        String[] labels = new String[TvFeatures.THEME_NAMES.length];
-        for (int i = 0; i < labels.length; i++) {
-            labels[i] = (i == current ? "✓ " : "")
-                    + TvFeatures.THEME_NAMES[i];
-        }
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Thème couleur (fond noir premium)")
-                .setItems(labels, (d, which) -> {
+        showPersistentItemsDialog("theme",
+                "Thème couleur (fond noir premium)",
+                () -> {
+                    int cur = TvFeatures.clampTheme(
+                            store.intPref("theme", 0));
+                    java.util.List<String> labels =
+                            new ArrayList<>();
+                    for (int i = 0;
+                            i < TvFeatures.THEME_NAMES.length;
+                            i++) {
+                        labels.add((i == cur ? "✓ " : "")
+                                + TvFeatures.THEME_NAMES[i]);
+                    }
+                    return labels;
+                },
+                which -> {
                     store.setIntPref("theme", which);
                     ACCENT = TvFeatures.themeAccent(which);
                     AMBER = TvFeatures.themeAmber(which);
                     Toast.makeText(this,
                             "Thème : " + TvFeatures.THEME_NAMES[which],
                             Toast.LENGTH_SHORT).show();
-                    if (!loadGate.isBlocking()) recreate();
-                })
-                .setNegativeButton("Fermer", null));
+                    if (!loadGate.isBlocking()) {
+                        // recreate() détruit les dialogues :
+                        // rouvrir Paramètres à la même
+                        // position au retour (1.6.43).
+                        if (persistentDialogs.containsKey(
+                                "settings")) {
+                            store.setIntPref(
+                                    "reopen_settings_pos",
+                                    settingsPosition + 1);
+                        }
+                        recreate();
+                    }
+                }, current);
     }
 
     // ---- Sauvegarde / restauration chiffrées ----
@@ -4713,6 +5156,15 @@ public class MainActivity extends Activity {
      * Touches 1.6.42 avant le reste de dispatchKeyEvent.
      * Retourne true si la touche est consommée ici.
      */
+    /** Après apprentissage touche Favori : rouvre
+     *  Paramètres (même position) + section touche. */
+    private void reopenSettingsAfterLearnIfNeeded() {
+        if (!reopenSettingsAfterLearn) return;
+        reopenSettingsAfterLearn = false;
+        showSettingsDialog();
+        showFavoriteKeyDialog();
+    }
+
     private boolean handleRemoteKeys1642(KeyEvent event) {
         int code = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
@@ -4726,6 +5178,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this,
                         "Apprentissage annulé", Toast.LENGTH_SHORT)
                         .show();
+                reopenSettingsAfterLearnIfNeeded();
                 return true;
             }
             if (RemoteKeys.isLearnable(code)) {
@@ -4737,6 +5190,7 @@ public class MainActivity extends Activity {
                         + " (code " + code + ") : elle bascule"
                         + " désormais le favori de la chaîne"
                         + " sélectionnée.", Toast.LENGTH_LONG).show();
+                reopenSettingsAfterLearnIfNeeded();
                 return true;
             }
             Toast.makeText(this, "Cette touche est réservée"
@@ -4905,6 +5359,18 @@ public class MainActivity extends Activity {
     // ---- Arrêt / redémarrage application (pas le boîtier) ----
 
     private void showAppControlDialog() {
+        showPersistentItemsDialog("app-control",
+                "Arrêt / redémarrage — Donbonbon TV",
+                this::buildAppControlLabels,
+                which -> {
+                    if (appControlActions != null
+                            && which < appControlActions.size()) {
+                        appControlActions.get(which).run();
+                    }
+                }, 0);
+    }
+
+    private java.util.List<String> buildAppControlLabels() {
         java.util.List<String> labels = new ArrayList<>();
         java.util.List<Runnable> actions = new ArrayList<>();
         labels.add("⏹ Arrêter la lecture (aperçu) et revenir"
@@ -4929,11 +5395,8 @@ public class MainActivity extends Activity {
                 + " l'app. Ici, tu peux arrêter la lecture,"
                 + " redémarrer Donbonbon TV ou forcer son"
                 + " arrêt, sans toucher au boîtier."));
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Arrêt / redémarrage — Donbonbon TV")
-                .setItems(labels.toArray(new String[0]),
-                        (d, which) -> actions.get(which).run())
-                .setNegativeButton("Fermer", null));
+        appControlActions = actions;
+        return labels;
     }
 
     /** Redémarrage propre : nouvelle tâche Main, ancienne fermée. */
@@ -4990,6 +5453,18 @@ public class MainActivity extends Activity {
     // ---- Touche Favori : apprentissage + diagnostic ----
 
     private void showFavoriteKeyDialog() {
+        showPersistentItemsDialog("favorite-key",
+                "Touche Favori télécommande",
+                this::buildFavoriteKeyLabels,
+                which -> {
+                    if (favKeyActions != null
+                            && which < favKeyActions.size()) {
+                        favKeyActions.get(which).run();
+                    }
+                }, 0);
+    }
+
+    private java.util.List<String> buildFavoriteKeyLabels() {
         int learned = store == null ? 0
                 : store.intPref("favorite_key_code", 0);
         int unknown = store == null ? 0
@@ -5001,6 +5476,15 @@ public class MainActivity extends Activity {
         labels.add("Apprendre la touche Favori de ma"
                 + " télécommande");
         actions.add(() -> {
+            // Mécanisme d'apprentissage 1.6.42 inchangé :
+            // la touche doit arriver à l'activité, donc les
+            // dialogues se ferment le temps de l'appui, puis
+            // Paramètres + cette section rouvrent au même
+            // endroit (appris ou annulé).
+            reopenSettingsAfterLearn =
+                    persistentDialogs.containsKey("settings");
+            dismissPersistentDialog("favorite-key");
+            dismissPersistentDialog("settings");
             learnFavoriteKey = true;
             Toast.makeText(this, "Appuie maintenant sur le"
                     + " bouton Favori/étoile de la"
@@ -5038,11 +5522,8 @@ public class MainActivity extends Activity {
                                 + " aucune donnée personnelle)."
                         : "\n\nAucune touche inconnue vue pour"
                                 + " l'instant.")));
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Touche Favori télécommande")
-                .setItems(labels.toArray(new String[0]),
-                        (d, which) -> actions.get(which).run())
-                .setNegativeButton("Fermer", null));
+        favKeyActions = actions;
+        return labels;
     }
 
     // ---- Groupes favoris HD préprogrammés ----
@@ -5082,6 +5563,109 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Ajout automatique des groupes HD (1.6.43) : au premier
+     * catalogue Direct complet d'une source, générer les
+     * trois groupes ET ajouter toutes leurs chaînes aux
+     * favoris, une seule fois par source (drapeau persisté
+     * hashé). Scan hors fil principal (listIo basse
+     * priorité) sur instantané ; application seulement si
+     * la source n'a pas changé entre-temps et si le drapeau
+     * n'a pas été posé entre-temps (« Effacer les groupes »
+     * pendant le scan = pas d'ajout). Catalogue complet
+     * sans match HD : drapeau posé quand même, pas de
+     * rescan à chaque chargement. Favoris manuels jamais
+     * retirés (ajout en masse dédoublonné seulement).
+     */
+    private void maybeAutoFavoriteGroups() {
+        if (store == null || active == null
+                || favoriteGroupsAutoRunning) {
+            return;
+        }
+        final Source source = active;
+        boolean done = store.intPref(
+                FavoriteGroups.autoPrefKey(source.id), 0) != 0;
+        if (!FavoriteGroups.shouldAutoAdd(done, live.size(),
+                liveCatalogComplete)) {
+            return;
+        }
+        favoriteGroupsAutoRunning = true;
+        final java.util.List<Channel> snapshot =
+                new ArrayList<>(live);
+        boolean started = executeListIo(() -> {
+            java.util.Map<String, java.util.List<Channel>>
+                    groups = FavoriteGroups.generate(snapshot);
+            java.util.List<Channel> unique =
+                    FavoriteGroups.uniqueChannels(groups);
+            runOnUiThread(() -> {
+                favoriteGroupsAutoRunning = false;
+                if (store == null || active == null
+                        || !source.id.equals(active.id)) {
+                    // Source changée pendant le scan : rien
+                    // n'est marqué, la nouvelle source aura
+                    // son propre premier catalogue complet.
+                    return;
+                }
+                if (store.intPref(FavoriteGroups
+                        .autoPrefKey(source.id), 0) != 0) {
+                    return; // effacé/fait entre-temps
+                }
+                for (String groupId
+                        : FavoriteGroups.GROUP_IDS) {
+                    store.setListPref(FavoriteGroups.prefKey(
+                            source.id, groupId),
+                            FavoriteGroups.keysOf(
+                                    groups.get(groupId)));
+                }
+                int added = store.addFavoritesBulk(unique);
+                store.setIntPref(FavoriteGroups
+                        .autoPrefKey(source.id), 1);
+                journalCatalog("groupes-hd auto france="
+                        + groups.get(FavoriteGroups.FRANCE_HD)
+                                .size()
+                        + " belgique="
+                        + groups.get(
+                                FavoriteGroups.BELGIQUE_HD)
+                                .size()
+                        + " sport="
+                        + groups.get(FavoriteGroups.SPORT_HD)
+                                .size()
+                        + " ajoutes=" + added
+                        + " deja=" + (unique.size() - added));
+                if (adapter != null) {
+                    adapter.notifyDataSetChanged();
+                }
+                updatePreviewFavoriteButton();
+                if (!unique.isEmpty()) {
+                    // Idempotent (groupes déjà activés
+                    // manuellement en 1.6.42) : toast honnête,
+                    // 0 nouveau annoncé comme tel.
+                    Toast.makeText(this,
+                            (added == 0
+                                    ? "★ Groupes HD déjà dans"
+                                            + " tes favoris"
+                                    : "★ Groupes HD ajoutés"
+                                            + " aux favoris")
+                                    + " — France HD : "
+                                    + groups.get(FavoriteGroups
+                                            .FRANCE_HD).size()
+                                    + " · Belgique HD : "
+                                    + groups.get(FavoriteGroups
+                                            .BELGIQUE_HD).size()
+                                    + " · Sport HD : "
+                                    + groups.get(FavoriteGroups
+                                            .SPORT_HD).size()
+                                    + " (" + added
+                                    + " nouveau(x) favori(s),"
+                                    + " une seule fois par"
+                                    + " source)",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+        if (!started) favoriteGroupsAutoRunning = false;
+    }
+
     private void showFavoriteGroupsDialog() {
         if (live.isEmpty()) {
             showErrorDialog("Groupes favoris HD",
@@ -5100,8 +5684,39 @@ public class MainActivity extends Activity {
             }
         }
         if (!anyGenerated) regenerateFavoriteGroups(false);
+        showPersistentItemsDialog("favorite-groups",
+                "Groupes favoris HD (source active)",
+                this::buildFavoriteGroupLabels,
+                which -> {
+                    if (favGroupActions != null
+                            && which < favGroupActions.size()) {
+                        favGroupActions.get(which).run();
+                    }
+                }, 0);
+    }
+
+    private java.util.List<String> buildFavoriteGroupLabels() {
         java.util.List<String> labels = new ArrayList<>();
         java.util.List<Runnable> actions = new ArrayList<>();
+        boolean autoDone = store != null && store.intPref(
+                FavoriteGroups.autoPrefKey(activeSourceId()),
+                0) != 0;
+        labels.add(autoDone
+                ? "ℹ Ajout automatique déjà fait pour cette"
+                        + " source (une seule fois)"
+                : "ℹ Ajout automatique au premier catalogue"
+                        + " Direct complet de cette source");
+        actions.add(() -> showErrorDialog("Groupes HD",
+                "Au premier catalogue Direct complet d'une"
+                + " source, France HD / Belgique HD / Sport HD"
+                + " sont générés et ajoutés automatiquement"
+                + " aux favoris, une seule fois par source."
+                + "\n\nEnsuite, aucun ré-ajout automatique :"
+                + " un favori retiré manuellement reste"
+                + " retiré, et « Effacer les groupes » n'est"
+                + " pas annulé au chargement suivant."
+                + " Régénérer / Tout ajouter restent"
+                + " manuels ici."));
         for (String groupId : FavoriteGroups.GROUP_IDS) {
             final String gid = groupId;
             int count = favoriteGroupChannels(gid).size();
@@ -5115,12 +5730,9 @@ public class MainActivity extends Activity {
         }
         labels.add("↻ Régénérer les 3 groupes depuis le"
                 + " catalogue");
-        actions.add(() -> {
-            regenerateFavoriteGroups(true);
-            showFavoriteGroupsDialog();
-        });
-        labels.add("Effacer les groupes (favoris manuels"
-                + " conservés)");
+        actions.add(() -> regenerateFavoriteGroups(true));
+        labels.add("Effacer les groupes (favoris conservés,"
+                + " pas de ré-ajout automatique)");
         actions.add(() -> {
             for (String groupId : FavoriteGroups.GROUP_IDS) {
                 if (store != null) {
@@ -5129,8 +5741,16 @@ public class MainActivity extends Activity {
                             new ArrayList<>());
                 }
             }
+            // Opt-out définitif pour cette source : le
+            // prochain chargement ne régénère ni ne ré-ajoute
+            // rien automatiquement.
+            if (store != null) {
+                store.setIntPref(FavoriteGroups.autoPrefKey(
+                        activeSourceId()), 1);
+            }
             Toast.makeText(this, "Groupes effacés ; tes"
-                    + " favoris manuels sont conservés.",
+                    + " favoris sont conservés et rien ne sera"
+                    + " ré-ajouté automatiquement.",
                     Toast.LENGTH_LONG).show();
         });
         labels.add("Règles HD strict");
@@ -5146,12 +5766,13 @@ public class MainActivity extends Activity {
                 + "• Groupes persistés par source,"
                 + " régénération sans doublons, ajout en"
                 + " masse sans jamais retirer un favori"
-                + " manuel."));
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Groupes favoris HD (source active)")
-                .setItems(labels.toArray(new String[0]),
-                        (d, which) -> actions.get(which).run())
-                .setNegativeButton("Fermer", null));
+                + " manuel.\n"
+                + "• Premier catalogue complet : groupes"
+                + " générés et ajoutés aux favoris"
+                + " automatiquement, une seule fois par"
+                + " source ; ensuite manuel seulement."));
+        favGroupActions = actions;
+        return labels;
     }
 
     private void showFavoriteGroupList(String groupId) {
@@ -5443,6 +6064,7 @@ public class MainActivity extends Activity {
      * Aucun chargement complet, aucun réseau, aucune image.
      */
     private void showGuideGridDialog() {
+        triggerEpgOnGuideOpen();
         checkWatchlistReminders();
         if (live.isEmpty()) {
             showErrorDialog("Guide TV",
@@ -5481,6 +6103,11 @@ public class MainActivity extends Activity {
         Button later = makeButton("+2 h");
         Button nowNextButton = makeButton("Maintenant/suivant");
         Button offsetButton = makeButton("Décalage…");
+        Button retryEpgButton =
+                makeButton("↻ Réessayer le guide");
+        retryEpgButton.setVisibility(
+                epg == null || epg.isEmpty()
+                        ? View.VISIBLE : View.GONE);
         actions.addView(prevChannels);
         actions.addView(nextChannels);
         actions.addView(earlier);
@@ -5488,6 +6115,7 @@ public class MainActivity extends Activity {
         actions.addView(later);
         actions.addView(nowNextButton);
         actions.addView(offsetButton);
+        actions.addView(retryEpgButton);
         HorizontalScrollView actionsScroll =
                 new HorizontalScrollView(this);
         actionsScroll.setFocusable(false);
@@ -5570,8 +6198,7 @@ public class MainActivity extends Activity {
             java.util.List<Button> cellButtons = new ArrayList<>();
             if (cells.isEmpty()) {
                 TextView empty = makeLabel(
-                        "Guide indisponible pour cette chaîne",
-                        13, MUTED);
+                        epgEmptyChannelLabel(), 13, MUTED);
                 empty.setLayoutParams(new FrameLayout.LayoutParams(
                         dp(timelineWidthDp), dp(54)));
                 timeline.addView(empty);
@@ -5668,7 +6295,7 @@ public class MainActivity extends Activity {
         }
         for (Button b : new Button[]{prevChannels, nextChannels,
                 earlier, nowButton, later, nowNextButton,
-                offsetButton}) {
+                offsetButton, retryEpgButton}) {
             b.setId(View.generateViewId());
             if (!channelButtons.isEmpty()) {
                 b.setNextFocusDownId(
@@ -5676,13 +6303,14 @@ public class MainActivity extends Activity {
             }
         }
 
+        String gridEpgLabel = epgStatusLabel();
         String title = "Guide TV — grille "
                 + gridTimeLabel(windowStart) + "–"
                 + gridTimeLabel(windowStart + EpgGrid.WINDOW_MS)
                 + " · chaînes " + (page[0] + 1) + "–" + page[1]
                 + " / " + channels.size()
-                + (epg == null || epg.isEmpty()
-                        ? " (guide non chargé)" : "");
+                + (gridEpgLabel.isEmpty() ? ""
+                        : " (" + gridEpgLabel + ")");
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(root)
@@ -5728,6 +6356,12 @@ public class MainActivity extends Activity {
             dialog.dismiss();
             showEpgOffsetDialog();
         });
+        retryEpgButton.setOnClickListener(v -> {
+            retryEpgFromGuide();
+            dialog.dismiss();
+            showGuideGridDialog();
+        });
+        registerOpenGuideDialog(dialog, "grille", null);
         dialog.show();
         prepareDialogButtons(dialog, null);
         // Focus initial : chaîne en aperçu de la page, sinon
@@ -5741,6 +6375,20 @@ public class MainActivity extends Activity {
     }
 
     private void showSettingsDialog() {
+        // 1.6.43 : Paramètres persistant — reste ouvert
+        // après chaque action, même position ; fermeture
+        // seulement Retour/Fermer.
+        showPersistentItemsDialog("settings", "Paramètres",
+                this::buildSettingsLabels,
+                which -> {
+                    if (settingsActions != null
+                            && which < settingsActions.size()) {
+                        settingsActions.get(which).run();
+                    }
+                }, settingsPosition);
+    }
+
+    private java.util.List<String> buildSettingsLabels() {
         // 1.6.41 : réglages TV type MyTVOnline, tous locaux,
         // aucun réseau, aucune reconnexion déclenchée ici.
         java.util.List<String> labels = new ArrayList<>();
@@ -5753,7 +6401,6 @@ public class MainActivity extends Activity {
             stopPreview();
             lastWideLayout = null;
             refreshList();
-            showSettingsDialog();
         });
         labels.add("Guide TV (grille 2D chaînes × heures)");
         actions.add(this::showGuideDialog);
@@ -5797,15 +6444,11 @@ public class MainActivity extends Activity {
                             + "Actualiser pour mettre "
                             + "à jour depuis le serveur.",
                     Toast.LENGTH_LONG).show();
-            showSettingsDialog();
         });
         labels.add("Confidentialité");
         actions.add(this::showPrivacyDialog);
-        showItemsDialog(new AlertDialog.Builder(this)
-                .setTitle("Paramètres")
-                .setItems(labels.toArray(new String[0]),
-                        (d, which) -> actions.get(which).run())
-                .setNegativeButton("Fermer", null));
+        settingsActions = actions;
+        return labels;
     }
 
     private String epgOffsetLabel() {
@@ -6464,29 +7107,19 @@ public class MainActivity extends Activity {
         refreshCategories();
         updateCatalogControls();
         refreshList();
-        if (pendingEpgLoad != null) {
-            Runnable epgLoad = pendingEpgLoad;
-            pendingEpgLoad = null;
-            // 1.6.33 : EPG différé de 15 s et seulement si
-            // l'app est au premier plan, sans lecture/aperçu en
-            // cours et hors refroidissement : c'est une requête
-            // fournisseur de plus (xmltv avec identifiants),
-            // elle ne doit jamais concurrencer catalogue/flux
-            // sur un panneau à 1 connexion.
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                if (!activityResumed || loadGate.isBlocking()
-                        || loadGate.isBackground()
-                        || networkLoadsInFlight.get() > 0
-                        || (previewPlayer != null
-                                && previewPlayer.isPlaying())
-                        || sessionCooldownRemainingMs(active) > 0) {
-                    journalCatalog("session evenement=epg-differe"
-                            + " aucune_requete=oui");
-                    return;
-                }
-                executeEpgIo(epgLoad);
-            }, 15_000L);
-        }
+        // 1.6.43 : fin de catalogue (réseau, cache seul,
+        // section, échec avec ancien catalogue) = groupes HD
+        // automatiques si premier Direct complet, et EPG
+        // planifié de façon fiable. Avant, seul le chemin
+        // réseau posait pendingEpgLoad et son unique essai
+        // différé de 15 s était abandonné définitivement si
+        // aperçu/réseau/refroidissement/arrière-plan à cet
+        // instant ; cache seul et mémoire ne planifiaient
+        // rien. Désormais report borné avec backoff, jamais
+        // de concurrence catalogue/flux (1 connexion).
+        maybeAutoFavoriteGroups();
+        ensureEpgLoaded("fin-catalogue", false,
+                EpgLoadPolicy.INITIAL_DELAY_MS);
         if (pendingUpdateCheck) {
             pendingUpdateCheck = false;
             checkForUpdate(false);
@@ -6539,7 +7172,9 @@ public class MainActivity extends Activity {
         loadingSourceId = null;
         vodCatalogLoading = false;
         seriesCatalogLoading = false;
-        pendingEpgLoad = null;
+        // Annulation catalogue : l'EPG absent reste à
+        // planifier après (ensureEpgLoaded en fin de
+        // fonction), il n'est plus jeté silencieusement.
         // Annulation non destructive (1.6.27) : les sections
         // déjà présentes (cache/ancien catalogue) restent
         // « prêtes » avec leurs comptes ; seules les sections
@@ -6572,6 +7207,9 @@ public class MainActivity extends Activity {
         refreshCategories();
         updateCatalogControls();
         refreshList();
+        maybeAutoFavoriteGroups();
+        ensureEpgLoaded("annulation-catalogue", false,
+                EpgLoadPolicy.INITIAL_DELAY_MS);
     }
 
     /** Retour pendant le premier chargement : sortie propre. */
@@ -6583,7 +7221,7 @@ public class MainActivity extends Activity {
         abandonCurrentLoad("annulation-sortie");
         stopCatalogTicker();
         loadingSourceId = null;
-        pendingEpgLoad = null;
+        cancelScheduledEpg();
         stopPreview();
         finishAffinity();
     }
@@ -6714,7 +7352,6 @@ public class MainActivity extends Activity {
         loadingSourceId = null;
         vodCatalogLoading = false;
         seriesCatalogLoading = false;
-        pendingEpgLoad = null;
         genericLoading = false;
         // Anti-boucle : aucun réessai automatique de section.
         liveSectionFailureMs = System.currentTimeMillis();
@@ -7379,15 +8016,15 @@ public class MainActivity extends Activity {
         if (!catalog) return;
         updatingCatalogControls = true;
         try {
-            sortSpinner.setSelection(sortPosition(currentSort()));
             refreshYearOptions();
+            updateCatalogButtonLabels();
         } finally {
             updatingCatalogControls = false;
         }
     }
 
     private void refreshYearOptions() {
-        if (yearSpinner == null || !isCatalogTab()) return;
+        if (yearButton == null || !isCatalogTab()) return;
         List<Channel> catalog = "films".equals(tab) ? vod : series;
         List<String> labels;
         // Cache par identité de catalogue (1.6.25) : plus de
@@ -7416,27 +8053,16 @@ public class MainActivity extends Activity {
             cachedYearLabels = labels;
             cachedYearValues = new ArrayList<>(yearOptionValues);
         }
-        boolean wasUpdating = updatingCatalogControls;
-        updatingCatalogControls = true;
-        try {
-            if (labels != appliedYearLabels) {
-                yearSpinner.setAdapter(makeSpinnerAdapter(labels,
-                        () -> yearSpinner.getSelectedItemPosition()));
-                appliedYearLabels = labels;
-            }
-            int selected = yearOptionValues.indexOf(currentYear());
-            boolean complete = "films".equals(tab)
-                    ? vodCatalogComplete : seriesCatalogComplete;
-            if (selected < 0 && complete) {
-                // Année mémorisée absente de ce catalogue : revenir à
-                // toutes les années plutôt qu'à une liste vide surprise.
-                setCurrentYear(CatalogFilter.YEAR_ALL);
-                selected = 0;
-            }
-            yearSpinner.setSelection(Math.max(0, selected));
-        } finally {
-            updatingCatalogControls = wasUpdating;
+        appliedYearLabels = labels;
+        int selected = yearOptionValues.indexOf(currentYear());
+        boolean complete = "films".equals(tab)
+                ? vodCatalogComplete : seriesCatalogComplete;
+        if (selected < 0 && complete) {
+            // Année mémorisée absente de ce catalogue : revenir à
+            // toutes les années plutôt qu'à une liste vide surprise.
+            setCurrentYear(CatalogFilter.YEAR_ALL);
         }
+        updateCatalogButtonLabels();
     }
 
     /** Charge une fois le catalogue complet borné de l'onglet courant. */
@@ -8097,6 +8723,12 @@ public class MainActivity extends Activity {
         loadedSeriesCategory = snapshot.seriesComplete ? "" : null;
         vodCatalogComplete = snapshot.vodComplete;
         seriesCatalogComplete = snapshot.seriesComplete;
+        // Direct cache complet seulement si sa section a été
+        // validée à l'écriture (meta atomique) et non vide :
+        // condition des groupes HD automatiques sur cache.
+        liveCatalogComplete = snapshot.sectionOk[
+                CatalogCacheCodec.SECTION_DIRECT]
+                && !snapshot.live.isEmpty();
         catalogFromCache = true;
         // Index construit hors fil principal par l'appelant
         // (1.6.12 : 30 000+ clés SHA ne gèlent plus le démarrage
@@ -8581,6 +9213,9 @@ public class MainActivity extends Activity {
         channelByKey.clear();
         epgGeneration.incrementAndGet();
         epg = null;
+        liveCatalogComplete = false;
+        resetEpgState(active == null ? "" : active.id,
+                "bascule-source");
         category = "";
         query = "";
         if (searchField != null) searchField.setText("");
@@ -8808,6 +9443,12 @@ public class MainActivity extends Activity {
             refreshCategories();
             updateCatalogControls();
             refreshList();
+            // 1.6.43 : catalogue en mémoire sans EPG (ex.
+            // retour lecteur, réouverture) = planifier le
+            // guide au lieu de repartir sans rien demander.
+            maybeAutoFavoriteGroups();
+            ensureEpgLoaded("catalogue-memoire", false,
+                    EpgLoadPolicy.INITIAL_DELAY_MS);
             return;
         }
         if (explicit || rescue) {
@@ -8875,7 +9516,10 @@ public class MainActivity extends Activity {
                 : loadGate.begin(hadCatalog);
         forceSectionRefresh = false;
         catalogFromCache = false;
-        pendingEpgLoad = null;
+        // Nouveau chargement même source : un EPG déjà chargé
+        // reste affiché jusqu'au nouveau catalogue ; absent/
+        // échec, l'état est conservé et replanifié à la fin
+        // (finishCatalogBlocking), jamais jeté ici.
         catalogProgress.reset();
         catalogProgress.begin(CatalogLoadProgress.DIRECT);
         for (int i = 0; i < CatalogLoadProgress.SECTIONS; i++) {
@@ -9623,11 +10267,19 @@ public class MainActivity extends Activity {
                                 System.currentTimeMillis();
                     }
                     epg = null;
+                    liveCatalogComplete = liveCompleteFinal
+                            && !applyLive.isEmpty();
                     // EPG après le catalogue complet seulement :
-                    // pas de concurrence avec Films/Séries/aperçu.
-                    pendingEpgLoad = () -> loadEpg(source, applyLive,
-                            applyVod, applyWarning,
-                            loadDiscoveredEpgUrl);
+                    // pas de concurrence avec Films/Séries/
+                    // aperçu. État réinitialisé pour cette
+                    // source, guide découvert mémorisé, puis
+                    // finishCatalogBlocking planifie (report
+                    // borné si aperçu/réseau/refroidissement).
+                    resetEpgState(source.id, "catalogue-reseau");
+                    epgDiscoveredUrl = loadDiscoveredEpgUrl
+                            == null ? "" : loadDiscoveredEpgUrl;
+                    rememberDiscoveredEpgUrl(source,
+                            epgDiscoveredUrl);
                     // Écran bloquant levé seulement ici, les trois
                     // sections terminées ou en échec signalé
                     // (Xtream parallèle 1.6.12, M3U/gratuite en une
@@ -12651,6 +13303,286 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, PlayerActivity.class));
     }
 
+
+    // ---- EPG fiable (1.6.43) : planification bornée ----
+
+    private void cancelScheduledEpg() {
+        if (epgScheduledTask != null) {
+            epgHandler.removeCallbacks(epgScheduledTask);
+            epgScheduledTask = null;
+        }
+    }
+
+    /** Réinitialise l'état EPG pour une source (bascule,
+     *  nouveau catalogue réseau) : report annulé, aucun
+     *  état hérité de l'ancienne source. */
+    private void resetEpgState(String sourceId, String reason) {
+        cancelScheduledEpg();
+        epgState = EpgLoadPolicy.ABSENT;
+        epgStateSourceId = sourceId == null ? "" : sourceId;
+        epgDeferAttempts = 0;
+        epgLoadInFlight = false;
+        epgDiscoveredUrl = "";
+        journalCatalog("epg etat=absent raison=" + reason);
+    }
+
+    private boolean epgLoadedForActive() {
+        return epg != null && !epg.isEmpty() && active != null
+                && active.id.equals(epgStateSourceId);
+    }
+
+    /** Libellé d'état guide pour titres/cellules vides. */
+    private String epgStatusLabel() {
+        if (epg != null && !epg.isEmpty()) return "";
+        return EpgLoadPolicy.stateLabel(epgState);
+    }
+
+    private String epgEmptyChannelLabel() {
+        String label = epgStatusLabel();
+        return label.isEmpty()
+                ? "Guide indisponible pour cette chaîne"
+                : label;
+    }
+
+    /**
+     * Planifie le chargement EPG si absent (ou échec sur
+     * demande explicite). Dédoublonné : déjà chargé, en
+     * cours ou planifié = rien. Appelé à la fin du
+     * catalogue (réseau ET cache seul), catalogue en
+     * mémoire, reprise premier plan, ouverture du guide.
+     */
+    private void ensureEpgLoaded(String reason,
+                                 boolean explicitRetry,
+                                 long delayMs) {
+        if (active == null || live.isEmpty()) return;
+        if (!active.id.equals(epgStateSourceId)) {
+            resetEpgState(active.id, "source");
+        }
+        if (epgLoadedForActive()) {
+            epgState = EpgLoadPolicy.LOADED;
+            return;
+        }
+        if (epgLoadInFlight || epgScheduledTask != null) return;
+        if (!EpgLoadPolicy.canSchedule(epgState, explicitRetry)) {
+            return;
+        }
+        scheduleEpgLoad(reason, delayMs);
+    }
+
+    private void scheduleEpgLoad(String reason, long delayMs) {
+        final Source source = active;
+        if (source == null) return;
+        cancelScheduledEpg();
+        epgState = EpgLoadPolicy.SCHEDULED;
+        epgStateSourceId = source.id;
+        journalCatalog("epg planifie raison=" + reason
+                + " delai_ms=" + Math.max(0L, delayMs)
+                + " tentative=" + epgDeferAttempts);
+        epgScheduledTask = () -> runScheduledEpg(source, reason);
+        epgHandler.postDelayed(epgScheduledTask,
+                Math.max(0L, delayMs));
+    }
+
+    /**
+     * Échéance EPG : si les conditions bloquent (arrière-
+     * plan, catalogue, réseau occupé, aperçu en lecture,
+     * refroidissement), REPLANIFIER avec backoff borné au
+     * lieu d'abandonner. Arrière-plan/pause ne consomme pas
+     * les tentatives. Après MAX_AUTO_ATTEMPTS reports :
+     * état échec visible, bouton Réessayer dans le guide.
+     * Jamais de requête pendant lecture/aperçu (1
+     * connexion) ni pendant le catalogue.
+     */
+    private void runScheduledEpg(Source source, String reason) {
+        epgScheduledTask = null;
+        if (active == null || !source.id.equals(active.id)) {
+            journalCatalog("epg annule raison=source-changee");
+            return;
+        }
+        if (epgLoadedForActive()) {
+            epgState = EpgLoadPolicy.LOADED;
+            return;
+        }
+        if (live.isEmpty()) {
+            epgState = EpgLoadPolicy.ABSENT;
+            return;
+        }
+        long cooldown = sessionCooldownRemainingMs(source);
+        String defer = EpgLoadPolicy.deferReason(
+                activityResumed, loadGate.isBlocking(),
+                loadGate.isBackground(),
+                networkLoadsInFlight.get() > 0,
+                previewPlayer != null && previewPlayer.isPlaying(),
+                cooldown);
+        if (!defer.isEmpty()) {
+            if ("arriere-plan".equals(defer)) {
+                journalCatalog("epg differe raison=arriere-plan"
+                        + " replanifie=oui");
+                scheduleEpgLoad("reprise", 60_000L);
+                return;
+            }
+            epgDeferAttempts++;
+            if (!EpgLoadPolicy.canAutoRetry(epgDeferAttempts)) {
+                epgState = EpgLoadPolicy.FAILED;
+                journalCatalog("epg echec"
+                        + " raison=reports-epuises derniere="
+                        + defer + " tentatives="
+                        + epgDeferAttempts);
+                refreshOpenGuideDialog();
+                return;
+            }
+            long delay = EpgLoadPolicy.deferDelayMs(
+                    epgDeferAttempts);
+            if ("refroidissement".equals(defer)) {
+                delay = Math.max(delay,
+                        Math.min(cooldown + 1_000L, 300_000L));
+            }
+            journalCatalog("epg differe raison=" + defer
+                    + " tentative=" + epgDeferAttempts
+                    + " prochain_ms=" + delay);
+            scheduleEpgLoad("report", delay);
+            return;
+        }
+        epgState = EpgLoadPolicy.LOADING;
+        epgLoadInFlight = true;
+        epgLastAttemptMs = System.currentTimeMillis();
+        journalCatalog("epg chargement raison=" + reason
+                + " direct=" + live.size());
+        final java.util.List<Channel> liveSnapshot =
+                new ArrayList<>(live);
+        final String discovered = epgDiscoveredUrl;
+        boolean started = executeEpgIo(() -> loadEpg(source,
+                liveSnapshot, new ArrayList<>(), "", discovered));
+        if (!started) {
+            epgLoadInFlight = false;
+            epgState = EpgLoadPolicy.FAILED;
+            journalCatalog("epg echec raison=fil-refuse");
+            refreshOpenGuideDialog();
+        }
+    }
+
+    /**
+     * Ouverture du guide : déclencher si absent, réessayer
+     * après échec (throttlé). Si l'aperçu joue, le couper :
+     * l'utilisateur demande le guide, le flux d'aperçu
+     * derrière le dialogue bloquerait l'EPG indéfiniment
+     * sur panneau à 1 connexion.
+     */
+    private void triggerEpgOnGuideOpen() {
+        if (active == null || live.isEmpty()) return;
+        if (!active.id.equals(epgStateSourceId)) {
+            resetEpgState(active.id, "source");
+        }
+        if (!EpgLoadPolicy.triggerOnGuideOpen(epgState,
+                epgLastAttemptMs, System.currentTimeMillis())) {
+            return;
+        }
+        if (epgState == EpgLoadPolicy.FAILED) {
+            epgDeferAttempts = 0;
+        }
+        if (previewPlayer != null && previewPlayer.isPlaying()) {
+            stopPreview();
+            journalCatalog("epg apercu-coupe raison=guide");
+        }
+        ensureEpgLoaded("ouverture-guide", true,
+                EpgLoadPolicy.GUIDE_DELAY_MS);
+    }
+
+    /** Bouton Réessayer du guide : repart de zéro, borné. */
+    private void retryEpgFromGuide() {
+        epgDeferAttempts = 0;
+        epgLastAttemptMs = 0L;
+        if (epgState == EpgLoadPolicy.FAILED
+                || epgState == EpgLoadPolicy.UNAVAILABLE) {
+            epgState = EpgLoadPolicy.ABSENT;
+        }
+        if (previewPlayer != null && previewPlayer.isPlaying()) {
+            stopPreview();
+        }
+        ensureEpgLoaded("guide-reessayer", true,
+                EpgLoadPolicy.GUIDE_DELAY_MS);
+        Toast.makeText(this, "Chargement du guide…",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Dialogue guide ouvert : rafraîchir à l'arrivée EPG. */
+    private void registerOpenGuideDialog(AlertDialog dialog,
+                                         String kind,
+                                         Channel channel) {
+        openGuideDialog = dialog;
+        openGuideKind = kind;
+        openGuideChannel = channel;
+        openGuideAwaitingEpg = epg == null || epg.isEmpty();
+        if (dialog != null) {
+            dialog.setOnDismissListener(d -> {
+                if (openGuideDialog == dialog) {
+                    openGuideDialog = null;
+                    openGuideKind = "";
+                    openGuideChannel = null;
+                    openGuideAwaitingEpg = false;
+                }
+            });
+        }
+    }
+
+    private void refreshOpenGuideDialog() {
+        if (!openGuideAwaitingEpg) return;
+        AlertDialog dialog = openGuideDialog;
+        if (dialog == null || !dialog.isShowing()) {
+            openGuideAwaitingEpg = false;
+            return;
+        }
+        openGuideAwaitingEpg = false;
+        String kind = openGuideKind;
+        Channel channel = openGuideChannel;
+        dialog.dismiss();
+        if ("grille".equals(kind)) {
+            showGuideGridDialog();
+        } else if ("maintenant".equals(kind)) {
+            showGuideNowNextDialog();
+        } else if ("chaine".equals(kind) && channel != null) {
+            showChannelGuide(channel);
+        }
+    }
+
+    /**
+     * Guide découvert dans l'en-tête M3U : le mémoriser
+     * dans le champ EPG de la source (chiffré au repos,
+     * comme les identifiants) s'il est vide, pour que la
+     * réouverture sur cache seul retrouve le guide sans
+     * re-télécharger la playlist. Jamais d'écrasement
+     * d'une adresse saisie par l'utilisateur, jamais
+     * journalisé.
+     */
+    private void rememberDiscoveredEpgUrl(Source source,
+                                          String discovered) {
+        if (source == null || store == null
+                || discovered == null) {
+            return;
+        }
+        String url = discovered.trim();
+        if (url.isEmpty() || url.length() > 4096
+                || !(url.startsWith("http://")
+                        || url.startsWith("https://"))) {
+            return;
+        }
+        if (source.epgUrl != null
+                && !source.epgUrl.trim().isEmpty()) {
+            return;
+        }
+        if ("xtream".equals(source.type)
+                || StalkerProtocol.TYPE.equals(source.type)) {
+            return;
+        }
+        source.epgUrl = url;
+        try {
+            store.saveSources(sources);
+            journalCatalog("epg guide-decouvert memorise=oui");
+        } catch (Throwable ignored) {
+            // Mémoire seule suffira pour cette session.
+        }
+    }
+
     /**
      * EPG best-effort, asynchrone séparé et non fatal
      * (1.6.25) : fil dédié basse priorité (epgIo), après le
@@ -12677,8 +13609,15 @@ public class MainActivity extends Activity {
                         loadWarning, discoveredEpgUrl);
                 return null;
             });
-        } catch (Throwable ignored) {
-            // EPG best-effort, jamais fatal.
+        } catch (Throwable t) {
+            // EPG best-effort, jamais fatal, mais état échec
+            // visible + Réessayer au lieu d'un silence.
+            final int generation = epgGeneration.get();
+            runOnUiThread(() -> applyEpg(generation, source,
+                    null, "Guide en échec ("
+                            + EpgLoadPolicy.errorType(t)
+                            + ") — Réessayer dans le guide.",
+                    EpgLoadPolicy.FAILED));
         }
     }
 
@@ -12687,9 +13626,19 @@ public class MainActivity extends Activity {
                          List<Channel> loadedVod, String loadWarning,
                          String discoveredEpgUrl) {
         if (loadGate.isBlocking()) {
-            // Un réessai Films/Séries a commencé : EPG après lui.
-            pendingEpgLoad = () -> loadEpg(source, loadedLive,
-                    loadedVod, loadWarning, discoveredEpgUrl);
+            // Un réessai Films/Séries a commencé entre la
+            // planification et l'exécution : replanifier
+            // borné, ne jamais perdre la demande.
+            runOnUiThread(() -> {
+                epgLoadInFlight = false;
+                if (active != null
+                        && source.id.equals(active.id)) {
+                    epgDeferAttempts++;
+                    scheduleEpgLoad("catalogue",
+                            EpgLoadPolicy.deferDelayMs(
+                                    epgDeferAttempts));
+                }
+            });
             return;
         }
         final int generation = epgGeneration.incrementAndGet();
@@ -12701,15 +13650,21 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> applyEpg(generation, source,
                         loaded.isEmpty() ? null : loaded,
                         loaded.isEmpty()
-                                ? "Guide des programmes indisponible "
-                                        + "— les chaînes restent "
-                                        + "utilisables."
-                                : null));
+                                ? "Guide non fourni par le "
+                                        + "portail — les chaînes "
+                                        + "restent utilisables."
+                                : null,
+                        loaded.isEmpty()
+                                ? EpgLoadPolicy.UNAVAILABLE
+                                : EpgLoadPolicy.LOADED));
             } catch (Throwable t) {
+                journalCatalog("epg echec type="
+                        + EpgLoadPolicy.errorType(t));
                 runOnUiThread(() -> applyEpg(generation, source,
-                        null, "Guide des programmes indisponible "
-                                + "— les chaînes restent "
-                                + "utilisables."));
+                        null, "Guide en échec ("
+                                + EpgLoadPolicy.errorType(t)
+                                + ") — Réessayer dans le guide.",
+                        EpgLoadPolicy.FAILED));
             }
             return;
         }
@@ -12732,7 +13687,18 @@ public class MainActivity extends Activity {
             // notamment pour la source gratuite fusionnée.
             epgUrl = discoveredEpgUrl.trim();
         }
-        if (epgUrl == null) return;
+        if (epgUrl == null) {
+            // Aucun guide déclaré (EPG désactivé, M3U sans
+            // x-tvg-url ni adresse saisie) : état honnête
+            // distinct de chargement/échec, pas de silence.
+            journalCatalog("epg indisponible"
+                    + " raison=aucun-guide-declare");
+            runOnUiThread(() -> applyEpg(generation, source,
+                    null, "Guide non fourni par la source — "
+                            + "les chaînes restent utilisables.",
+                    EpgLoadPolicy.UNAVAILABLE));
+            return;
+        }
 
         Set<String> wantedIds = new LinkedHashSet<>();
         // 1.6.41 guide TV : programmes passés + futurs bornés
@@ -12750,16 +13716,13 @@ public class MainActivity extends Activity {
             // Aucun tvg-id : le guide ne pourrait rien afficher,
             // inutile de télécharger un XMLTV potentiellement
             // énorme. Message discret, chaînes utilisables.
-            runOnUiThread(() -> {
-                if (generation == epgGeneration.get()
-                        && active != null
-                        && source.id.equals(active.id)) {
-                    statusView.setText("Guide des programmes "
-                            + "indisponible (aucun identifiant de "
-                            + "chaîne) — les chaînes restent "
-                            + "utilisables.");
-                }
-            });
+            journalCatalog("epg indisponible"
+                    + " raison=aucun-identifiant-chaine");
+            runOnUiThread(() -> applyEpg(generation, source,
+                    null, "Guide non fourni par la source "
+                            + "(aucun identifiant de chaîne) — "
+                            + "les chaînes restent utilisables.",
+                    EpgLoadPolicy.UNAVAILABLE));
             return;
         }
         // Cache mémoire : réouverture/actualisation même
@@ -12776,8 +13739,10 @@ public class MainActivity extends Activity {
         }
         if (cached != null && !cached.isEmpty()) {
             final Epg fromCache = cached;
+            journalCatalog("epg charge source=cache-memoire"
+                    + " chaines=" + fromCache.channelCount());
             runOnUiThread(() -> applyEpg(generation, source,
-                    fromCache, null));
+                    fromCache, null, EpgLoadPolicy.LOADED));
             return;
         }
         final long deadline = System.currentTimeMillis()
@@ -12805,12 +13770,23 @@ public class MainActivity extends Activity {
                         if (!snapshot.isEmpty()) {
                             runOnUiThread(() -> applyEpg(
                                     generation, source, snapshot,
-                                    null));
+                                    null, EpgLoadPolicy.LOADING));
                         }
                     });
             if (loadedEpg.cancelled
                     || generation != epgGeneration.get()) {
-                return; // source quittée : rien à appliquer
+                // Source quittée : rien à appliquer, mais ne
+                // pas laisser un état chargement fantôme.
+                runOnUiThread(() -> {
+                    if (active != null
+                            && source.id.equals(active.id)
+                            && epgState
+                                    == EpgLoadPolicy.LOADING) {
+                        epgLoadInFlight = false;
+                        epgState = EpgLoadPolicy.ABSENT;
+                    }
+                });
+                return;
             }
             if (!loadedEpg.isEmpty()) {
                 synchronized (this) {
@@ -12820,15 +13796,24 @@ public class MainActivity extends Activity {
                 }
             }
             String note = loadedEpg.isEmpty()
-                    ? "Guide des programmes indisponible — les "
-                            + "chaînes restent utilisables."
+                    ? "Guide téléchargé mais aucun programme "
+                            + "pour tes chaînes — les chaînes "
+                            + "restent utilisables."
                     : loadedEpg.truncated
                             ? "Guide des programmes partiel "
                                     + "(très volumineux) — les "
                                     + "chaînes restent utilisables."
                             : null;
+            journalCatalog("epg charge chaines="
+                    + loadedEpg.channelCount()
+                    + " programmes-scannes=" + loadedEpg.scanned
+                    + " tronque=" + (loadedEpg.truncated
+                            ? "oui" : "non"));
             runOnUiThread(() -> applyEpg(generation, source,
-                    loadedEpg.isEmpty() ? null : loadedEpg, note));
+                    loadedEpg.isEmpty() ? null : loadedEpg, note,
+                    loadedEpg.isEmpty()
+                            ? EpgLoadPolicy.UNAVAILABLE
+                            : EpgLoadPolicy.LOADED));
         } catch (Throwable t) {
             // Réseau, délai, volume, mémoire… : jamais fatal.
             // Un partiel déjà reçu reste affiché.
@@ -12840,15 +13825,22 @@ public class MainActivity extends Activity {
                     epgCacheValue = partial;
                     epgCacheAtMs = System.currentTimeMillis();
                 }
+                journalCatalog("epg partiel chaines="
+                        + partial.channelCount() + " type="
+                        + EpgLoadPolicy.errorType(t));
                 runOnUiThread(() -> applyEpg(generation, source,
                         partial, "Guide des programmes partiel — "
                                 + "les chaînes restent "
-                                + "utilisables."));
+                                + "utilisables.",
+                        EpgLoadPolicy.LOADED));
             } else {
+                journalCatalog("epg echec type="
+                        + EpgLoadPolicy.errorType(t));
                 runOnUiThread(() -> applyEpg(generation, source,
-                        null, "Guide des programmes indisponible "
-                                + "— les chaînes restent "
-                                + "utilisables."));
+                        null, "Guide en échec ("
+                                + EpgLoadPolicy.errorType(t)
+                                + ") — Réessayer dans le guide.",
+                        EpgLoadPolicy.FAILED));
             }
         }
     }
@@ -12881,23 +13873,43 @@ public class MainActivity extends Activity {
      * discret seulement, liste inchangée).
      */
     private void applyEpg(int generation, Source source,
-                          Epg value, String note) {
+                          Epg value, String note, int state) {
         if (generation != epgGeneration.get() || active == null
-                || !source.id.equals(active.id)
-                || loadGate.isBlocking()) {
+                || !source.id.equals(active.id)) {
             return;
+        }
+        epgState = state;
+        epgStateSourceId = source.id;
+        epgLoadInFlight = state == EpgLoadPolicy.LOADING;
+        if (state == EpgLoadPolicy.LOADED) {
+            epgDeferAttempts = 0;
         }
         if (value != null) {
             epg = value;
-            if (adapter != null) adapter.notifyDataSetChanged();
-            if (previewChannel != null && previewStatus != null) {
-                showPreviewInfo(previewChannel,
-                        String.valueOf(previewStatus.getText()));
+            // Pendant un catalogue bloquant, garder la valeur
+            // et l'état sans churn UI derrière l'overlay.
+            if (!loadGate.isBlocking()) {
+                if (adapter != null) {
+                    adapter.notifyDataSetChanged();
+                }
+                if (previewChannel != null
+                        && previewStatus != null) {
+                    showPreviewInfo(previewChannel,
+                            String.valueOf(
+                                    previewStatus.getText()));
+                }
             }
         }
         if (note != null && statusView != null) {
             statusView.setText(note);
             syncPhoneStatusVisibility();
+        }
+        // Guide ouvert en attente : le mettre à jour dès
+        // l'arrivée (partiel compris) ou l'état terminal.
+        if (value != null
+                || state == EpgLoadPolicy.FAILED
+                || state == EpgLoadPolicy.UNAVAILABLE) {
+            refreshOpenGuideDialog();
         }
     }
 
@@ -14830,28 +15842,15 @@ public class MainActivity extends Activity {
     }
 
     private void applyCategoryItems(List<String> items) {
-        updatingCategorySpinner = true;
-        try {
-            if (items != appliedCategoryItems) {
-                categorySpinner.setAdapter(makeSpinnerAdapter(
-                        items,
-                        () -> categorySpinner.getSelectedItemPosition()));
-                appliedCategoryItems = items;
-            }
-            // Catégorie courante préservée (ex. arrivée d'une
-            // page Internet Archive) ; bascule d'onglet/source
-            // = category "" déjà remise à zéro par l'appelant.
-            // Catégorie masquée/disparue : retour à Toutes.
-            int selected = category.isEmpty()
-                    ? 0 : items.indexOf(category);
-            if (selected < 0) {
-                category = "";
-                selected = 0;
-            }
-            categorySpinner.setSelection(Math.max(0, selected));
-        } finally {
-            updatingCategorySpinner = false;
+        appliedCategoryItems = items;
+        // Catégorie courante préservée (ex. arrivée d'une
+        // page Internet Archive) ; bascule d'onglet/source
+        // = category "" déjà remise à zéro par l'appelant.
+        // Catégorie masquée/disparue : retour à Toutes.
+        if (!category.isEmpty() && !items.contains(category)) {
+            category = "";
         }
+        updateCatalogButtonLabels();
     }
 
     private void refreshList() {
@@ -15646,8 +16645,10 @@ public class MainActivity extends Activity {
         if (playerLaunchInFlight) return;
         playerLaunchInFlight = true;
         if (longIdlePending) handoff = false;
-        Toast.makeText(this, "Ouverture de " + chosen.name + "…",
-                Toast.LENGTH_SHORT).show();
+        // Pas de Toast « Ouverture de … » (1.6.43) : pastille
+        // système restée bloquée à l'écran sur boîtier alors
+        // que image+son jouaient ; l'overlay du lecteur
+        // affiche déjà le nom de la chaîne.
         PlaylistHolder.parentChannel = null;
         if (pos >= 0 && pos < displayed.size()
                 && displayed.get(pos).key().equals(chosen.key())) {
@@ -15662,8 +16663,15 @@ public class MainActivity extends Activity {
                     java.util.Collections.singletonList(chosen));
             PlaylistHolder.index = 0;
         }
-        store.addRecent(chosen);
-        recordZap(chosen);
+        // Écritures récents/historique différées après le
+        // lancement : aucune écriture chiffrée synchrone sur
+        // le fil principal pendant l'ouverture (1.6.43).
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (store != null) {
+                store.addRecent(chosen);
+                recordZap(chosen);
+            }
+        }, 800L);
         if (handoff) {
             cancelPendingPreview();
             if (previewListener != null) {
@@ -15764,8 +16772,8 @@ public class MainActivity extends Activity {
             b.setPadding(dp(6), compactCatalog ? dp(2) : dp(8),
                     dp(6), compactCatalog ? dp(2) : dp(8));
         }
-        if (categorySpinner != null) {
-            categorySpinner.setLayoutParams(new LinearLayout.LayoutParams(
+        if (categoryButton != null) {
+            categoryButton.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, controlH));
         }
         if (heroLayout != null) {

@@ -703,7 +703,7 @@ public final class StalkerProtocol {
                 }
             }
             if (!programmes.isEmpty()) {
-                out.put(e.getKey(), programmes);
+                out.put(e.getKey().trim(), programmes);
             }
         }
         return out;

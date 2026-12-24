@@ -1444,7 +1444,9 @@ public final class XtreamClient {
                             logo = nextStringLenient(reader, MAX_LOGO_CHARS);
                             break;
                         case "epg_channel_id":
-                            tvgId = nextStringLenient(reader, MAX_ID_CHARS);
+                            // Espaces parasites : le guide
+                            // compare après trim des deux côtés.
+                            tvgId = nextStringLenient(reader, MAX_ID_CHARS).trim();
                             break;
                         case "category_id":
                         case "category_ids":

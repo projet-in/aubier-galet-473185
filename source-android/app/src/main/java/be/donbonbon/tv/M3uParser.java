@@ -39,7 +39,11 @@ public final class M3uParser {
     private static final int MAX_GROUP_CHARS = 200;
     private static final int MAX_TVG_ID_CHARS = 200;
 
-    private static final Pattern ATTR = Pattern.compile("([A-Za-z0-9_-]+)=\"([^\"]*)\"");
+    // Attributs M3U : espaces autour du « = » et guillemets
+    // simples acceptés (variantes réelles de playlists) ;
+    // groupe 2 = valeur double guillemet, groupe 3 = simple.
+    private static final Pattern ATTR = Pattern.compile(
+            "([A-Za-z0-9_-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
 
     private M3uParser() {}
 
@@ -105,7 +109,7 @@ public final class M3uParser {
                     String k = m.group(1).toLowerCase(Locale.ROOT);
                     if ((k.equals("x-tvg-url") || k.equals("url-tvg")
                             || k.equals("tvg-url")) && result.epgUrl.isEmpty()) {
-                        String v = m.group(2).trim();
+                        String v = attrValue(m).trim();
                         int comma = v.indexOf(',');
                         if (comma >= 0) v = v.substring(0, comma).trim();
                         result.epgUrl = cap(v, MAX_URL_CHARS);
@@ -125,13 +129,16 @@ public final class M3uParser {
                 Matcher m = ATTR.matcher(line);
                 while (m.find()) {
                     String k = m.group(1).toLowerCase(Locale.ROOT);
-                    String v = m.group(2);
+                    String v = attrValue(m);
                     if (k.equals("tvg-logo") || k.equals("logo")) {
                         pendingLogo = cap(v, MAX_LOGO_CHARS);
                     } else if (k.equals("group-title")) {
                         pendingGroup = cap(v, MAX_GROUP_CHARS);
                     } else if (k.equals("tvg-id")) {
-                        pendingTvgId = cap(v, MAX_TVG_ID_CHARS);
+                        // Espaces parasites fréquents : le guide
+                        // XMLTV compare après trim des deux côtés.
+                        pendingTvgId = cap(v.trim(),
+                                MAX_TVG_ID_CHARS);
                     } else if (k.equals("tvg-name")) {
                         tvgName = cap(v, MAX_NAME_CHARS);
                     } else if (k.equals("catchup")) {
@@ -237,6 +244,13 @@ public final class M3uParser {
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    /** Valeur d'attribut, guillemets doubles ou simples. */
+    private static String attrValue(Matcher m) {
+        String v = m.group(2);
+        if (v == null) v = m.group(3);
+        return v == null ? "" : v;
     }
 
     private static String cap(String s, int max) {

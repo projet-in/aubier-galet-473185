@@ -21,11 +21,14 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
+import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
@@ -109,11 +112,31 @@ public class PlayerActivity extends Activity {
     private final Runnable watchdogTick = new Runnable() {
         @Override
         public void run() {
+            lastUiHeartbeatMs = System.currentTimeMillis();
+            if (player != null && (player.isPlaying()
+                    || surfaceTracker.hasFirstFrame())) {
+                uiWatchdogArmed = true;
+            }
             observeWatchdog();
             watchdogHandler.postDelayed(this,
                     PlayerWatchdog.TICK_MS);
         }
     };
+    // Surface/overlay (1.6.43) : first-frame suivi, état
+    // piste vidéo, récupération bornée sans 2e connexion.
+    private final VideoSurfacePolicy.Tracker surfaceTracker =
+            new VideoSurfacePolicy.Tracker();
+    private VideoSurfacePolicy.VideoState videoState =
+            VideoSurfacePolicy.VideoState.UNKNOWN;
+    private String videoCodecLabel = "";
+    private boolean keepSurfacePhaseOnNextPlay;
+    // Watchdog UI (1.6.43) : heartbeat fil principal
+    // surveillé depuis un fil séparé (un Handler principal
+    // ne détecte pas son propre blocage).
+    private volatile long lastUiHeartbeatMs;
+    private volatile boolean uiWatchdogArmed;
+    private volatile boolean uiWatchdogStopped;
+    private volatile boolean uiWatchdogRecovered;
     private long powerDownMs = 0;
     private boolean powerLongHandled = false;
     private TextView seekIndicator;
@@ -409,6 +432,37 @@ public class PlayerActivity extends Activity {
         watchdog.reset();
         watchdogHandler.postDelayed(watchdogTick,
                 PlayerWatchdog.TICK_MS);
+        lastUiHeartbeatMs = System.currentTimeMillis();
+        Thread uiWatchdog = new Thread(() -> {
+            while (!uiWatchdogStopped) {
+                try {
+                    Thread.sleep(2_000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (UiWatchdogPolicy.shouldRecover(
+                        System.currentTimeMillis(),
+                        lastUiHeartbeatMs, uiWatchdogArmed,
+                        uiWatchdogRecovered)) {
+                    uiWatchdogRecovered = true;
+                    android.util.Log.w("DonbonbonPlayer",
+                            "fil principal fige en lecture:"
+                                    + " retour liste watchdog UI");
+                    // Rendre la main sans redémarrer le
+                    // boîtier : fermeture du lecteur depuis
+                    // le fil watchdog (le fil principal ne
+                    // répond plus, poster dessus ne sert à
+                    // rien). Retour à la liste propre.
+                    try {
+                        finish();
+                    } catch (Throwable ignored) {
+                    }
+                    return;
+                }
+            }
+        }, "donbonbon-ui-watchdog");
+        uiWatchdog.setDaemon(true);
+        uiWatchdog.start();
         try {
             if (!adoptPreviewPlayer()) {
                 initPlayer();
@@ -512,6 +566,9 @@ public class PlayerActivity extends Activity {
             return false;
         }
         player = handoff;
+        surfaceTracker.resetForNewStream(
+                System.currentTimeMillis());
+        videoState = VideoSurfacePolicy.VideoState.UNKNOWN;
         titleView.setText(current.name);
         updateSubtitleButton();
         updateSeekButtons();
@@ -548,8 +605,18 @@ public class PlayerActivity extends Activity {
                     // Lecture démarrée : estompage dans ~6 s.
                     showTopBar(false);
                 } else if (state == Player.STATE_BUFFERING) {
-                    loadingLayout.setVisibility(View.VISIBLE);
-                    // Chargement pertinent : barre maintenue.
+                    // 1.6.43 : jamais d'overlay plein écran
+                    // par-dessus une image déjà rendue, ni
+                    // quand audio/position avancent encore
+                    // (rebuffering) : c'était l'écran
+                    // d'ouverture bloqué avec le son.
+                    if (!surfaceTracker.hasFirstFrame()
+                            && !surfaceTracker.advancingRecently(
+                                    System.currentTimeMillis())) {
+                        loadingLayout.setVisibility(View.VISIBLE);
+                    } else {
+                        loadingLayout.setVisibility(View.GONE);
+                    }
                     showTopBar(false);
                 } else if (state == Player.STATE_ENDED) {
                     showTopBar(false);
@@ -561,13 +628,36 @@ public class PlayerActivity extends Activity {
             }
 
             @Override
+            public void onRenderedFirstFrame() {
+                surfaceTracker.onFirstFrame();
+                loadingLayout.setVisibility(View.GONE);
+            }
+
+            @Override
+            public void onVideoSizeChanged(VideoSize videoSize) {
+                if (videoSize != null && videoSize.width > 0
+                        && videoSize.height > 0
+                        && videoState
+                                == VideoSurfacePolicy.VideoState.UNKNOWN) {
+                    videoState = VideoSurfacePolicy.VideoState
+                            .PRESENT_SUPPORTED;
+                }
+            }
+
+            @Override
             public void onIsPlayingChanged(boolean isPlaying) {
+                if (isPlaying) {
+                    // Audio présent = flux actif : l'overlay
+                    // d'ouverture ne doit pas rester.
+                    loadingLayout.setVisibility(View.GONE);
+                }
                 // Pause : barre visible ; reprise : re-masquage ~6 s.
                 showTopBar(false);
             }
 
             @Override
             public void onTracksChanged(Tracks tracks) {
+                updateVideoTrackState(tracks);
                 // Sélection piste audio FR/principale, pas commentaire ;
                 // journal sanitisé codec/piste (PlayerAudio).
                 lastTracks = tracks;
@@ -649,6 +739,115 @@ public class PlayerActivity extends Activity {
                         + " (" + error.getErrorCodeName() + ")");
             }
         });
+    }
+
+    /** État piste vidéo (présente/supportée/absente) pour
+     *  la politique surface ; codec sanitisé (mime seul). */
+    private void updateVideoTrackState(Tracks tracks) {
+        try {
+            boolean present = false;
+            boolean supported = false;
+            String codec = "";
+            if (tracks != null) {
+                for (Tracks.Group group : tracks.getGroups()) {
+                    if (group.getType() != C.TRACK_TYPE_VIDEO) {
+                        continue;
+                    }
+                    for (int i = 0; i < group.length; i++) {
+                        present = true;
+                        if (group.isTrackSupported(i)) {
+                            supported = true;
+                        }
+                        Format f = group.getTrackFormat(i);
+                        if (f != null && f.sampleMimeType != null) {
+                            codec = f.sampleMimeType;
+                        }
+                    }
+                }
+            }
+            videoCodecLabel = codec;
+            videoState = !present
+                    ? VideoSurfacePolicy.VideoState.ABSENT
+                    : supported
+                    ? VideoSurfacePolicy.VideoState.PRESENT_SUPPORTED
+                    : VideoSurfacePolicy.VideoState.PRESENT_UNSUPPORTED;
+        } catch (Throwable ignored) {
+            videoState = VideoSurfacePolicy.VideoState.UNKNOWN;
+        }
+    }
+
+    /** Réattache la surface sans recharger le flux :
+     *  aucune nouvelle connexion fournisseur. */
+    private void reattachVideoSurface() {
+        if (playerView == null || player == null) return;
+        android.util.Log.w("DonbonbonPlayer",
+                "surface reattachee (audio actif, pas d'image)");
+        loadingLayout.setVisibility(View.GONE);
+        try {
+            playerView.setPlayer(null);
+            playerView.post(() -> {
+                if (player != null && playerView != null) {
+                    playerView.setPlayer(player);
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Politique surface observée au tick watchdog. */
+    private boolean observeVideoSurface() {
+        if (player == null || errorLayout == null
+                || errorLayout.getVisibility() == View.VISIBLE) {
+            return false;
+        }
+        VideoSurfacePolicy.Action action = surfaceTracker.observe(
+                System.currentTimeMillis(), player.isPlaying(),
+                Math.max(0, player.getCurrentPosition()),
+                videoState);
+        switch (action) {
+            case HIDE_OVERLAY_REATTACH:
+                reattachVideoSurface();
+                return true;
+            case HIDE_OVERLAY_AUDIO_ONLY:
+                loadingLayout.setVisibility(View.GONE);
+                Toast.makeText(this,
+                        "Flux audio seul : pas de piste vidéo"
+                                + " dans ce flux.",
+                        Toast.LENGTH_LONG).show();
+                return true;
+            case RELAUNCH_SAME:
+                android.util.Log.w("DonbonbonPlayer",
+                        "surface: relance meme flux bornee");
+                surfaceTracker.noteRelaunched(
+                        System.currentTimeMillis());
+                keepSurfacePhaseOnNextPlay = true;
+                relaunchCurrentStream1642();
+                return true;
+            case SHOW_VIDEO_ERROR:
+                loadingLayout.setVisibility(View.GONE);
+                showError(videoState
+                        == VideoSurfacePolicy.VideoState
+                                .PRESENT_UNSUPPORTED
+                        ? "Image non décodable sur ce boîtier"
+                                + (videoCodecLabel.isEmpty() ? ""
+                                        : " (codec vidéo "
+                                                + videoCodecLabel
+                                                + ")")
+                                + " : le son joue mais la vidéo"
+                                + " ne peut pas être affichée."
+                                + " Réessaie, passe à la chaîne"
+                                + " suivante ou reviens à la liste."
+                        : "Le son joue mais l'image ne"
+                                + " s'affiche pas sur ce boîtier,"
+                                + " malgré la réattache de la"
+                                + " surface et une relance du"
+                                + " flux. Réessaie, passe à la"
+                                + " chaîne suivante ou reviens à"
+                                + " la liste.");
+                return true;
+            default:
+                return false;
+        }
     }
 
     private String friendlyPlaybackError(PlaybackException error) {
@@ -809,6 +1008,14 @@ public class PlayerActivity extends Activity {
         }
         audioWarned = false;
         manualSubtitleOverride = null;
+        if (keepSurfacePhaseOnNextPlay) {
+            keepSurfacePhaseOnNextPlay = false;
+        } else {
+            surfaceTracker.resetForNewStream(
+                    System.currentTimeMillis());
+            videoState = VideoSurfacePolicy.VideoState.UNKNOWN;
+            videoCodecLabel = "";
+        }
         currentPlayUrl = url;
         lastStreamStartMs = System.currentTimeMillis();
         // Fermeture propre de l'ancien flux AVANT le nouveau
@@ -1422,6 +1629,53 @@ public class PlayerActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int eventCode = event.getKeyCode();
+        // Retour toujours fonctionnel (1.6.43), avant la vue
+        // au focus / contrôleur PlayerView / overlay : en
+        // chargement, erreur ou image absente, Retour =
+        // retour liste immédiat ; sinon comportement barre
+        // existant. Dialogue ouvert : il garde son Retour.
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && (eventCode == KeyEvent.KEYCODE_BACK
+                        || eventCode == KeyEvent.KEYCODE_ESCAPE)
+                && !dialogOpen) {
+            boolean loadingVisible = loadingLayout != null
+                    && loadingLayout.getVisibility()
+                            == View.VISIBLE;
+            boolean errorVisible = errorLayout != null
+                    && errorLayout.getVisibility()
+                            == View.VISIBLE;
+            if (loadingVisible || errorVisible
+                    || !surfaceTracker.hasFirstFrame()) {
+                finish();
+                return true;
+            }
+            onBackPressed();
+            return true;
+        }
+        // Chaîne +/- et Menu aussi en tête : jamais avalés
+        // par le contrôleur/focus quand l'image est absente.
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && !dialogOpen) {
+            if (eventCode == KeyEvent.KEYCODE_CHANNEL_UP
+                    && RemoteKeys.channelZapDelta(eventCode) == 1) {
+                zap(1);
+                return true;
+            }
+            if (eventCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+                    && RemoteKeys.channelZapDelta(eventCode) == -1) {
+                zap(-1);
+                return true;
+            }
+            if (event.getRepeatCount() == 0
+                    && (eventCode == KeyEvent.KEYCODE_MENU
+                            || eventCode
+                                    == KeyEvent.KEYCODE_SETTINGS
+                            || eventCode
+                                    == KeyEvent.KEYCODE_BUTTON_MODE)) {
+                showPlayerMenuDialog();
+                return true;
+            }
+        }
         // Appui long alimentation (1.6.42), si le système
         // l'expose : menu arrêt/redémarrage de l'APP.
         // Android interdit d'éteindre le boîtier depuis une
@@ -1520,16 +1774,16 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // Touche sous-titres télécommande (Captions), Films/Séries.
-        if (keyCode == KeyEvent.KEYCODE_CAPTIONS
-                && isSubtitleContent()) {
-            showSubtitlesDialog();
-            return true;
-        }
         // Touche favori télécommande (1.6.42 : codes larges
         // documentés + code appris, voir RemoteKeys).
         if (isFavoriteKey1642(keyCode)) {
             toggleFavorite();
+            return true;
+        }
+        // Touche sous-titres télécommande (Captions), Films/Séries.
+        if (keyCode == KeyEvent.KEYCODE_CAPTIONS
+                && isSubtitleContent()) {
+            showSubtitlesDialog();
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_MENU
@@ -1659,6 +1913,10 @@ public class PlayerActivity extends Activity {
                         + "une fois.", true);
                 return;
             }
+            // Son/position avancent sans image : récupération
+            // surface bornée avant le watchdog classique
+            // (qui voyait READY + position = sain).
+            if (observeVideoSurface()) return;
             Channel c = channels.get(index);
             String fallback = FluidityPolicy.fallbackUrl(c);
             boolean fallbackAvailable = !triedAlt
@@ -1870,6 +2128,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiWatchdogStopped = true;
         zapGeneration++;
         if (pendingZap != null) {
             zapHandler.removeCallbacks(pendingZap);

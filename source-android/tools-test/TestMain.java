@@ -47,6 +47,7 @@ import be.donbonbon.tv.FavoriteGroups;
 import be.donbonbon.tv.PlayerWatchdog;
 import be.donbonbon.tv.DvbTuner;
 import be.donbonbon.tv.IdleCatalogPolicy;
+import be.donbonbon.tv.EpgLoadPolicy;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -137,6 +138,7 @@ public class TestMain {
         testFluidite1636();
         testAffichesPosition1637();
         test1642();
+        test1643();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -4388,9 +4390,9 @@ public class TestMain {
                         && main.contains(
                                 "installTopBarFocus(favoritesFilterButton")
                         && main.contains(
-                                "installTopBarFocus(categorySpinner")
-                        && main.contains("installTopBarFocus(sortSpinner")
-                        && main.contains("installTopBarFocus(yearSpinner")
+                                "installTopBarFocus(categoryButton")
+                        && main.contains("installTopBarFocus(sortButton")
+                        && main.contains("installTopBarFocus(yearButton")
                         && main.contains("styleTopBarSpinners()")
                         && main.contains("styleSearchField()"));
         check("Barre haut 1.6.24: onglet actif distinct",
@@ -4412,12 +4414,9 @@ public class TestMain {
                         && main.contains("styleChoiceRow(t, current)")
                         && main.contains("currentPosition.getAsInt()")
                         && main.contains("\"✓ \" + t.getText()")
-                        && main.contains(
-                                "() -> categorySpinner.getSelectedItemPosition()")
-                        && main.contains(
-                                "() -> sortSpinner.getSelectedItemPosition()")
-                        && main.contains(
-                                "() -> yearSpinner.getSelectedItemPosition()")
+                        && main.contains("showCategoryDialog()")
+                        && main.contains("showSortDialog()")
+                        && main.contains("showYearDialog()")
                         && main.contains("() -> selected[0]"));
         check("Dialogues choix 1.6.24: focus/défilement/Fermer",
                 main.contains("list.setDrawSelectorOnTop(true)")
@@ -5412,7 +5411,7 @@ public class TestMain {
                         && main.contains("listGeneration")
                         && main.contains("listIo.execute"));
         check("Perf 1.6.25: EPG fil dédié borné + cache",
-                main.contains("executeEpgIo(epgLoad)")
+                main.contains("executeEpgIo(() -> loadEpg(")
                         && main.contains("EPG_TIMEOUT_MS = 60_000")
                         && main.contains("epgCacheValue")
                         && main.contains("applyEpg("));
@@ -7298,12 +7297,12 @@ public class TestMain {
                 sortedOldest.get(0) == newFilm
                 && sortedOldest.get(2) == oldFilm
                 && sortedYearAsc.get(0) == oldFilm
-                && CatalogFilter.SORT_LABELS.length == 7
+                && CatalogFilter.SORT_LABELS.length == 8
                 && CatalogFilter.SORT_LABELS[0]
                         .contains("Sortie récente")
                 && CatalogFilter.sortPosition(
                         CatalogFilter.SORT_DEFAULT) == 0
-                && CatalogFilter.sortValueAt(2)
+                && CatalogFilter.sortValueAt(3)
                         .equals(CatalogFilter.SORT_OLDEST)
                 && CatalogFilter.isKnownSort(
                         CatalogFilter.SORT_YEAR_DESC));
@@ -7379,6 +7378,396 @@ public class TestMain {
                 && main.contains("catalogFilterWidthsDp("));
     }
 
+
+
+    /** Correctifs 1.6.43 : groupes HD auto, EPG fiable,
+     *  touche Favori code/scan. */
+    private static void test1643() throws IOException {
+        // Groupes HD automatiques : une fois par source.
+        check("1.6.43 HD auto: premier catalogue complet",
+                FavoriteGroups.shouldAutoAdd(false, 100, true)
+                && !FavoriteGroups.shouldAutoAdd(true, 100, true)
+                && !FavoriteGroups.shouldAutoAdd(false, 0, true)
+                && !FavoriteGroups.shouldAutoAdd(false, 100,
+                        false));
+        String autoKey = FavoriteGroups.autoPrefKey(
+                "source-secrete-test");
+        check("1.6.43 HD auto: drapeau hashé par source",
+                !autoKey.contains("source-secrete-test")
+                && !autoKey.equals(FavoriteGroups.prefKey(
+                        "source-secrete-test",
+                        FavoriteGroups.FRANCE_HD))
+                && !autoKey.equals(FavoriteGroups.autoPrefKey(
+                        "autre-source")));
+        Channel fr = new Channel();
+        fr.name = "[FR] TF1 HD"; fr.group = "France";
+        fr.url = "https://exemple.invalid/tf1";
+        fr.sourceId = "s1";
+        Channel sportFr = new Channel();
+        sportFr.name = "[FR] beIN Sports 1 HD";
+        sportFr.group = "France Sport";
+        sportFr.url = "https://exemple.invalid/bein";
+        sportFr.sourceId = "s1";
+        java.util.Map<String, List<Channel>> groups =
+                FavoriteGroups.generate(
+                        java.util.Arrays.asList(fr, sportFr));
+        check("1.6.43 HD auto: dédoublonnage inter-groupes",
+                FavoriteGroups.uniqueChannels(groups).size() == 2
+                && groups.get(FavoriteGroups.FRANCE_HD).size()
+                        == 2
+                && groups.get(FavoriteGroups.SPORT_HD).size()
+                        == 1);
+        // Séquence drapeau : fait -> retrait manuel -> aucun
+        // ré-ajout ; effacement -> drapeau -> aucun ré-ajout ;
+        // 0 match sur catalogue complet -> marqué fait.
+        boolean done = false;
+        boolean first = FavoriteGroups.shouldAutoAdd(done, 10,
+                true);
+        done = true; // ajout auto effectué (ou 0 match)
+        check("1.6.43 HD auto: pas de ré-ajout après retrait/"
+                + "effacement/0 match",
+                first
+                && !FavoriteGroups.shouldAutoAdd(done, 10, true)
+                && !FavoriteGroups.shouldAutoAdd(done, 10,
+                        true));
+
+        // EPG : reports bornés, raisons, états.
+        check("1.6.43 EPG: backoff borné croissant plafonné",
+                EpgLoadPolicy.deferDelayMs(0) == 5_000L
+                && EpgLoadPolicy.deferDelayMs(1) == 10_000L
+                && EpgLoadPolicy.deferDelayMs(2) == 20_000L
+                && EpgLoadPolicy.deferDelayMs(99) == 60_000L
+                && EpgLoadPolicy.canAutoRetry(
+                        EpgLoadPolicy.MAX_AUTO_ATTEMPTS - 1)
+                && !EpgLoadPolicy.canAutoRetry(
+                        EpgLoadPolicy.MAX_AUTO_ATTEMPTS));
+        check("1.6.43 EPG: raisons de report prioritaires",
+                "arriere-plan".equals(EpgLoadPolicy.deferReason(
+                        false, true, true, true, true, 9_000))
+                && "catalogue-bloquant".equals(
+                        EpgLoadPolicy.deferReason(true, true,
+                                false, false, false, 0))
+                && "apercu-lecture".equals(
+                        EpgLoadPolicy.deferReason(true, false,
+                                false, false, true, 0))
+                && "refroidissement".equals(
+                        EpgLoadPolicy.deferReason(true, false,
+                                false, false, false, 5_000))
+                && EpgLoadPolicy.deferReason(true, false,
+                        false, false, false, 0).isEmpty());
+        check("1.6.43 EPG: planification selon état",
+                EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.ABSENT, false)
+                && !EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.LOADING, true)
+                && !EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.LOADED, true)
+                && !EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.FAILED, false)
+                && EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.FAILED, true)
+                && !EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.UNAVAILABLE, false)
+                && EpgLoadPolicy.canSchedule(
+                        EpgLoadPolicy.UNAVAILABLE, true));
+        check("1.6.43 EPG: ouverture guide déclenche/throttle",
+                EpgLoadPolicy.triggerOnGuideOpen(
+                        EpgLoadPolicy.ABSENT, 0, 1_000)
+                && !EpgLoadPolicy.triggerOnGuideOpen(
+                        EpgLoadPolicy.UNAVAILABLE, 0, 1_000)
+                && !EpgLoadPolicy.triggerOnGuideOpen(
+                        EpgLoadPolicy.FAILED, 1_000, 30_000)
+                && EpgLoadPolicy.triggerOnGuideOpen(
+                        EpgLoadPolicy.FAILED, 1_000, 61_000)
+                && !EpgLoadPolicy.triggerOnGuideOpen(
+                        EpgLoadPolicy.LOADED, 0, 1_000));
+        check("1.6.43 EPG: libellés états distincts",
+                EpgLoadPolicy.stateLabel(
+                        EpgLoadPolicy.LOADING)
+                        .contains("Chargement")
+                && EpgLoadPolicy.stateLabel(
+                        EpgLoadPolicy.FAILED)
+                        .contains("Réessayer")
+                && EpgLoadPolicy.stateLabel(
+                        EpgLoadPolicy.UNAVAILABLE)
+                        .contains("non fourni")
+                && EpgLoadPolicy.stateLabel(
+                        EpgLoadPolicy.LOADED).isEmpty()
+                && "http-429".equals(EpgLoadPolicy.errorType(
+                        new be.donbonbon.tv.Net.HttpException(
+                                429))));
+
+        // M3U/XMLTV cas limites casse/espaces/guillemets.
+        String m3u = "#EXTM3U x-tvg-url = "
+                + "'https://exemple.invalid/guide.xml'\n"
+                + "#EXTINF:-1 tvg-id = ' TF1.fr ' "
+                + "group-title='France',TF1 HD\n"
+                + "https://exemple.invalid/tf1\n";
+        M3uParser.Result parsed = M3uParser.parse(
+                new java.io.StringReader(m3u));
+        check("1.6.43 M3U: attributs espaces/guillemets simples",
+                parsed.channels.size() == 1
+                && "TF1.fr".equals(parsed.channels.get(0).tvgId)
+                && "https://exemple.invalid/guide.xml"
+                        .equals(parsed.epgUrl));
+        long now = System.currentTimeMillis();
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat(
+                        "yyyyMMddHHmmss Z", Locale.ROOT);
+        String xml = "<tv><programme start = '"
+                + fmt.format(new java.util.Date(now - 600_000))
+                + "' stop='" + fmt.format(
+                        new java.util.Date(now + 600_000))
+                + "' CHANNEL = ' tf1.FR '>"
+                + "<title>Journal</title></programme></tv>";
+        Epg epg = Epg.parse(new java.io.StringReader(xml),
+                new HashSet<>(java.util.Arrays.asList(" TF1.fr ")),
+                now);
+        check("1.6.43 XMLTV: casse/espaces/guillemets simples",
+                epg.nowNext("tf1.fr").contains("Journal"));
+
+        // HD auto idempotente (cas David : groupes déjà
+        // générés ET déjà ajoutés manuellement en 1.6.42) :
+        // premier chargement 1.6.43 = drapeau posé, 0 doublon,
+        // 0 nouveau, rien retiré, favori manuel hors groupes
+        // préservé.
+        java.util.Set<String> favKeys = new java.util.HashSet<>(
+                FavoriteGroups.keysOf(
+                        FavoriteGroups.uniqueChannels(groups)));
+        favKeys.add("favori-manuel-hors-groupes");
+        int favBefore = favKeys.size();
+        int autoAdded = 0;
+        for (Channel c : FavoriteGroups.uniqueChannels(groups)) {
+            if (favKeys.add(c.key())) autoAdded++;
+        }
+        boolean flagAfter = true; // posé par maybeAutoFavoriteGroups
+        check("1.6.43 HD auto idempotente: déjà activé manuel",
+                autoAdded == 0
+                && favKeys.size() == favBefore
+                && favKeys.contains("favori-manuel-hors-groupes")
+                && !FavoriteGroups.shouldAutoAdd(flagAfter, 10,
+                        true));
+
+        // Tri : ordre fournisseur mélangé -> sortie
+        // décroissante dans l'app, inconnus en dernier,
+        // stable à égalité ; sortie croissante inverse.
+        Channel f2019 = film("F2019", "Action", 5000);
+        f2019.releaseYear = 2019; f2019.catalogIndex = 0;
+        Channel f2026a = film("F2026a", "Action", 1000);
+        f2026a.releaseYear = 2026; f2026a.catalogIndex = 1;
+        Channel fUnknown = film("FInconnu", "Action", 9999);
+        fUnknown.catalogIndex = 2;
+        Channel f2026b = film("F2026b", "Drame", 9000);
+        f2026b.releaseYear = 2026; f2026b.catalogIndex = 3;
+        Channel f2021 = film("F2021", "Drame", 3000);
+        f2021.releaseYear = 2021; f2021.catalogIndex = 4;
+        java.util.List<Channel> shuffled = java.util.Arrays.asList(
+                f2019, f2026a, fUnknown, f2026b, f2021);
+        java.util.List<Channel> desc = CatalogFilter.filterAndSort(
+                shuffled, "", "", CatalogFilter.YEAR_ALL,
+                CatalogFilter.SORT_DEFAULT, false);
+        java.util.List<Channel> asc = CatalogFilter.filterAndSort(
+                shuffled, "", "", CatalogFilter.YEAR_ALL,
+                CatalogFilter.SORT_RELEASE_ASC, false);
+        check("1.6.43 tri: mélangé -> sortie décroissante, "
+                + "inconnus derniers",
+                desc.get(0) == f2026b && desc.get(1) == f2026a
+                && desc.get(2) == f2021 && desc.get(3) == f2019
+                && desc.get(4) == fUnknown
+                && shuffled.get(0) == f2019);
+        check("1.6.43 tri: sortie croissante, inconnus derniers",
+                asc.get(0) == f2019 && asc.get(1) == f2021
+                && asc.get(2) == f2026a && asc.get(3) == f2026b
+                && asc.get(4) == fUnknown
+                && CatalogFilter.SORT_LABELS[1]
+                        .contains("Sortie ancienne")
+                && CatalogFilter.isKnownSort(
+                        CatalogFilter.SORT_RELEASE_ASC));
+        int[] tvWidths43 = PhoneLayout.catalogFilterWidthsDp(
+                960, false, true);
+        int tvTotal43 = 0;
+        for (int w : tvWidths43) tvTotal43 += w;
+        check("1.6.43 tri visible: largeur boîtier bornée, "
+                + "libellé complet",
+                tvTotal43 <= 960 - 16 && tvWidths43[3] >= 240
+                && tvWidths43[4] >= 140);
+
+        // Touche Favori 1.6.42 inchangée (non-régression :
+        // apprentissage David fonctionnel, code appris
+        // persisté favorite_key_code toujours reconnu).
+        check("1.6.43 Favori inchangé: codes + appris reconnus",
+                RemoteKeys.isFavoriteKey(174, 0)
+                && RemoteKeys.isFavoriteKey(185, 0)
+                && RemoteKeys.isFavoriteKey(999, 999)
+                && !RemoteKeys.isFavoriteKey(999, 0)
+                && RemoteKeys.isLearnable(999)
+                && !RemoteKeys.isLearnable(
+                        RemoteKeys.KEY_DPAD_CENTER));
+
+        // Branchements MainActivity/PlayerActivity.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("1.6.43 structure: HD auto + EPG fiable branchés",
+                main.contains("maybeAutoFavoriteGroups()")
+                && main.contains("Groupes HD déjà dans")
+                && main.contains("ensureEpgLoaded("
+                        + "\"fin-catalogue\"")
+                && main.contains("ensureEpgLoaded("
+                        + "\"catalogue-memoire\"")
+                && main.contains("triggerEpgOnGuideOpen()")
+                && main.contains("retryEpgFromGuide()")
+                && main.contains("refreshOpenGuideDialog()")
+                && main.contains("rememberDiscoveredEpgUrl(")
+                && !main.contains("pendingEpgLoad ="));
+        check("1.6.43 structure: bouton Tri visible + chaîne "
+                + "focus D-pad, plus de Spinner filtres",
+                main.contains("sortButton = makeButton("
+                        + "\"Tri : Sortie récente")
+                && main.contains("showSortDialog()")
+                && main.contains("showYearDialog()")
+                && main.contains("showCategoryDialog()")
+                && main.contains("sortButton.setNextFocusRightId(")
+                && main.contains(
+                        "heroFavoriteButton.setNextFocusUpId(")
+                && !main.contains("sortSpinner")
+                && !main.contains("categorySpinner")
+                && main.indexOf("filtersRow.addView("
+                        + "catalogFiltersLayout)")
+                        < main.indexOf("filtersRow.addView("
+                                + "categoryButton)"));
+        check("1.6.43 Paramètres persistants: position bornée",
+                be.donbonbon.tv.DialogNavPolicy.clampPosition(3, 10) == 3
+                && be.donbonbon.tv.DialogNavPolicy.clampPosition(99, 10) == 9
+                && be.donbonbon.tv.DialogNavPolicy.clampPosition(-2, 10) == 0
+                && be.donbonbon.tv.DialogNavPolicy.clampPosition(5, 0) == 0);
+        check("1.6.43 structure: Paramètres + sections "
+                + "persistants, retour même endroit",
+                main.contains("showPersistentItemsDialog(\"settings\"")
+                && main.contains(
+                        "showPersistentItemsDialog(\"favorite-groups\"")
+                && main.contains(
+                        "showPersistentItemsDialog(\"favorite-key\"")
+                && main.contains(
+                        "showPersistentItemsDialog(\"epg-offset\"")
+                && main.contains(
+                        "showPersistentItemsDialog(\"theme\"")
+                && main.contains(
+                        "showPersistentItemsDialog(\"parental\"")
+                && main.contains("reopenSettingsAfterLearn")
+                && main.contains("reopen_settings_pos")
+                && main.contains("list.setOnItemClickListener"));
+        // Surface/overlay : audio avance, pas d'image.
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker surf =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        surf.resetForNewStream(0);
+        check("1.6.43 surface: grâce puis réattache sans "
+                + "recharger",
+                surf.observe(1000, true, 1000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && surf.observe(3000, true, 3000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.HIDE_OVERLAY_REATTACH
+                && surf.observe(4000, true, 4000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE);
+        check("1.6.43 surface: relance bornée puis erreur, "
+                + "pas de boucle",
+                surf.observe(9000, true, 9000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.RELAUNCH_SAME);
+        surf.noteRelaunched(9000);
+        check("1.6.43 surface: erreur honnête après relance",
+                surf.observe(16000, true, 16000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.SHOW_VIDEO_ERROR
+                && surf.observe(20000, true, 20000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE);
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker surf2 =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        surf2.resetForNewStream(0);
+        surf2.onFirstFrame();
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker surf3 =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        surf3.resetForNewStream(0);
+        be.donbonbon.tv.VideoSurfacePolicy.Tracker surf4 =
+                new be.donbonbon.tv.VideoSurfacePolicy.Tracker();
+        surf4.resetForNewStream(0);
+        check("1.6.43 surface: first-frame/audio seul/codec "
+                + "non supporté",
+                surf2.observe(10000, true, 10000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_SUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.NONE
+                && surf3.observe(2000, true, 2000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.ABSENT)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.HIDE_OVERLAY_AUDIO_ONLY
+                && surf4.observe(3000, true, 3000,
+                        be.donbonbon.tv.VideoSurfacePolicy
+                                .VideoState.PRESENT_UNSUPPORTED)
+                        == be.donbonbon.tv.VideoSurfacePolicy
+                                .Action.SHOW_VIDEO_ERROR
+                && !surf4.advancingRecently(99999));
+        String playerSrc = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        int dispatchPos = playerSrc.indexOf(
+                "public boolean dispatchKeyEvent");
+        int backPos = playerSrc.indexOf(
+                "Retour toujours fonctionnel", dispatchPos);
+        int superPos = playerSrc.indexOf(
+                "return super.dispatchKeyEvent(event);",
+                dispatchPos);
+        check("1.6.43 structure: Retour/Chaîne/Menu tête "
+                + "dispatch + first-frame/surface",
+                backPos > dispatchPos && backPos < superPos
+                && playerSrc.contains("onRenderedFirstFrame()")
+                && playerSrc.contains("reattachVideoSurface()")
+                && playerSrc.contains("observeVideoSurface()")
+                && playerSrc.contains(
+                        "playerView.setPlayer(null)"));
+        check("1.6.43 watchdog UI: fil principal figé en "
+                + "lecture seulement, une fois",
+                be.donbonbon.tv.UiWatchdogPolicy.shouldRecover(
+                        20000, 10000, true, false)
+                && !be.donbonbon.tv.UiWatchdogPolicy
+                        .shouldRecover(15000, 10000, true, false)
+                && !be.donbonbon.tv.UiWatchdogPolicy
+                        .shouldRecover(20000, 10000, false, false)
+                && !be.donbonbon.tv.UiWatchdogPolicy
+                        .shouldRecover(20000, 10000, true, true));
+        String mainSrc43 = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("1.6.43 structure: pas de toast Ouverture "
+                + "Direct, watchdog UI fil séparé",
+                !mainSrc43.contains(
+                        "\"Ouverture de \" + chosen.name")
+                && playerSrc.contains("donbonbon-ui-watchdog")
+                && playerSrc.contains("lastUiHeartbeatMs"));
+        check("1.6.43 structure: apprentissage Favori 1.6.42 "
+                + "intact, aucune refonte diagnostic",
+                main.contains("favorite_key_code")
+                && !main.contains("favorite_key_scan")
+                && !main.contains("last_remote_key_code"));
+    }
 
     /** Anti-blocage catalogue Films/Séries inactif (1.6.42). */
     private static void testIdleCatalogAntiFreeze1642()

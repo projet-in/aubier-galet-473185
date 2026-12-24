@@ -22,6 +22,17 @@ import java.util.Set;
  * persistés par source (clés hashées, jamais d'URL) ;
  * régénération sans doublons, favoris manuels jamais
  * écrasés (l'ajout en masse ne fait qu'ajouter).
+ *
+ * 1.6.43 / store 1.7.40 : au premier catalogue Direct
+ * complet d'une source, les trois groupes sont générés
+ * ET ajoutés automatiquement aux favoris, une seule fois
+ * par source (drapeau persisté {@link #autoPrefKey}).
+ * Ensuite aucun ré-ajout automatique : un favori retiré
+ * manuellement reste retiré, « Effacer les groupes »
+ * pose aussi le drapeau. Catalogue complet sans aucun
+ * match HD : drapeau posé quand même (pas de rescan à
+ * chaque chargement sur boîtier faible ; régénération
+ * manuelle toujours possible depuis le dialogue).
  */
 public final class FavoriteGroups {
 
@@ -223,5 +234,55 @@ public final class FavoriteGroups {
         String id = sourceId == null ? "" : sourceId;
         return "favgroup_" + Integer.toHexString(id.hashCode())
                 + "_" + (groupId == null ? "" : groupId);
+    }
+
+    /**
+     * Drapeau « ajout automatique déjà fait » par source,
+     * hashé comme {@link #prefKey} (jamais d'URL ni
+     * d'identifiant fournisseur en clair).
+     */
+    public static String autoPrefKey(String sourceId) {
+        return prefKey(sourceId, "auto_v1");
+    }
+
+    /**
+     * Faut-il lancer l'ajout automatique maintenant ?
+     * Seulement si jamais fait pour cette source, catalogue
+     * Direct complet et non vide. Un catalogue vide ou
+     * incomplet (section en échec, réponse vide repliée
+     * sur l'ancien) ne marque rien : le prochain catalogue
+     * complet décidera. Une fois le drapeau posé, plus
+     * jamais d'ajout automatique, même si l'utilisateur
+     * retire des favoris ou efface les groupes.
+     */
+    public static boolean shouldAutoAdd(boolean alreadyDone,
+                                        int liveCount,
+                                        boolean directComplete) {
+        return !alreadyDone && directComplete && liveCount > 0;
+    }
+
+    /**
+     * Toutes les chaînes des trois groupes, dédoublonnées
+     * par clé (une chaîne France+Sport n'est ajoutée qu'une
+     * fois), ordre des groupes puis du catalogue, borné à
+     * {@code MAX_PER_GROUP * 3}.
+     */
+    public static List<Channel> uniqueChannels(
+            Map<String, List<Channel>> groups) {
+        List<Channel> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (groups == null) return out;
+        for (String groupId : GROUP_IDS) {
+            List<Channel> channels = groups.get(groupId);
+            if (channels == null) continue;
+            for (Channel c : channels) {
+                if (c == null) continue;
+                if (seen.add(c.key())) out.add(c);
+                if (out.size() >= MAX_PER_GROUP * GROUP_IDS.length) {
+                    return out;
+                }
+            }
+        }
+        return out;
     }
 }

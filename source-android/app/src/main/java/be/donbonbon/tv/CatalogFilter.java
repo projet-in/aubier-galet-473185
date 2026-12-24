@@ -19,6 +19,8 @@ public final class CatalogFilter {
      *  sortie décroissante, repli date d'ajout si absente),
      *  dans chaque catégorie/rangée Films/Séries. */
     public static final String SORT_RELEASE_DESC = "release_desc";
+    /** Date de sortie croissante (plus ancien d'abord). */
+    public static final String SORT_RELEASE_ASC = "release_asc";
     /** Date d'ajout récente (anciens « Derniers ajouts »). */
     public static final String SORT_RECENT = "recent";
     /** Date d'ajout ancienne. */
@@ -31,7 +33,8 @@ public final class CatalogFilter {
 
     /** Libellés du contrôle tri, ordre = positions spinner. */
     public static final String[] SORT_LABELS = {
-            "Tri : Sortie récente (défaut)",
+            "Tri : Sortie récente",
+            "Tri : Sortie ancienne",
             "Tri : Ajout récent",
             "Tri : Ajout ancien",
             "Tri : Année récente",
@@ -39,7 +42,8 @@ public final class CatalogFilter {
             "Tri : A → Z",
             "Tri : Note"};
     private static final String[] SORT_VALUES = {
-            SORT_RELEASE_DESC, SORT_RECENT, SORT_OLDEST,
+            SORT_RELEASE_DESC, SORT_RELEASE_ASC, SORT_RECENT,
+            SORT_OLDEST,
             SORT_YEAR_DESC, SORT_YEAR_ASC, SORT_ALPHA,
             SORT_RATING};
 
@@ -260,6 +264,9 @@ public final class CatalogFilter {
                 case SORT_RELEASE_DESC:
                     result = compareReleaseDesc(a, b);
                     break;
+                case SORT_RELEASE_ASC:
+                    result = compareReleaseAsc(a, b);
+                    break;
                 case SORT_OLDEST:
                     result = compareOldest(a, b,
                             recentUsesReverseOrder);
@@ -334,6 +341,21 @@ public final class CatalogFilter {
             return yearA > 0 ? -1 : 1;
         }
         return compareAddedDesc(a, b);
+    }
+
+    /** Plus ancien sorti d'abord ; sortie inconnue en
+     *  dernier (jamais en tête), repli ajout croissant. */
+    private static int compareReleaseAsc(Channel a, Channel b) {
+        int yearA = releaseSortYear(a);
+        int yearB = releaseSortYear(b);
+        if (yearA > 0 && yearB > 0) {
+            int result = Integer.compare(yearA, yearB);
+            return result != 0 ? result : compareAddedAsc(a, b);
+        }
+        if ((yearA > 0) != (yearB > 0)) {
+            return yearA > 0 ? -1 : 1;
+        }
+        return compareAddedAsc(a, b);
     }
 
     private static int compareAddedDesc(Channel a, Channel b) {
