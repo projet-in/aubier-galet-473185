@@ -41,6 +41,37 @@ public final class StalkerClient {
 
     private static Session cachedSession;
 
+    /** Journal sanitisé (étape, type d'adresse, code HTTP,
+     *  type d'erreur, durée — jamais MAC/URL/jeton). */
+    private static volatile java.util.function.Consumer<String>
+            journal;
+
+    public static void setJournal(
+            java.util.function.Consumer<String> consumer) {
+        journal = consumer;
+    }
+
+    private static void log(String step, String detail) {
+        java.util.function.Consumer<String> j = journal;
+        if (j == null) return;
+        try {
+            j.accept(DiagnosticLog.sanitize(
+                    "stalker etape=" + step + " " + detail));
+        } catch (Throwable ignored) {}
+    }
+
+    /** Type d'adresse candidate, sans hôte ni chemin complet. */
+    private static String candidateKind(String loadPhp) {
+        String u = loadPhp.toLowerCase(java.util.Locale.ROOT);
+        if (u.endsWith("/stalker_portal/server/load.php")) {
+            return "stalker_portal-load";
+        }
+        if (u.endsWith("/server/load.php")) return "server-load";
+        if (u.endsWith("/portal.php")) return "portal-php";
+        if (u.endsWith("/load.php")) return "load-php";
+        return "autre";
+    }
+
     private static String portalKey(Source s) {
         return s.id + "|" + s.server + "|"
                 + StalkerProtocol.normalizeMac(s.mac);
@@ -87,71 +118,167 @@ public final class StalkerClient {
                             + "(ex. 00:1A:79:12:34:56).",
                     -1, 0, 1);
         }
-        List<String> candidates =
-                StalkerProtocol.loadPhpCandidates(s.server);
-        if (candidates.isEmpty()) {
+        java.util.List<String> queue = new ArrayList<>(
+                StalkerProtocol.loadPhpCandidates(s.server));
+        if (queue.isEmpty()) {
             throw failure(StalkerProtocol.nonStandard(), started);
         }
+        java.util.Set<String> seen = new java.util.HashSet<>();
         StalkerProtocol.ProtocolException lastProtocol = null;
         Exception lastNetwork = null;
         int candidateIndex = 0;
-        for (String loadPhp : candidates) {
+        while (!queue.isEmpty()) {
+            String loadPhp = queue.remove(0);
+            if (!seen.add(loadPhp)) continue;
             candidateIndex++;
             checkCancelled(cancelled);
             if (System.currentTimeMillis() - started
                     >= LoadWatchdog.CONNECTION_MS) {
-                break; // borne globale connexion (1.6.30)
+                log("handshake", "resultat=delai-global"
+                        + " duree_ms="
+                        + (System.currentTimeMillis() - started));
+                break;
             }
             if (live != null) {
                 live.beginStage("connexion au portail (MAC)",
-                        candidateIndex, candidates.size());
+                        Math.min(candidateIndex, 4), 4);
             }
-            try {
-                String handshake = Net.getTextWithHeaders(
-                        StalkerProtocol.handshakeUrl(loadPhp),
-                        MAX_SMALL_CHARS,
-                        3_000, 6_000,
-                        StalkerProtocol.headers(mac, ""));
-                String token = StalkerProtocol.handshakeToken(
-                        handshake);
-                String profileJson = Net.getTextWithHeaders(
-                        StalkerProtocol.profileUrl(loadPhp),
-                        MAX_SMALL_CHARS,
-                        3_000, 6_000,
-                        StalkerProtocol.headers(mac, token));
-                StalkerProtocol.Profile profile =
-                        StalkerProtocol.parseProfile(profileJson);
-                Session session = new Session();
-                session.loadPhp = loadPhp;
-                session.token = token;
-                session.mac = mac;
-                session.portalKey = portalKey(s);
-                cacheSession(session);
-                String detail = "portail Stalker, MAC activée"
-                        + (profile.name.isEmpty() ? ""
-                                : " (" + profile.name + ")");
-                return new SourceConnection.Info(
-                        detail, profile.expiresAtMs);
-            } catch (StalkerProtocol.ProtocolException e) {
-                lastProtocol = e;
-                // MAC refusée sur un portail reconnu : inutile
-                // d'essayer les autres adresses candidates.
-                if (e.kind
-                        == StalkerProtocol.ErrorKind.MAC_REFUSED) {
-                    throw failure(e, started);
+            // Deux variantes handshake, séquentielles :
+            // A canonique token vide ; B jeton client +
+            // prehash sha1 (panneaux qui l'exigent).
+            for (int variant = 0; variant < 2; variant++) {
+                checkCancelled(cancelled);
+                String clientToken = variant == 0 ? ""
+                        : StalkerProtocol.clientToken();
+                String prehash = variant == 0 ? ""
+                        : StalkerProtocol.sha1Hex(clientToken);
+                long stepStart = System.currentTimeMillis();
+                String[] redirectedTo = new String[1];
+                try {
+                    Net.TextResult handshake =
+                            Net.getTextWithHeadersResult(
+                                    StalkerProtocol.handshakeUrl(
+                                            loadPhp, clientToken,
+                                            prehash),
+                                    MAX_SMALL_CHARS,
+                                    2_500, 5_000,
+                                    StalkerProtocol.headers(mac,
+                                            "", loadPhp));
+                    redirectedTo[0] = handshake.finalUrl;
+                    String token = StalkerProtocol
+                            .handshakeToken(handshake.text);
+                    log("handshake", "adresse="
+                            + candidateKind(loadPhp)
+                            + " variante=" + (variant == 0
+                                    ? "standard" : "prehash")
+                            + " http=" + handshake.statusCode
+                            + " resultat=jeton duree_ms="
+                            + (System.currentTimeMillis()
+                                    - stepStart));
+                    Net.TextResult profileJson =
+                            Net.getTextWithHeadersResult(
+                                    StalkerProtocol.profileUrl(
+                                            loadPhp, mac),
+                                    MAX_SMALL_CHARS,
+                                    2_500, 5_000,
+                                    StalkerProtocol.headers(mac,
+                                            token, loadPhp));
+                    StalkerProtocol.Profile profile =
+                            StalkerProtocol.parseProfile(
+                                    profileJson.text);
+                    log("profil", "adresse="
+                            + candidateKind(loadPhp)
+                            + " http=" + profileJson.statusCode
+                            + " resultat=actif duree_ms="
+                            + (System.currentTimeMillis()
+                                    - stepStart));
+                    Session session = new Session();
+                    session.loadPhp = loadPhp;
+                    session.token = token;
+                    session.mac = mac;
+                    session.portalKey = portalKey(s);
+                    cacheSession(session);
+                    String detail = "portail Stalker, MAC activée"
+                            + (profile.name.isEmpty() ? ""
+                                    : " (" + profile.name + ")");
+                    return new SourceConnection.Info(
+                            detail, profile.expiresAtMs);
+                } catch (StalkerProtocol.ProtocolException e) {
+                    lastProtocol = e;
+                    log(variant == 0 ? "handshake" : "handshake-b",
+                            "adresse=" + candidateKind(loadPhp)
+                                    + " erreur=" + e.kind
+                                    + " duree_ms="
+                                    + (System.currentTimeMillis()
+                                            - stepStart));
+                    // Profil atteint et refusé (MAC/login) :
+                    // autre variante/adresse inutile. Un refus
+                    // au handshake peut venir du prehash
+                    // manquant : variante B essayée d'abord.
+                    if (e.kind == StalkerProtocol.ErrorKind
+                            .LOGIN_REQUIRED) {
+                        throw failure(e, started);
+                    }
+                    // Redirection vers un autre hôte : les
+                    // en-têtes MAC/jeton n'y ont pas été
+                    // transmis (sécurité Net). Réessayer en
+                    // direct sur l'adresse cible du portail
+                    // choisi par l'utilisateur, une fois.
+                    String target = redirectedLoadPhp(
+                            loadPhp, redirectedTo[0]);
+                    if (!target.isEmpty()
+                            && !seen.contains(target)
+                            && !queue.contains(target)) {
+                        log("handshake",
+                                "resultat=redirection-autre-hote");
+                        queue.add(0, target);
+                        lastProtocol = null;
+                        break;
+                    }
+                } catch (Net.HttpException e) {
+                    lastNetwork = e;
+                    log("handshake", "adresse="
+                            + candidateKind(loadPhp)
+                            + " http=" + e.code
+                            + " duree_ms="
+                            + (System.currentTimeMillis()
+                                    - stepStart));
+                } catch (Exception e) {
+                    lastNetwork = e;
+                    log("handshake", "adresse="
+                            + candidateKind(loadPhp)
+                            + " erreur=reseau duree_ms="
+                            + (System.currentTimeMillis()
+                                    - stepStart));
                 }
-            } catch (Net.HttpException e) {
-                // 404/403 sur cette candidate : peut-être la
-                // mauvaise adresse load.php, essayer la suivante.
-                lastNetwork = e;
-            } catch (Exception e) {
-                lastNetwork = e;
+            }
+            // MAC refusée sur les deux variantes d'une adresse
+            // qui répond comme un portail : ne pas marteler
+            // les autres adresses (1 connexion, compteurs
+            // anti-abus fournisseur).
+            if (lastProtocol != null && lastProtocol.kind
+                    == StalkerProtocol.ErrorKind.MAC_REFUSED) {
+                throw failure(lastProtocol, started);
             }
         }
         if (lastProtocol != null) throw failure(lastProtocol, started);
         if (lastNetwork instanceof Net.HttpException) {
             int code = ((Net.HttpException) lastNetwork).code;
-            if (code == 404 || code == 403) {
+            if (code == 403) {
+                throw new SourceConnection.Failure(
+                        SourceConnection.Category.REFUSED,
+                        "Le portail refuse l'accès (HTTP 403) : "
+                                + "protection anti-robot/pare-feu "
+                                + "ou adresse réservée. Vérifie "
+                                + "l'adresse exacte fournie "
+                                + "(http, port, /c/) ; si "
+                                + "MyTVOnline passe avec la même "
+                                + "adresse, signale-le avec le "
+                                + "journal de connexion.",
+                        code,
+                        System.currentTimeMillis() - started, 1);
+            }
+            if (code == 404 || code == 405) {
                 throw failure(StalkerProtocol.nonStandard(), started);
             }
         }
@@ -159,8 +286,29 @@ public final class StalkerClient {
                 SourceConnection.Category.UNREACHABLE,
                 "Portail Stalker injoignable : pas de réponse du "
                         + "serveur. Vérifie l'adresse du portail "
-                        + "et ta connexion, puis réessaie.",
+                        + "(http, port, /c/) et ta connexion, "
+                        + "puis réessaie.",
                 -1, System.currentTimeMillis() - started, 1);
+    }
+
+    /** Adresse load.php cible d'une redirection inter-hôte,
+     *  ou "" si même hôte/absente. */
+    private static String redirectedLoadPhp(String from,
+                                            String finalUrl) {
+        if (finalUrl == null || finalUrl.isEmpty()) return "";
+        try {
+            java.net.URL a = new java.net.URL(from);
+            java.net.URL b = new java.net.URL(finalUrl);
+            if (a.getHost().equalsIgnoreCase(b.getHost())) {
+                return "";
+            }
+            String path = b.getPath();
+            if (path == null || !path.endsWith(".php")) return "";
+            return b.getProtocol() + "://" + b.getAuthority()
+                    + path;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static SourceConnection.Failure failure(
@@ -187,10 +335,57 @@ public final class StalkerClient {
 
     private static String get(Source s, Session session, String url,
                               int maxChars) throws Exception {
-        return Net.getTextWithHeaders(url, maxChars,
-                CatalogFetch.CONNECT_TIMEOUT_MS,
-                CatalogFetch.READ_TIMEOUT_LARGE_MS,
-                StalkerProtocol.headers(session.mac, session.token));
+        return get(s, session, url, maxChars, true);
+    }
+
+    /** Requête catalogue/lecture ; jeton invalidé (autre
+     *  appareil, redémarrage portail) = une seule
+     *  reconnexion séquentielle puis un seul réessai.
+     *  L'URL est reconstruite sur la nouvelle session si
+     *  l'adresse load.php retenue a changé. */
+    private static String get(Source s, Session session, String url,
+                              int maxChars, boolean retryAuth)
+            throws Exception {
+        try {
+            Net.TextResult r = Net.getTextWithHeadersResult(url,
+                    maxChars,
+                    CatalogFetch.CONNECT_TIMEOUT_MS,
+                    CatalogFetch.READ_TIMEOUT_LARGE_MS,
+                    StalkerProtocol.headers(session.mac,
+                            session.token, session.loadPhp));
+            if (StalkerProtocol.isAuthFailureBody(r.text)) {
+                throw StalkerProtocol.macRefused();
+            }
+            return r.text;
+        } catch (StalkerProtocol.ProtocolException e) {
+            if (!retryAuth || e.kind
+                    != StalkerProtocol.ErrorKind.MAC_REFUSED) {
+                throw e;
+            }
+            return reauthAndRetry(s, session, url, maxChars);
+        } catch (Net.HttpException e) {
+            if (!retryAuth || (e.code != 401 && e.code != 403)) {
+                throw e;
+            }
+            return reauthAndRetry(s, session, url, maxChars);
+        }
+    }
+
+    private static String reauthAndRetry(Source s, Session old,
+                                         String url, int maxChars)
+            throws Exception {
+        log("reconnexion", "raison=jeton-invalide");
+        dropSession(s);
+        authenticate(s, null, null);
+        Session fresh = session(s);
+        if (fresh == null) throw StalkerProtocol.macRefused();
+        String retryUrl = url;
+        if (!fresh.loadPhp.equals(old.loadPhp)
+                && url.startsWith(old.loadPhp)) {
+            retryUrl = fresh.loadPhp
+                    + url.substring(old.loadPhp.length());
+        }
+        return get(s, fresh, retryUrl, maxChars, false);
     }
 
     /** Catalogue complet : Direct + Films + Séries.
@@ -328,12 +523,32 @@ public final class StalkerClient {
         } else {
             genresThread.start();
         }
-        List<Channel> channels = StalkerProtocol.parseChannels(
-                get(s, session,
-                        StalkerProtocol.allChannelsUrl(
-                                session.loadPhp),
-                        MAX_CHANNELS_CHARS),
-                null, s.id, origin);
+        List<Channel> channels;
+        try {
+            channels = StalkerProtocol.parseChannels(
+                    get(s, session,
+                            StalkerProtocol.allChannelsUrl(
+                                    session.loadPhp),
+                            MAX_CHANNELS_CHARS),
+                    null, s.id, origin);
+        } catch (StalkerProtocol.ProtocolException e) {
+            channels = new ArrayList<>();
+            log("chaines", "get_all_channels=refuse"
+                    + " erreur=" + e.kind);
+        }
+        if (channels.isEmpty()) {
+            // Certains portails désactivent get_all_channels :
+            // repli get_ordered_list type=itv paginé,
+            // séquentiel (1 connexion).
+            log("chaines", "repli=get_ordered_list-itv");
+            LinkedHashMap<String, String> knownGenres =
+                    genresHolder[0] == null
+                            ? new LinkedHashMap<>()
+                            : genresHolder[0];
+            channels = loadOrderedList(s, session, origin,
+                    "itv", knownGenres, live, null,
+                    XtreamClient.MAX_LIVE, result, true);
+        }
         if (!sequential) genresThread.join(10_000);
         LinkedHashMap<String, String> genres =
                 genresHolder[0] == null ? new LinkedHashMap<>()
@@ -494,7 +709,8 @@ public final class StalkerClient {
             pool.shutdownNow();
         }
         if (truncated || (total > 0 && items.size() < total)) {
-            String note = ("vod".equals(type) ? "Films" : "Séries")
+            String note = ("vod".equals(type) ? "Films"
+                    : "itv".equals(type) ? "Chaînes" : "Séries")
                     + " partiels : " + items.size()
                     + (total > 0 ? " / " + total : "")
                     + " chargés (pagination du portail).";
@@ -564,6 +780,9 @@ public final class StalkerClient {
             if (e.kind != StalkerProtocol.ErrorKind.LINK_REFUSED) {
                 throw e;
             }
+            // Lien refusé : jeton peut-être périmé, une
+            // reconnexion puis un essai (séquentiel).
+            log("create-link", "resultat=refuse-reconnexion");
             dropSession(s);
             authenticate(s, null, null);
             return createLinkOnce(s, session(s), channel);

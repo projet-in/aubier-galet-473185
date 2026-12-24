@@ -147,6 +147,7 @@ public class TestMain {
         test1643();
         testFavorisPersistancePost1643();
         test1645();
+        testStalker1646();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -4968,16 +4969,16 @@ public class TestMain {
                                         + "/stalker_portal/server"
                                         + "/load.php")
                         && StalkerProtocol.loadPhpCandidates(
-                                "hote.exemple:8080").size() == 2);
+                                "hote.exemple:8080").size() == 4);
         java.util.Map<String, String> headers =
                 StalkerProtocol.headers("00:1A:79:12:34:56", "tok");
         check("Stalker en-têtes: cookie MAC + Bearer + MAG",
                 headers.get("Cookie").contains(
-                        "mac=00:1A:79:12:34:56")
+                        "mac=00%3A1A%3A79%3A12%3A34%3A56")
                         && headers.get("Authorization")
                                 .equals("Bearer tok")
                         && headers.get("User-Agent")
-                                .contains("MAG200"));
+                                .contains("MAG250"));
         check("Stalker handshake mock: jeton",
                 StalkerProtocol.handshakeToken(
                         "{\"js\":{\"token\":\"abc123\","
@@ -5006,7 +5007,7 @@ public class TestMain {
         StalkerProtocol.Profile profile =
                 StalkerProtocol.parseProfile(
                         "{\"js\":{\"id\":42,\"fname\":\"David\","
-                                + "\"status\":1,"
+                                + "\"status\":0,"
                                 + "\"end_date\":\"2027-03-12\"}}");
         check("Stalker profil mock: actif + expiration",
                 profile.name.equals("David")
@@ -8569,5 +8570,298 @@ public class TestMain {
                 && player.contains("RamInfo.label("));
     }
 
+
+
+    /** 1.6.46 Stalker : portail simulé complet (handshake
+     *  variantes, profil status 0/1/2, catalogue, create_link),
+     *  refus MAC texte/JSON, non-standard, candidates
+     *  portal.php, redirection HTTP réelle locale. */
+    private static void testStalker1646() throws Exception {
+        String mac = "00:1A:79:12:34:56";
+        // Candidates : /c/ revendeur -> portal.php essayé,
+        // .php donné tel quel, hôte nu borné.
+        java.util.List<String> cands =
+                StalkerProtocol.loadPhpCandidates(
+                        "http://hote.exemple:8080/c/");
+        check("1.6.46 candidates: server/load puis portal.php",
+                cands.get(0).endsWith("/server/load.php")
+                        && cands.get(1).endsWith("/portal.php")
+                        && cands.size() == 4);
+        check("1.6.46 candidates: portal.php tel quel",
+                StalkerProtocol.loadPhpCandidates(
+                        "http://hote.exemple:8080/portal.php")
+                        .size() == 1);
+        check("1.6.46 MAC virtuelle reconnue, physique signalée",
+                StalkerProtocol.isPortalMacPrefix(mac)
+                        && StalkerProtocol.isPortalMacPrefix(
+                                "00:1E:B8:12:34:56")
+                        && !StalkerProtocol.isPortalMacPrefix(
+                                "AA:BB:CC:12:34:56"));
+        // Handshake variante B : token client + prehash sha1.
+        String clientToken = StalkerProtocol.clientToken();
+        String hsUrl = StalkerProtocol.handshakeUrl(
+                "http://hote.exemple/server/load.php", clientToken,
+                StalkerProtocol.sha1Hex(clientToken));
+        check("1.6.46 handshake prehash: token+sha1 dans URL",
+                clientToken.length() == 32
+                        && hsUrl.contains("token=" + clientToken)
+                        && hsUrl.contains("prehash="
+                                + StalkerProtocol.sha1Hex(
+                                        clientToken)));
+        // Profil : sn dérivé, device_id VIDE (anti-épinglage),
+        // metrics présent.
+        String profUrl = StalkerProtocol.profileUrl(
+                "http://hote.exemple/server/load.php", mac);
+        check("1.6.46 profil: sn dérivé, device_id vide, metrics",
+                profUrl.contains("sn="
+                        + StalkerProtocol.derivedSn(mac))
+                        && profUrl.contains("device_id=&")
+                        && profUrl.contains("metrics=")
+                        && !profUrl.contains("0000000000000"));
+        // Mock portail séquentiel complet.
+        java.util.Map<String, String> portal =
+                new java.util.LinkedHashMap<>();
+        portal.put("handshake",
+                "{\"js\":{\"token\":\"ABC123\",\"random\":\"r\"}}");
+        portal.put("get_profile",
+                "{\"js\":{\"id\":7,\"fname\":\"Compte\","
+                        + "\"status\":0,\"expire_date\":"
+                        + "\"2027-01-31\"}}");
+        portal.put("get_genres",
+                "{\"js\":[{\"id\":\"1\",\"title\":\"FR\"}]}");
+        portal.put("get_all_channels",
+                "{\"js\":{\"data\":[{\"id\":\"10\","
+                        + "\"name\":\"Chaîne A\","
+                        + "\"cmd\":\"ffmpeg http://flux/a\","
+                        + "\"tv_genre_id\":\"1\"}]}}");
+        portal.put("create_link",
+                "{\"js\":{\"cmd\":\"ffmpeg "
+                        + "http://flux/a.m3u8\"}}");
+        String token = StalkerProtocol.handshakeToken(
+                portal.get("handshake"));
+        StalkerProtocol.Profile prof = StalkerProtocol.parseProfile(
+                portal.get("get_profile"));
+        java.util.Map<String, String> genres =
+                StalkerProtocol.parseGenres(portal.get("get_genres"));
+        java.util.List<Channel> chans =
+                StalkerProtocol.parseChannels(
+                        portal.get("get_all_channels"), genres,
+                        "src", "http://hote.exemple");
+        check("1.6.46 mock portail: handshake+profil status0+"
+                + "catalogue+create_link",
+                token.equals("ABC123") && prof.expiresAtMs > 0
+                        && chans.size() == 1
+                        && chans.get(0).group.equals("FR")
+                        && StalkerProtocol.parseCreateLink(
+                                portal.get("create_link"))
+                                .equals("http://flux/a.m3u8"));
+        // Refus : status 1 (avant accepté!), status 2 login,
+        // texte Authorization failed, {status:1} nu, conflit.
+        check("1.6.46 profil status1 = refusé (inversion corrigée)",
+                throwsKind(() -> StalkerProtocol.parseProfile(
+                        "{\"js\":{\"status\":1,\"msg\":"
+                                + "\"blocked\"}}"),
+                        StalkerProtocol.ErrorKind.MAC_REFUSED));
+        check("1.6.46 profil status2 = identifiants requis",
+                throwsKind(() -> StalkerProtocol.parseProfile(
+                        "{\"js\":{\"status\":2}}"),
+                        StalkerProtocol.ErrorKind.LOGIN_REQUIRED));
+        check("1.6.46 Authorization failed. = MAC refusée",
+                throwsKind(() -> StalkerProtocol.handshakeToken(
+                        "Authorization failed."),
+                        StalkerProtocol.ErrorKind.MAC_REFUSED)
+                        && throwsKind(
+                                () -> StalkerProtocol.parseChannels(
+                                        "Access denied.", genres,
+                                        "src", ""),
+                                StalkerProtocol.ErrorKind
+                                        .MAC_REFUSED));
+        check("1.6.46 {status:1} nu + conflit appareil",
+                throwsKind(() -> StalkerProtocol.handshakeToken(
+                        "{\"status\":1}"),
+                        StalkerProtocol.ErrorKind.MAC_REFUSED)
+                        && throwsKind(
+                                () -> StalkerProtocol.parseProfile(
+                                        "{\"js\":{\"status\":1,"
+                                                + "\"msg\":\"device "
+                                                + "conflict\"}}"),
+                                StalkerProtocol.ErrorKind
+                                        .MAC_REFUSED));
+        check("1.6.46 non-standard distinct du refus MAC",
+                throwsKind(() -> StalkerProtocol.handshakeToken(
+                        "<html>login</html>"),
+                        StalkerProtocol.ErrorKind.NON_STANDARD));
+        // Repli chaînes get_ordered_list type=itv.
+        StalkerProtocol.VodPage itv = StalkerProtocol.parseVodPage(
+                "{\"js\":{\"total_items\":1,"
+                        + "\"max_page_items\":14,\"data\":[{"
+                        + "\"id\":\"10\",\"name\":\"Chaîne A\","
+                        + "\"cmd\":\"ffmpeg http://flux/a\","
+                        + "\"tv_genre_id\":\"1\"}]}}",
+                genres, "src", "http://hote.exemple", "itv");
+        check("1.6.46 repli itv: chaîne ni film ni série",
+                itv.items.size() == 1 && !itv.items.get(0).vod
+                        && !itv.items.get(0).series
+                        && itv.items.get(0).group.equals("FR"));
+        // Journal sanitisé : ni MAC ni URL ni jeton.
+        String clean = be.donbonbon.tv.DiagnosticLog.sanitize(
+                "stalker etape=handshake mac=" + mac
+                        + " http://hote.exemple:8080/c/ Bearer ABC12345");
+        check("1.6.46 journal sanitisé sans MAC/URL/jeton",
+                !clean.contains(mac) && !clean.contains("hote")
+                        && !clean.contains("ABC12345"));
+        // Formulaire : pas de préremplissage physique, guide
+        // MyTVOnline, boutons coller/physique étiquetée.
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("1.6.46 formulaire: guide MyTVOnline, coller, "
+                + "physique étiquetée, journal branché",
+                main.contains("Menu > Connexions > ")
+                        && main.contains("Coller la MAC")
+                        && main.contains("MAC physique de cet "
+                                + "appareil (rarement ")
+                        && main.contains(
+                                "StalkerClient.setJournal")
+                        && !main.contains(
+                                "macField.setText(deviceMac);\n"
+                                        + "        }\n"
+                                        + "        stalkerSection"
+                                        + ".addView(macField);"));
+        String client = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/StalkerClient.java"));
+        check("1.6.46 client: variantes, reconnexion, repli itv, "
+                + "redirection inter-hôte",
+                client.contains("clientToken()")
+                        && client.contains("reauthAndRetry")
+                        && client.contains("get_ordered_list-itv")
+                        && client.contains("redirectedLoadPhp"));
+        testStalkerRedirect1646();
+    }
+
+    private interface ThrowingCall { void run() throws Exception; }
+
+    private static boolean throwsKind(ThrowingCall call,
+            StalkerProtocol.ErrorKind kind) {
+        try {
+            call.run();
+            return false;
+        } catch (StalkerProtocol.ProtocolException e) {
+            return e.kind == kind;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Redirection HTTP réelle (serveur local éphémère) :
+     *  même hôte = cookie conservé ; autre hôte = cookie
+     *  retiré + URL finale exposée pour réessai direct. */
+    private static void testStalkerRedirect1646() throws Exception {
+        java.net.ServerSocket server = new java.net.ServerSocket(
+                0, 8, java.net.InetAddress.getByName("127.0.0.1"));
+        int port = server.getLocalPort();
+        java.util.List<String> cookies =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread thread = new Thread(() -> {
+            for (int i = 0; i < 4; i++) {
+                try (java.net.Socket socket = server.accept()) {
+                    socket.setSoTimeout(5_000);
+                    java.io.BufferedReader in =
+                            new java.io.BufferedReader(
+                                    new java.io.InputStreamReader(
+                                            socket.getInputStream(),
+                                            java.nio.charset
+                                                    .StandardCharsets
+                                                    .UTF_8));
+                    String requestLine = in.readLine();
+                    String cookie = "";
+                    String line;
+                    while ((line = in.readLine()) != null
+                            && !line.isEmpty()) {
+                        if (line.toLowerCase(java.util.Locale.ROOT)
+                                .startsWith("cookie:")) {
+                            cookie = line;
+                        }
+                    }
+                    String path = requestLine == null ? ""
+                            : requestLine.split(" ")[1];
+                    String response;
+                    if (path.startsWith("/redir-same")) {
+                        response = "HTTP/1.1 302 Found\r\n"
+                                + "Location: /server/load.php"
+                                + "?type=stb\r\n"
+                                + "Content-Length: 0\r\n"
+                                + "Connection: close\r\n\r\n";
+                    } else if (path.startsWith("/redir-host")) {
+                        response = "HTTP/1.1 302 Found\r\n"
+                                + "Location: http://localhost:"
+                                + port + "/server/load.php"
+                                + "?type=stb\r\n"
+                                + "Content-Length: 0\r\n"
+                                + "Connection: close\r\n\r\n";
+                    } else {
+                        cookies.add(cookie);
+                        String body = "{\"js\":{\"token\":\"T\"}}";
+                        response = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Type: application/json"
+                                + "\r\nContent-Length: "
+                                + body.length() + "\r\n"
+                                + "Connection: close\r\n\r\n"
+                                + body;
+                    }
+                    socket.getOutputStream().write(response
+                            .getBytes(java.nio.charset
+                                    .StandardCharsets.UTF_8));
+                    socket.getOutputStream().flush();
+                } catch (Exception ignored) {
+                    return;
+                }
+            }
+        }, "mock-portail-1646");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            java.util.Map<String, String> headers =
+                    StalkerProtocol.headers("00:1A:79:12:34:56",
+                            "", "http://127.0.0.1:" + port
+                                    + "/server/load.php");
+            be.donbonbon.tv.Net.TextResult same =
+                    be.donbonbon.tv.Net.getTextWithHeadersResult(
+                            "http://127.0.0.1:" + port
+                                    + "/redir-same",
+                            100_000, 3_000, 5_000, headers);
+            be.donbonbon.tv.Net.TextResult other =
+                    be.donbonbon.tv.Net.getTextWithHeadersResult(
+                            "http://127.0.0.1:" + port
+                                    + "/redir-host",
+                            100_000, 3_000, 5_000, headers);
+            check("1.6.46 redirection même hôte: cookie MAC "
+                    + "encodé conservé",
+                    same.text.contains("token")
+                            && cookies.size() >= 1
+                            && cookies.get(0).contains(
+                                    "mac=00%3A1A%3A79"));
+            check("1.6.46 redirection autre hôte: cookie retiré, "
+                    + "URL finale exposée",
+                    other.finalUrl.startsWith("http://localhost:")
+                            && cookies.size() >= 2
+                            && !cookies.get(1).contains("mac="));
+        } catch (java.io.IOException blocked) {
+            // Environnement de build : TCP direct Java bloqué
+            // (voir scripts/build-apk.sh). La logique de
+            // résolution reste vérifiée hors réseau.
+            check("1.6.46 redirection: résolution relative/absolue"
+                    + " (réseau local bloqué ici, saut réseau)",
+                    be.donbonbon.tv.Net.resolveRedirect(
+                            "http://127.0.0.1:" + port
+                                    + "/redir-same",
+                            "/server/load.php")
+                            .equals("http://127.0.0.1:" + port
+                                    + "/server/load.php"));
+        } finally {
+            server.close();
+        }
+    }
 
 }

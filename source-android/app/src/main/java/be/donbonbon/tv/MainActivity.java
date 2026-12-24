@@ -830,6 +830,7 @@ public class MainActivity extends Activity {
             store = new Store(this);
             catalogCache = new CatalogCache(this);
             catalogCache.setJournal(this::journalCatalog);
+            StalkerClient.setJournal(this::journalCatalog);
             sortFilms = store.catalogSort("films");
             sortSeries = store.catalogSort("series");
             // Défaut 1.6.42 (une fois) : l'ancien défaut
@@ -15338,27 +15339,74 @@ public class MainActivity extends Activity {
         macField.setInputType(InputType.TYPE_CLASS_TEXT);
         if (editing && StalkerProtocol.TYPE.equals(existing.type)) {
             macField.setText(existing.mac);
-        } else if (!deviceMac.isEmpty()) {
-            // Préremplie seulement si lisible sur cet appareil ;
-            // toujours modifiable (MAC du boîtier activé).
-            macField.setText(deviceMac);
         }
+        // 1.6.46 : JAMAIS de préremplissage avec la MAC
+        // physique (Ethernet/Wi-Fi) : sur Formuler, le
+        // fournisseur active l'ID virtuel MyTVOnline
+        // (00:1A:79:…), différent. Préremplir la physique
+        // faisait échouer la connexion sans le dire.
         stalkerSection.addView(macField);
         stalkerSection.addView(makeLabel(
-                "Portail Stalker/Ministra activé par adresse MAC, "
-                        + "sans identifiant ni mot de passe. "
-                        + "Adresse du portail ci-dessus (souvent "
-                        + "http://serveur:port/c/). "
-                        + (deviceMac.isEmpty()
-                                ? "MAC de cet appareil non lisible "
-                                        + "(Android la masque) : "
-                                        + "saisis celle activée par "
-                                        + "ton fournisseur."
-                                : "MAC de cet appareil préremplie : "
-                                        + "corrige-la si ton "
-                                        + "fournisseur a activé un "
-                                        + "autre boîtier."),
+                "Portail Stalker/Ministra, sans identifiant ni "
+                        + "mot de passe. Adresse du portail "
+                        + "ci-dessus, exactement comme fournie "
+                        + "(souvent http://serveur:port/c/).\n"
+                        + "MAC à saisir = ID affiché dans "
+                        + "MyTVOnline : Menu > Connexions > "
+                        + "Ajouter un portail (ID en haut de "
+                        + "l'écran, souvent 00:1A:79:…). Ce "
+                        + "n'est PAS la MAC physique Ethernet/"
+                        + "Wi-Fi du boîtier ni celle des "
+                        + "réglages Android. Formats acceptés : "
+                        + "00:1A:79:12:34:56, avec - ou sans "
+                        + "séparateurs. Ferme MyTVOnline avant "
+                        + "d'essayer ici (1 seule connexion : "
+                        + "les deux apps ensemble se refusent).",
                 13, MUTED));
+        LinearLayout macButtons = new LinearLayout(this);
+        Button pasteMacBtn = makeButton("Coller la MAC");
+        pasteMacBtn.setOnClickListener(v -> {
+            try {
+                android.content.ClipboardManager clipboard =
+                        (android.content.ClipboardManager)
+                                getSystemService(
+                                        CLIPBOARD_SERVICE);
+                android.content.ClipData clip = clipboard == null
+                        ? null : clipboard.getPrimaryClip();
+                CharSequence pasted = clip != null
+                        && clip.getItemCount() > 0
+                        ? clip.getItemAt(0).coerceToText(this)
+                        : null;
+                String normalized = StalkerProtocol.normalizeMac(
+                        pasted == null ? ""
+                                : pasted.toString());
+                if (normalized.isEmpty()) {
+                    Toast.makeText(this,
+                            "Presse-papiers sans MAC valide "
+                                    + "(12 chiffres/lettres).",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    macField.setText(normalized);
+                }
+            } catch (Throwable ignored) {}
+        });
+        macButtons.addView(pasteMacBtn);
+        if (!deviceMac.isEmpty()) {
+            Button physicalMacBtn = makeButton(
+                    "MAC physique de cet appareil (rarement "
+                            + "celle activée)");
+            physicalMacBtn.setOnClickListener(v -> {
+                macField.setText(deviceMac);
+                Toast.makeText(this,
+                        "MAC physique remplie : seulement si "
+                                + "ton fournisseur a activé "
+                                + "celle-ci, pas l'ID "
+                                + "MyTVOnline.",
+                        Toast.LENGTH_LONG).show();
+            });
+            macButtons.addView(physicalMacBtn);
+        }
+        stalkerSection.addView(macButtons);
         CheckBox stalkerEpgCheck = new CheckBox(this);
         stalkerEpgCheck.setText(
                 "Guide des programmes du portail (EPG)");

@@ -36,11 +36,12 @@ public final class StalkerProtocol {
     public static final String USER_AGENT =
             "Mozilla/5.0 (QtEmbedded; U; Linux; C) "
                     + "AppleWebKit/533.3 (KHTML, like Gecko) "
-                    + "MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
+                    + "MAG250 stbapp ver: 2 rev: 250 Safari/533.3";
     public static final String X_USER_AGENT =
             "Model: MAG250; Link: Ethernet";
 
-    public enum ErrorKind { NON_STANDARD, MAC_REFUSED, LINK_REFUSED }
+    public enum ErrorKind { NON_STANDARD, MAC_REFUSED,
+        LOGIN_REQUIRED, LINK_REFUSED }
 
     public static class ProtocolException extends Exception {
         public final ErrorKind kind;
@@ -121,28 +122,37 @@ public final class StalkerProtocol {
         if (hash >= 0) u = u.substring(0, hash);
         while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
         String lower = u.toLowerCase(Locale.ROOT);
-        if (lower.endsWith("/server/load.php")
-                || lower.endsWith("/load.php")) {
+        if (lower.endsWith(".php")) {
+            // load.php canonique ou portal.php (alias très
+            // répandu des panneaux revendeurs) : tel quel.
             out.add(u);
             return out;
         }
         int sp = lower.indexOf("/stalker_portal");
         if (sp >= 0) {
-            out.add(u.substring(0, sp)
-                    + "/stalker_portal/server/load.php");
-            return out;
+            String base = u.substring(0, sp);
+            out.add(base + "/stalker_portal/server/load.php");
+            out.add(base + "/stalker_portal/portal.php");
+            out.add(base + "/server/load.php");
+            out.add(base + "/portal.php");
+            return dedupe(out);
         }
         if (lower.endsWith("/c")) {
             String parent = u.substring(0, u.length() - 2);
             out.add(parent + "/server/load.php");
+            out.add(parent + "/portal.php");
             out.add(parent + "/stalker_portal/server/load.php");
-            return out;
+            out.add(parent + "/stalker_portal/portal.php");
+            return dedupe(out);
         }
-        // Hôte nu ou chemin quelconque : les deux installations
-        // standard (racine et sous-dossier stalker_portal).
+        // Hôte nu ou chemin quelconque : installations
+        // standard (sous-dossier stalker_portal, racine,
+        // alias portal.php des panneaux revendeurs).
         out.add(u + "/stalker_portal/server/load.php");
         out.add(u + "/server/load.php");
-        return out;
+        out.add(u + "/portal.php");
+        out.add(u + "/stalker_portal/portal.php");
+        return dedupe(out);
     }
 
     /** Origine (schéma + hôte) d'une adresse, pour absolutiser
@@ -173,14 +183,89 @@ public final class StalkerProtocol {
 
     // ------------------------------------------------------- Requêtes
 
+    private static List<String> dedupe(List<String> in) {
+        List<String> out = new ArrayList<>();
+        for (String s : in) if (!out.contains(s)) out.add(s);
+        return out;
+    }
+
+    /** Préfixe MAC virtuelle portail (MyTVOnline/MAG) :
+     *  00:1A:79 (Infomir, MyTVOnline 2) ou 00:1E:B8
+     *  (Formuler récent). Toute autre MAC est souvent
+     *  rejetée d'office par la validation du portail. */
+    public static boolean isPortalMacPrefix(String mac) {
+        String m = normalizeMac(mac);
+        return m.startsWith("00:1A:79:") || m.startsWith("00:1E:B8:");
+    }
+
+    /** Numéro de série déterministe dérivé de la MAC
+     *  (convention émulateurs MAG : md5(MAC)[0..13) maj.).
+     *  device_id/device_id2 restent VIDES volontairement :
+     *  le portail épingle la première valeur non vide à la
+     *  MAC pour toujours ; en inventer une verrouillerait
+     *  MyTVOnline (conflit d'appareil permanent). */
+    public static String derivedSn(String mac) {
+        return hashHex("MD5", normalizeMac(mac)).substring(0, 13);
+    }
+
+    public static String sha1Hex(String value) {
+        return hashHex("SHA-1", value == null ? "" : value)
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private static String hashHex(String algo, String value) {
+        try {
+            byte[] digest = java.security.MessageDigest
+                    .getInstance(algo).digest(
+                            value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.ROOT, "%02X",
+                        b & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "00000000000000000000000000000000";
+        }
+    }
+
+    /** Jeton client (variante handshake de certains
+     *  panneaux : token aléatoire 32 hex majuscules +
+     *  prehash = sha1(token)). */
+    public static String clientToken() {
+        byte[] raw = new byte[16];
+        new java.security.SecureRandom().nextBytes(raw);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : raw) {
+            sb.append(String.format(Locale.ROOT, "%02X", b & 0xFF));
+        }
+        return sb.toString();
+    }
+
     public static Map<String, String> headers(String mac,
                                               String token) {
+        return headers(mac, token, "");
+    }
+
+    public static Map<String, String> headers(String mac,
+                                              String token,
+                                              String loadPhp) {
         Map<String, String> h = new LinkedHashMap<>();
         h.put("User-Agent", USER_AGENT);
         h.put("X-User-Agent", X_USER_AGENT);
-        h.put("Cookie", "mac=" + mac
+        // 1.6.46 : cookie mac URL-encodé en majuscules,
+        // comme un vrai MAG/MyTVOnline
+        // (mac=00%3A1A%3A79%3A…). En clair avec « : »,
+        // beaucoup de portails/pare-feu ne reconnaissent
+        // pas la MAC et refusent tout.
+        h.put("Cookie", "mac=" + enc(normalizeMac(mac))
                 + "; stb_lang=fr; timezone=Europe/Brussels");
         h.put("Accept", "*/*");
+        h.put("Accept-Language", "fr");
+        String origin = originOf(loadPhp);
+        if (!origin.isEmpty()) {
+            h.put("Referer", origin + "/c/");
+        }
         if (token != null && !token.isEmpty()) {
             h.put("Authorization", "Bearer " + token);
         }
@@ -211,12 +296,32 @@ public final class StalkerProtocol {
     }
 
     public static String handshakeUrl(String loadPhp) {
+        return handshakeUrl(loadPhp, "", "");
+    }
+
+    public static String handshakeUrl(String loadPhp,
+                                      String token,
+                                      String prehash) {
         return url(loadPhp, params(
                 "type", "stb", "action", "handshake",
-                "token", "", "prehash", ""));
+                "token", token == null ? "" : token,
+                "prehash", prehash == null ? "" : prehash));
     }
 
     public static String profileUrl(String loadPhp) {
+        return profileUrl(loadPhp, "");
+    }
+
+    public static String profileUrl(String loadPhp, String mac) {
+        String normalized = normalizeMac(mac);
+        String sn = normalized.isEmpty()
+                ? "0000000000000" : derivedSn(normalized);
+        // metrics : objet JSON attendu par Ministra récent
+        // (mac/sn/model/type) ; uid vide, jamais inventé.
+        String metrics = "{\"mac\":\"" + normalized
+                + "\",\"sn\":\"" + sn
+                + "\",\"model\":\"MAG250\",\"type\":\"STB\""
+                + ",\"uid\":\"\",\"random\":\"\"}";
         return url(loadPhp, params(
                 "type", "stb", "action", "get_profile",
                 "hd", "1",
@@ -227,7 +332,7 @@ public final class StalkerProtocol {
                         + "STB API version: 134; "
                         + "Player Engine version: 0x566",
                 "num_banks", "2",
-                "sn", "0000000000000",
+                "sn", sn,
                 "stb_type", "MAG250",
                 "image_version", "218",
                 "video_out", "hdmi",
@@ -236,7 +341,8 @@ public final class StalkerProtocol {
                 "signature", "",
                 "auth_second_step", "0",
                 "hw_version", "1.7-BD-00",
-                "not_valid_token", "0"));
+                "not_valid_token", "0",
+                "metrics", metrics));
     }
 
     public static String genresUrl(String loadPhp) {
@@ -295,10 +401,39 @@ public final class StalkerProtocol {
 
     // -------------------------------------------------------- Réponses
 
+    /** Corps texte d'échec d'authentification Stalker
+     *  (HTTP 200, text/html) : « Authorization failed. »,
+     *  « Access denied. », « Unauthorized request. ».
+     *  Avant 1.6.46, classés « portail non reconnu ». */
+    public static boolean isAuthFailureBody(String body) {
+        if (body == null) return false;
+        String b = body.trim().toLowerCase(Locale.ROOT);
+        return b.equals("authorization failed.")
+                || b.equals("authorization failed")
+                || b.equals("access denied.")
+                || b.equals("access denied")
+                || b.equals("unauthorized request.")
+                || b.equals("unauthorized request");
+    }
+
+    /** Message portail affichable : sans HTML, sans MAC,
+     *  sans URL, borné (msg/block_msg du fournisseur). */
+    public static String cleanPortalMsg(String raw) {
+        if (raw == null) return "";
+        String m = raw.replaceAll("<[^>]*>", " ")
+                .replaceAll("(?i)\\b[0-9a-f]{2}([:-][0-9a-f]{2}){5}\\b",
+                        "[MAC]")
+                .replaceAll("(?i)\\b[a-z][a-z0-9+.-]*://\\S+",
+                        "[adresse]")
+                .replaceAll("\\s+", " ").trim();
+        return m.length() > 160 ? m.substring(0, 160) + "…" : m;
+    }
+
     /** Objet {@code js} de la réponse, ou erreur classée. */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> jsObject(String json)
             throws ProtocolException {
+        if (isAuthFailureBody(json)) throw macRefused();
         Object root;
         try {
             root = new Json(json).parse();
@@ -306,15 +441,72 @@ public final class StalkerProtocol {
             throw nonStandard();
         }
         if (!(root instanceof Map)) throw nonStandard();
-        Object js = ((Map<String, Object>) root).get("js");
-        if (js instanceof Map) return (Map<String, Object>) js;
-        if (js == null && !((Map<String, Object>) root)
-                .containsKey("js")) {
+        Map<String, Object> rootMap = (Map<String, Object>) root;
+        Object js = rootMap.get("js");
+        if (js instanceof Map) {
+            Map<String, Object> jsMap = (Map<String, Object>) js;
+            // js={error|msg} sans données : refus portail
+            // (panneaux revendeurs), pas un catalogue vide.
+            String err = cleanPortalMsg(firstNonEmpty(
+                    str(jsMap.get("error")), ""));
+            if (!err.isEmpty() && !jsMap.containsKey("data")
+                    && !jsMap.containsKey("token")
+                    && !jsMap.containsKey("id")) {
+                throw new ProtocolException(
+                        ErrorKind.MAC_REFUSED,
+                        "Le portail a refusé l'accès : " + err
+                                + " Vérifie la MAC activée "
+                                + "(celle de MyTVOnline) et "
+                                + "l'adresse du portail.");
+            }
+            return jsMap;
+        }
+        if (!rootMap.containsKey("js")) {
+            // {status:1,msg:…} nu : refus (MAC mal formée,
+            // conflit d'appareil, compte désactivé).
+            String status = str(rootMap.get("status"));
+            if ("1".equals(status) || "2".equals(status)) {
+                throw statusRefusal(status, cleanPortalMsg(
+                        firstNonEmpty(str(rootMap.get("msg")),
+                                str(rootMap.get("block_msg")))));
+            }
             throw nonStandard();
         }
         // js présent mais vide/false : portail reconnu,
         // accès refusé pour cette MAC.
         throw macRefused();
+    }
+
+    static ProtocolException statusRefusal(String status,
+                                           String portalMsg) {
+        if ("2".equals(status)) {
+            return new ProtocolException(ErrorKind.LOGIN_REQUIRED,
+                    "Ce portail demande en plus un identifiant "
+                            + "et un mot de passe (connexion en "
+                            + "deux étapes), pas seulement la "
+                            + "MAC. Demande à ton fournisseur "
+                            + "une activation MAC seule, ou ses "
+                            + "identifiants Xtream Codes.");
+        }
+        String detail = portalMsg == null || portalMsg.isEmpty()
+                ? "" : " Message du portail : " + portalMsg;
+        boolean conflict = portalMsg != null
+                && portalMsg.toLowerCase(Locale.ROOT)
+                        .contains("device conflict");
+        return new ProtocolException(ErrorKind.MAC_REFUSED,
+                (conflict
+                        ? "Conflit d'appareil : cette MAC est "
+                                + "déjà liée à un autre boîtier "
+                                + "chez le fournisseur. Demande "
+                                + "une réinitialisation MAC/"
+                                + "appareil, puis réessaie."
+                        : "Adresse MAC refusée par le portail "
+                                + "(non activée, désactivée ou "
+                                + "format rejeté). Vérifie la "
+                                + "MAC de MyTVOnline "
+                                + "(00:1A:79:…), pas la MAC "
+                                + "physique du boîtier.")
+                        + detail);
     }
 
     public static ProtocolException nonStandard() {
@@ -332,10 +524,14 @@ public final class StalkerProtocol {
         return new ProtocolException(ErrorKind.MAC_REFUSED,
                 "Adresse MAC refusée par le portail : elle n'est "
                         + "pas activée (ou plus) chez ce "
-                        + "fournisseur. Vérifie la MAC saisie — "
-                        + "c'est celle du boîtier activé par ton "
-                        + "fournisseur, pas forcément celle de cet "
-                        + "appareil — puis réessaie.");
+                        + "fournisseur. Sur Formuler, la MAC "
+                        + "activée est l'ID affiché dans "
+                        + "MyTVOnline (Menu > Connexions > "
+                        + "Ajouter un portail, souvent "
+                        + "00:1A:79:…), pas la MAC physique "
+                        + "Ethernet/Wi-Fi du boîtier. Ferme "
+                        + "aussi MyTVOnline avant d'essayer "
+                        + "(1 seule connexion).");
     }
 
     public static String handshakeToken(String json)
@@ -360,19 +556,37 @@ public final class StalkerProtocol {
                 str(js.get("name")), str(js.get("login")));
         String status = str(js.get("status"));
         String block = str(js.get("block"));
-        if (id.isEmpty() && name.isEmpty()) throw macRefused();
-        if ("1".equals(block) || (!status.isEmpty()
-                && !"1".equals(status))) {
-            throw new ProtocolException(ErrorKind.MAC_REFUSED,
-                    "Accès MAC désactivé ou expiré chez ce "
-                            + "fournisseur (profil du portail "
-                            + "inactif). Vérifie ton abonnement "
-                            + "et la MAC activée, puis réessaie.");
+        // Sémantique Ministra réelle (1.6.46, inversée
+        // avant : un profil actif était refusé) :
+        // status 0 ou absent + profil = OK ; 1 = refusé/
+        // bloqué (msg/block_msg) ; 2 = identifiants en
+        // plus de la MAC (do_auth).
+        if ("1".equals(status) || "2".equals(status)) {
+            throw statusRefusal(status, cleanPortalMsg(
+                    firstNonEmpty(str(js.get("msg")),
+                            str(js.get("block_msg")))));
         }
+        if ("1".equals(block)
+                || "1".equals(str(js.get("blocked")))) {
+            String msg = cleanPortalMsg(firstNonEmpty(
+                    str(js.get("block_msg")),
+                    str(js.get("msg"))));
+            throw new ProtocolException(ErrorKind.MAC_REFUSED,
+                    "Accès MAC bloqué ou expiré chez ce "
+                            + "fournisseur."
+                            + (msg.isEmpty() ? ""
+                                    : " Message du portail : "
+                                            + msg)
+                            + " Vérifie ton abonnement et la "
+                            + "MAC activée, puis réessaie.");
+        }
+        if (id.isEmpty() && name.isEmpty()) throw macRefused();
         Profile p = new Profile();
         p.name = name;
         p.expiresAtMs = parseDateMs(firstNonEmpty(
                 str(js.get("end_date")),
+                str(js.get("expire_date")),
+                str(js.get("expiration_date")),
                 str(js.get("expire_billing_date"))));
         return p;
     }
@@ -446,11 +660,15 @@ public final class StalkerProtocol {
             String json, Map<String, String> genres,
             String sourceId, String origin)
             throws ProtocolException {
+        if (isAuthFailureBody(json)) throw macRefused();
         if (json == null || !json.contains("\"js\"")) {
+            // {status:1,…} nu = refus, pas non-standard.
+            jsObject(json);
             throw nonStandard();
         }
         if (json.contains("\"js\":false")
-                || json.contains("\"js\": false")) {
+                || json.contains("\"js\": false")
+                || json.contains("\"js\":null")) {
             throw macRefused();
         }
         int dataAt = json.indexOf("\"data\"");
@@ -541,7 +759,10 @@ public final class StalkerProtocol {
             c.stalkerCmd = cmd;
             c.stalkerType = type;
             c.streamId = str(m.get("id"));
-            c.categoryId = str(m.get("category_id"));
+            c.categoryId = firstNonEmpty(
+                    str(m.get("category_id")),
+                    str(m.get("tv_genre_id")),
+                    str(m.get("genre_id")));
             String cat = categories == null ? null
                     : categories.get(c.categoryId);
             c.group = firstNonEmpty(cat == null ? "" : cat,
@@ -566,7 +787,11 @@ public final class StalkerProtocol {
             int minutes = parseInt(str(m.get("time")), 0);
             if (minutes > 0) c.durationSeconds = minutes * 60;
             List<Integer> episodes = episodeNumbers(m.get("series"));
-            if (!episodes.isEmpty() || "series".equals(type)) {
+            if ("itv".equals(type)) {
+                // Repli chaînes via get_ordered_list.
+                c.tvgId = c.streamId;
+            } else if (!episodes.isEmpty()
+                    || "series".equals(type)) {
                 c.series = true;
                 c.seriesId = c.streamId;
                 c.groupedEpisodeCount = episodes.size();

@@ -94,6 +94,8 @@ public final class Net {
         /** Taille annoncée par le serveur (octets bruts, avant
          *  décompression), ou -1 si non annoncée. */
         public final long contentLength;
+        /** URL finale après redirections (1.6.46). */
+        public final String finalUrl;
         private final AtomicLong bytesRead;
         /** Flux lu jusqu'au bout : connexion réutilisable. */
         volatile boolean eof;
@@ -101,11 +103,19 @@ public final class Net {
         private Response(HttpURLConnection conn, InputStream stream,
                          long contentLength, AtomicLong bytesRead,
                          int statusCode) {
+            this(conn, stream, contentLength, bytesRead,
+                    statusCode, "");
+        }
+
+        private Response(HttpURLConnection conn, InputStream stream,
+                         long contentLength, AtomicLong bytesRead,
+                         int statusCode, String finalUrl) {
             this.conn = conn;
             this.stream = stream;
             this.contentLength = contentLength;
             this.bytesRead = bytesRead;
             this.statusCode = statusCode;
+            this.finalUrl = finalUrl == null ? "" : finalUrl;
         }
 
         /** Octets bruts déjà reçus du réseau (progression réelle,
@@ -368,7 +378,7 @@ public final class Net {
             in = new BufferedInputStream(new GZIPInputStream(in, 32768), 32768);
         }
         Response response = new Response(conn, in,
-                contentLength, bytesRead, code);
+                contentLength, bytesRead, code, url);
         holder[0] = response;
         OPEN.add(response);
         return response;
@@ -431,6 +441,46 @@ public final class Net {
                 sb.append(buf, 0, n);
             }
             return sb.toString();
+        }
+    }
+
+    /** Texte + statut + URL finale (redirections portail). */
+    public static final class TextResult {
+        public final String text;
+        public final int statusCode;
+        public final String finalUrl;
+        TextResult(String text, int statusCode, String finalUrl) {
+            this.text = text;
+            this.statusCode = statusCode;
+            this.finalUrl = finalUrl;
+        }
+    }
+
+    public static TextResult getTextWithHeadersResult(String url,
+                                 int maxChars,
+                                 int connectTimeoutMs,
+                                 int readTimeoutMs,
+                                 java.util.Map<String, String> headers)
+            throws Exception {
+        try (Response response = open(url, null, connectTimeoutMs,
+                readTimeoutMs, headers);
+             BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(response.stream,
+                             StandardCharsets.UTF_8), 8192)) {
+            StringBuilder sb = new StringBuilder(
+                    Math.min(maxChars, 8192));
+            char[] buf = new char[8192];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                if (sb.length() + n > maxChars) {
+                    throw new IOException("Réponse trop volumineuse "
+                            + "(plus de " + maxChars
+                            + " caractères).");
+                }
+                sb.append(buf, 0, n);
+            }
+            return new TextResult(sb.toString(),
+                    response.statusCode, response.finalUrl);
         }
     }
 
