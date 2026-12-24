@@ -2231,7 +2231,8 @@ function cooldownMsFor(e,retryAfterSec,fails){
     return 180000;
   }
   if(status===401||status===403||/^auth-/.test(code)||
-     code==="stalker-blocked")return 180000;
+     code==="stalker-blocked"||
+     code==="stalker-login-required")return 180000;
   if(code==="cancelled"||code==="cooldown")return 0;
   /* Blocage navigateur déterministe (contenu mixte/CORS) : aucune
      requête n'a atteint le fournisseur, aucune pause à imposer. */
@@ -2776,13 +2777,78 @@ function stalkerHeaders(mac,token,viaRelay){
      comportement (relais), pour les appels historiques. */
   var h={};
   if(viaRelay!==false)
-    h["X-DB-Mac"]=normalizeMac(mac)||String(mac||"");
+    /* Encodée : le relais recopie cette valeur dans le cookie
+       mac= du portail, qui doit être URL-encodé comme un vrai
+       MAG (mac=00%3A1A%3A79%3A…) ; en clair avec « : », beaucoup
+       de portails ne reconnaissent pas la MAC. */
+    h["X-DB-Mac"]=encodeURIComponent(normalizeMac(mac)||String(mac||""));
   if(token)h.Authorization="Bearer "+token;
   return h;
 }
 function stalkerJs(data){
   if(!data||typeof data!=="object")return null;
   return data.js&&typeof data.js==="object"?data.js:data;
+}
+/* MD5 hexadécimal (RFC 1321), implémentation pure compacte :
+   nécessaire au sn dérivé Ministra, crypto.subtle ne fait pas
+   MD5. Entrée ASCII (MAC normalisée). */
+function md5Hex(input){
+  var K=[],S=[7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  for(var i=0;i<64;i++)
+    K[i]=Math.floor(Math.abs(Math.sin(i+1))*4294967296);
+  var str=String(input||""),bytes=[];
+  for(i=0;i<str.length;i++)bytes.push(str.charCodeAt(i)&255);
+  var bitLen=bytes.length*8;
+  bytes.push(128);
+  while(bytes.length%64!==56)bytes.push(0);
+  for(i=0;i<8;i++)bytes.push(Math.floor(bitLen/Math.pow(2,8*i))&255);
+  var a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476;
+  function rol(x,n){return (x<<n)|(x>>>(32-n));}
+  for(var chunk=0;chunk<bytes.length;chunk+=64){
+    var M=[];
+    for(i=0;i<16;i++)M[i]=bytes[chunk+4*i]|(bytes[chunk+4*i+1]<<8)|
+      (bytes[chunk+4*i+2]<<16)|(bytes[chunk+4*i+3]<<24);
+    var A=a0,B=b0,C=c0,D=d0;
+    for(i=0;i<64;i++){
+      var F,g;
+      if(i<16){F=(B&C)|(~B&D);g=i;}
+      else if(i<32){F=(D&B)|(~D&C);g=(5*i+1)%16;}
+      else if(i<48){F=B^C^D;g=(3*i+5)%16;}
+      else{F=C^(B|~D);g=(7*i)%16;}
+      F=(F+A+K[i]+M[g])|0;
+      A=D;D=C;C=B;
+      B=(B+rol(F,S[i]))|0;
+    }
+    a0=(a0+A)|0;b0=(b0+B)|0;c0=(c0+C)|0;d0=(d0+D)|0;
+  }
+  return [a0,b0,c0,d0].map(function(w){
+    var out="";
+    for(var j=0;j<4;j++){
+      var byte=(w>>>(8*j))&255;
+      out+=(byte<16?"0":"")+byte.toString(16);
+    }
+    return out;
+  }).join("");
+}
+/* sn déterministe dérivé de la MAC (convention émulateurs MAG,
+   parité Android derivedSn) : md5(MAC)[0..13) en majuscules.
+   device_id/device_id2 restent vides : le portail épingle la
+   première valeur non vide à la MAC pour toujours. */
+function stalkerDerivedSn(mac){
+  var m=normalizeMac(mac);
+  return m?md5Hex(m).slice(0,13).toUpperCase():"0000000000000";
+}
+/* Message portail affichable (parité Android cleanPortalMsg) :
+   sans HTML, sans MAC, sans URL, borné à 160 caractères. */
+function stalkerCleanPortalMsg(raw){
+  var m=String(raw||"").replace(/<[^>]*>/g," ")
+    .replace(/\b[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\b/g,"[MAC]")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,"[adresse]")
+    .replace(/\s+/g," ").trim();
+  return m.length>160?m.slice(0,160)+"…":m;
 }
 function stalkerToken(data){
   var js=stalkerJs(data);
@@ -2808,42 +2874,78 @@ function stalkerJsState(data){
 }
 function stalkerHandshakeVerdict(data){
   var st=stalkerJsState(data);
-  if(st.kind!=="ok")return{ok:false,code:st.kind};
+  if(st.kind!=="ok"){
+    /* {status:1|2,msg:…} nu, sans objet js : refus portail
+       (parité Android jsObject), pas non-standard. */
+    if(data&&typeof data==="object"&&!Array.isArray(data)&&
+       (String(data.status)==="1"||String(data.status)==="2"))
+      return{ok:false,
+        code:String(data.status)==="2"?"login-required":"blocked",
+        portalMsg:stalkerCleanPortalMsg(data.msg||data.block_msg||"")};
+    return{ok:false,code:st.kind};
+  }
   var token=stalkerToken(data);
-  if(!token)return{ok:false,code:"blocked"};
+  if(!token){
+    var js=st.js;
+    if(js&&!Array.isArray(js)&&
+       (String(js.status)==="1"||String(js.status)==="2"))
+      return{ok:false,
+        code:String(js.status)==="2"?"login-required":"blocked",
+        portalMsg:stalkerCleanPortalMsg(js.msg||js.block_msg||"")};
+    return{ok:false,code:"blocked",
+      portalMsg:js&&!Array.isArray(js)?
+        stalkerCleanPortalMsg(js.msg||js.block_msg||js.error||""):""};
+  }
   return{ok:true,token:token};
 }
 function stalkerProfileVerdict(data){
   var st=stalkerJsState(data);
-  if(st.kind!=="ok")return{ok:false,code:st.kind};
+  if(st.kind!=="ok"){
+    if(data&&typeof data==="object"&&!Array.isArray(data)&&
+       (String(data.status)==="1"||String(data.status)==="2"))
+      return{ok:false,
+        code:String(data.status)==="2"?"login-required":"blocked",
+        portalMsg:stalkerCleanPortalMsg(data.msg||data.block_msg||"")};
+    return{ok:false,code:st.kind};
+  }
   var js=st.js;
   if(Array.isArray(js))return{ok:false,code:"nonstandard"};
   var name=js.fname||js.name||js.login||"";
-  /* Parité Android parseProfile : block=1 ou status présent
-     différent de 1 = accès inactif ; id et nom absents = MAC
-     refusée (avant : status 2 accepté, profil vide « non
-     standard »). Aucun message du portail n'est repris tel quel
-     (il peut contenir adresse/MAC) : code seul. */
-  if(String(js.block)==="1"||
-     (js.status!=null&&String(js.status)!==""&&String(js.status)!=="1"))
-    return{ok:false,code:"blocked"};
+  /* Sémantique Ministra réelle (parité Android 1.6.46, inversée
+     avant : un profil actif était refusé) : status 0 ou absent
+     + profil = OK ; 1 = refusé/bloqué (msg/block_msg nettoyé) ;
+     2 = identifiants requis en plus de la MAC. */
+  if(String(js.status)==="2")
+    return{ok:false,code:"login-required",
+      portalMsg:stalkerCleanPortalMsg(js.msg||js.block_msg||"")};
+  if(String(js.status)==="1"||String(js.block)==="1"||
+     String(js.blocked)==="1")
+    return{ok:false,code:"blocked",
+      portalMsg:stalkerCleanPortalMsg(js.block_msg||js.msg||"")};
   if((js.id==null||String(js.id)==="")&&!name)
-    return{ok:false,code:"blocked"};
-  return{ok:true,name:name,endDate:js.end_date||js.expire_billing_date||"",
+    return{ok:false,code:"blocked",
+      portalMsg:stalkerCleanPortalMsg(js.msg||js.block_msg||"")};
+  return{ok:true,name:name,
+    endDate:js.end_date||js.expire_date||js.expiration_date||
+      js.expire_billing_date||"",
     tariff:js.tariff_plan_name||""};
 }
-/* Paramètres get_profile identiques à Android : sn/device_id
-   vides et auth_second_step=0. Avant, le web envoyait sn=dérivé
-   de la MAC, device_id rempli et auth_second_step=1, ce qui peut
-   déclencher une 2e étape d'authentification (login/mot de passe)
-   ou un refus de profil sur les portails stricts. */
-function stalkerProfileParams(){
+/* Paramètres get_profile parité Android : sn dérivé
+   md5(MAC)[0..13), metrics, device_id vides (jamais inventés :
+   le portail les épingle à la MAC), auth_second_step=0. */
+function stalkerProfileParams(mac){
+  var m=normalizeMac(mac)||"",sn=stalkerDerivedSn(m);
   return{hd:1,
     ver:"ImageDescription: 0.2.18-250; ImageDate: Wed Aug 29 10:49:53 EEST 2018; PORTAL version: 5.6.1; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566",
-    num_banks:2,sn:"0000000000000",stb_type:"MAG250",
+    num_banks:2,sn:sn,stb_type:"MAG250",
     image_version:218,video_out:"hdmi",device_id:"",device_id2:"",
     signature:"",auth_second_step:0,hw_version:"1.7-BD-00",
-    not_valid_token:0};
+    not_valid_token:0,
+    /* metrics attendu par Ministra récent (parité Android) ;
+       le relais transmet la query telle quelle. uid vide,
+       jamais inventé. */
+    metrics:JSON.stringify({mac:m,sn:sn,model:"MAG250",
+      type:"STB",uid:"",random:""})};
 }
 function stalkerList(data){
   var js=stalkerJs(data);
@@ -4717,6 +4819,8 @@ if(typeof module!=="undefined"&&module.exports){
     stalkerHandshakeVerdict:stalkerHandshakeVerdict,
     stalkerBrowserBlock:stalkerBrowserBlock,
     stalkerProfileParams:stalkerProfileParams,
+    stalkerDerivedSn:stalkerDerivedSn,md5Hex:md5Hex,
+    stalkerCleanPortalMsg:stalkerCleanPortalMsg,
     stalkerList:stalkerList,stalkerCategories:stalkerCategories,
     mapStalkerChannels:mapStalkerChannels,mapStalkerVod:mapStalkerVod,
     mapStalkerSeries:mapStalkerSeries,stalkerEpisodes:stalkerEpisodes,
@@ -5158,7 +5262,7 @@ function noteLoadFailure(section,e,src){
   src=src||activeSource();
   var status=e.status,code=errorCodeOf(e);
   if(status===401||status===403||status===429||/^auth-/.test(code)||
-     code==="stalker-blocked"){
+     code==="stalker-blocked"||code==="stalker-login-required"){
     /* Circuit ouvert : les requêtes encore en file ne partiront pas. */
     loadAbortCode=code;
     setCooldown(src,e,section);
@@ -6973,6 +7077,11 @@ function stalkerErrorMsg(e,src){
       "habituelle : http://serveur/stalker_portal/c/ ou "+
       "http://serveur/c/), puis réessaie. Si ton fournisseur "+
       "donne une autre forme d’adresse, mets-la telle quelle.";
+  if(code==="stalker-login-required")
+    return "Ce portail demande en plus un identifiant et un "+
+      "mot de passe (connexion en deux étapes), pas seulement "+
+      "la MAC. Demande à ton fournisseur une activation MAC "+
+      "seule, ou ses identifiants Xtream Codes.";
   if(code==="stalker-blocked")
     return "Portail joint, mais cette adresse MAC n’est pas "+
       "activée (ou l’abonnement est bloqué/expiré). La MAC utile "+
@@ -6980,7 +7089,8 @@ function stalkerErrorMsg(e,src){
       "MAC physique de cet appareil, illisible par le "+
       "navigateur) : donne-la exactement au fournisseur, ou "+
       "recopie celle déjà activée sur ton boîtier. Même MAC que "+
-      "le boîtier = une seule connexion : coupe l’autre appareil.";
+      "le boîtier = une seule connexion : coupe l’autre appareil."+
+      (e&&e.portalMsg?"\nMessage du portail : "+e.portalMsg:"");
   if(stalkerViaRelay())
     return "Portail Stalker injoignable via le relais ("+
       shortLoadError(e)+"). Vérifie l’URL du portail, que le "+
@@ -7038,7 +7148,8 @@ function stalkerAuthenticate(src,gen){
         cancelled:cancelled
       }).then(function(data){
         var v=stalkerHandshakeVerdict(data);
-        if(!v.ok)throw stalkerErr("stalker-"+v.code);
+        if(!v.ok){var he=stalkerErr("stalker-"+v.code);
+          if(v.portalMsg)he.portalMsg=v.portalMsg;throw he;}
         var session={loadPhp:loadPhp,token:v.token,mac:mac,
           portal:src.server};
         if(gen!=null&&gen!==generation)
@@ -7046,14 +7157,15 @@ function stalkerAuthenticate(src,gen){
         if(gen!=null)setConnectProgress("verify",{
           label:"Token reçu — vérification du profil MAC"});
         return stalkerFetch(src,session,"stb","get_profile",
-          stalkerProfileParams(),
+          stalkerProfileParams(src.mac),
           {section:"Connexion Stalker",gatePriority:0,retries:0,
            firstByteCapMs:10000,totalCapMs:15000,
            noRetryTimeoutFirst:true,priority:"high",
            cancelled:cancelled})
         .then(function(profile){
           var pv=stalkerProfileVerdict(profile);
-          if(!pv.ok)throw stalkerErr("stalker-"+pv.code);
+          if(!pv.ok){var pe=stalkerErr("stalker-"+pv.code);
+            if(pv.portalMsg)pe.portalMsg=pv.portalMsg;throw pe;}
           session.profile=pv;
           return session;
         });
@@ -7072,7 +7184,8 @@ function stalkerAuthenticate(src,gen){
       /* MAC refusée : portail reconnu, les autres candidates
          donneraient le même refus — arrêt, pas d'essais en plus
          sur une connexion fournisseur unique. */
-      if(e&&e.code==="stalker-blocked")throw e;
+      if(e&&(e.code==="stalker-blocked"||
+         e.code==="stalker-login-required"))throw e;
       /* Direct web sans réponse lisible (TypeError réseau) :
          CORS/cookie, même blocage sur toutes les candidates du
          même hôte — message navigateur clair, sans réessayer. */
@@ -7128,6 +7241,7 @@ function connectStalker(src,gen){
     return session;
   }).catch(function(e){
     if(e&&(e.code==="stalker-blocked"||
+       e.code==="stalker-login-required"||
        (e.code==="http"&&(e.status===401||e.status===403))))
       noteLoadFailure("Connexion Stalker",e,src);
     throw e;
@@ -13154,7 +13268,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=48",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=49",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
