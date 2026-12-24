@@ -692,7 +692,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.44</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.45</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -4541,6 +4541,78 @@ function parseXmltvProgrammes(text,wantedIds,startMs,endMs,opts){
   return out;
 }
 
+
+/* ===== 1.6.45 : chaînes adultes (source personnelle seulement),
+   PIN, RAM web honnête (logique pure) ===== */
+/* Détection prudente : marqueurs explicites dans le groupe
+   (large) ou le nom (strict). « 18 » seul ne suffit pas
+   (chaîne 18), il faut 18+/+18/🔞 ou un mot explicite. */
+function adultTextMatch(text,broad){
+  var raw=String(text||"").toLowerCase();
+  if(raw.indexOf("🔞")>=0)return true;
+  if(/(^|[^0-9])18\s*\+|(^|[^0-9])\+\s*18([^0-9]|$)/.test(raw))
+    return true;
+  var n=" "+norm(raw)+" ";
+  var strict=["adult","adults","adulte","adultes","xxx","porno",
+    "porn","erotic","erotica","erotique","hustler","playboy",
+    "penthouse","brazzers","dorcel","milf","fetish","bdsm"];
+  for(var i=0;i<strict.length;i++)
+    if(n.indexOf(" "+strict[i]+" ")>=0)return true;
+  if(broad){
+    var wide=["sexe","sex","vivid","redlight","babes",
+      "pornographique","erotisme"];
+    for(var j=0;j<wide.length;j++)
+      if(n.indexOf(" "+wide[j]+" ")>=0)return true;
+    if(n.indexOf(" red light ")>=0)return true;
+  }
+  return false;
+}
+function isAdultGroupName(group){return adultTextMatch(group,true);}
+function isAdultItem(it){
+  if(!it)return false;
+  if(it.kind&&it.kind!=="live")return false;
+  return adultTextMatch(it.group,true)||
+    adultTextMatch(it.name,false);
+}
+/* Section Adultes : source personnelle de l'utilisateur
+   uniquement. Source gratuite (ou absente) = toujours vide,
+   aucune source adulte intégrée. */
+function adultItemsFor(items,sourceType){
+  if(!sourceType||sourceType==="free"||!Array.isArray(items))
+    return [];
+  return items.filter(isAdultItem);
+}
+function adultPinValidFormat(pin){
+  return /^\d{4,8}$/.test(String(pin||"").trim());
+}
+/* RAM : le web ne donne ni la RAM totale/libre d'un boîtier,
+   d'une TV ou d'un téléphone, ni son occupation par l'app.
+   navigator.deviceMemory (rare, plafonné) et le tas JS
+   (Chrome) sont des indications partielles, étiquetées
+   comme telles ; sinon indisponible, rien d'inventé. */
+function ramInfoText(deviceMemory,heapUsed,heapLimit){
+  var parts=[];
+  if(deviceMemory&&isFinite(+deviceMemory)&&+deviceMemory>0)
+    parts.push("Indication navigateur : environ "+deviceMemory+
+      " Go de mémoire appareil (valeur plafonnée et arrondie "+
+      "par le navigateur, pas la RAM libre).");
+  if(heapUsed&&isFinite(+heapUsed)&&+heapUsed>0)
+    parts.push("Tas JavaScript de cette page : environ "+
+      Math.round(+heapUsed/1048576)+" Mo utilisés"+
+      (heapLimit&&isFinite(+heapLimit)&&+heapLimit>0?
+        " (limite JS environ "+
+        Math.round(+heapLimit/1048576)+" Mo)":"")+
+      " — ce n'est pas la RAM du boîtier.");
+  if(!parts.length)
+    return "RAM indisponible en web : ce navigateur ne donne "+
+      "ni la RAM totale/libre du boîtier, de la TV ou de "+
+      "l'iPhone, ni la part utilisée par Donbonbon TV. "+
+      "Aucun chiffre n'est inventé. Pour un suivi RAM réel, "+
+      "il faut l'app native (Android) ou les réglages système "+
+      "de l'appareil.";
+  return parts.join(" ")+" La RAM totale/libre réelle de "+
+    "l'appareil reste indisponible en web.";
+}
 if(typeof module!=="undefined"&&module.exports){
   module.exports={PLAYER_BAR_HIDE_MS:PLAYER_BAR_HIDE_MS,playerBarShouldHide:playerBarShouldHide,SEEK_STEP_SECONDS:SEEK_STEP_SECONDS,seekTargetSeconds:seekTargetSeconds,playerBackAction:playerBackAction,pickNextSpatial:pickNextSpatial,subtitleChoices:subtitleChoices,pickSubtitle:pickSubtitle,subtitleLabel:subtitleLabel,norm:norm,seriesKey:seriesKey,parseSE:parseSE,cleanTitle:cleanTitle,
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
@@ -4676,7 +4748,10 @@ if(typeof module!=="undefined"&&module.exports){
     epgPlanLoad:epgPlanLoad,makeEpgQueue:makeEpgQueue,
     xmltvUrlFromHeader:xmltvUrlFromHeader,
     xmltvTimeMs:xmltvTimeMs,
-    parseXmltvProgrammes:parseXmltvProgrammes};
+    parseXmltvProgrammes:parseXmltvProgrammes,
+    isAdultGroupName:isAdultGroupName,isAdultItem:isAdultItem,
+    adultItemsFor:adultItemsFor,adultPinValidFormat:adultPinValidFormat,
+    ramInfoText:ramInfoText};
 }
 </script>
 
@@ -4781,7 +4856,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null;
-var APP_VERSION="1.6.44";
+var APP_VERSION="1.6.45";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -8083,7 +8158,8 @@ function openMenu(){
   /* Récupération sans redémarrer la TV : menu accessible
      même pendant un chargement, après inactivité. */
   if(menuOpen)return;
-  if($("player").classList.contains("open"))return;
+  /* 1.6.45 : menu aussi pendant la lecture, en surimpression
+     (la lecture continue, Retour reprend). */
   if(document.querySelector(".modal.open"))return;
   var ae=document.activeElement;
   menuReturnFocus=(ae&&ae!==document.body&&document.contains(ae))?ae:null;
@@ -8180,7 +8256,6 @@ document.addEventListener("keydown",function(ev){
     return;
   }
   if((key==="Menu"||key==="ContextMenu"||code===10133)&&
-     !$("player").classList.contains("open")&&
      !document.querySelector(".modal.open")){
     ev.preventDefault();ev.stopPropagation();openMenu();
   }
@@ -10461,7 +10536,7 @@ function playerFocusLists(){
     return !r||(r.width>=2&&r.height>=2);
   }
   var top=[$("btnPrev"),$("btnNext"),$("btnPlayerFav"),
-    $("btnPlayerSubs"),$("btnPlayerRestart"),$("btnPlayerStop"),
+    $("btnPlayerSubs"),$("btnPlayerRestart"),$("btnPlayerStop"),$("btnPlayerMenu"),
     $("btnClosePlayer")].filter(vis);
   var bottom=[$("btnPlayPause"),$("btnSeekBack"),$("btnSeekFwd"),
     $("playerSeek"),$("btnFullscreen")].filter(vis);
@@ -12569,7 +12644,7 @@ function bindSourceImport(buttonId,inputId,preferredType){
     }
     if(!loading)return;
     if(ev.target&&ev.target.closest&&
-       ev.target.closest("#btnLoadCancel,#btnLoadRescue,#btnLoadJournal,#btnLoadCache,#btnLoadSources,#modalJournal")){
+       ev.target.closest("#btnLoadCancel,#btnLoadRescue,#btnLoadJournal,#btnLoadCache,#btnLoadSources,#modalJournal,#db45LoadNav")){
       if(type==="keydown"&&(ev.key==="Escape"||ev.key==="BrowserBack"||
           ev.keyCode===10009||ev.keyCode===461)&&
          $("modalJournal").classList.contains("open")){
@@ -12579,6 +12654,10 @@ function bindSourceImport(buttonId,inputId,preferredType){
       }
       return;
     }
+    /* 1.6.45 : flèches/Tab toujours libres sur l'écran de
+       chargement (navigation D-pad vers onglets et actions,
+       gérée par la couche db45). */
+    if(type==="keydown"&&/^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Tab)$/.test(ev.key||""))return;
     /* 1.6.18 : Retour/Échap annule aussi à la télécommande/clavier.
        Sans cela, le garde bloquait toutes les touches et le bouton
        Annuler (sans focus) était inatteignable sur TV. */
@@ -12953,7 +13032,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=46",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=47",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
@@ -15749,6 +15828,607 @@ document.addEventListener("click",function(ev){
     ev.preventDefault();ev.stopPropagation();
   }
 },true);
+</script>
+<style>
+/* ===== 1.6.45 : Adultes PIN, navigation pendant chargement,
+   menu en lecture, RAM honnête ===== */
+.loadBox{max-height:94dvh;overflow-y:auto}
+#db45LoadNav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px}
+#db45LoadNav button{flex:1 1 30%;min-height:52px;padding:12px 8px;font-weight:700}
+#db45LoadNav .db45LoadHint{flex:1 1 100%;color:var(--mut);font-size:.92em;line-height:1.4}
+#modalMenu.db45OverPlayer{background:rgba(0,0,0,.42)}
+.db45AdultRow{display:flex;gap:8px;align-items:stretch;margin:8px 0}
+.db45AdultRow .db45AdultPlay{flex:1;text-align:left;min-height:52px}
+.db45AdultRow .db45AdultPlay small{display:block;color:var(--mut);margin-top:3px;font-weight:400}
+.db45AdultRow .db45AdultFav{flex:0 0 auto;min-width:56px;font-size:22px}
+@media(min-width:1400px){#db45LoadNav button{min-height:76px;font-size:26px}.db45AdultRow .db45AdultPlay{min-height:76px;font-size:26px}}
+</style>
+<script>
+"use strict";
+/* ===== Donbonbon TV 1.6.45 (web, lot 2026-12-24) =====
+   1) Onglet/section « 🔒 Adultes » verrouillé par PIN (défaut
+      0000, modifiable, hash salé local) : uniquement les chaînes
+      adultes détectées dans la source PERSONNELLE active de
+      l'utilisateur. Aucune source adulte gratuite/piratée n'est
+      intégrée ; source gratuite = section vide. Les chaînes
+      adultes sont retirées du Direct/Favoris/recherche/guide
+      tant que le PIN n'a pas été saisi.
+   2) Écran de chargement : navigation complète (Direct, Films,
+      Séries, Favoris, Adultes, Paramètres, Menu) tactile et
+      D-pad ; choisir une destination fait passer le chargement
+      en arrière-plan (barre discrète, annulable), les sections
+      s'affichent dès qu'elles sont prêtes.
+   3) Pendant la lecture : touche Menu (télécommande Samsung)
+      ou bouton « ☰ Menu » du lecteur (téléphone) ouvre le menu
+      principal en surimpression sans arrêter la lecture ;
+      Retour / « Reprendre la lecture » referme et reprend.
+   4) RAM : le web ne mesure pas la RAM du boîtier/TV/téléphone ;
+      affichage honnête dans Personnaliser, aucun chiffre inventé. */
+var db45State=(function(){
+  var s=LS.get("v45",null);
+  if(!s||typeof s!=="object"||Array.isArray(s))s={};
+  if(!s.adultPin||typeof s.adultPin!=="object"||
+     !s.adultPin.hash||!s.adultPin.salt)s.adultPin=null;
+  return s;
+})();
+function db45Save(){return LS.set("v45",db45State);}
+var db45AdultUnlocked=false,db45KeepUnlock=false;
+var db45MenuFromPlayer=false,db45AdultQuery="";
+
+/* --- PIN adultes : défaut 0000 tant qu'aucun PIN personnel
+   n'est enregistré (hash salé, jamais en clair). --- */
+function db45AdultPinIsDefault(){return !db45State.adultPin;}
+function db45CheckAdultPin(pin){
+  pin=String(pin||"").trim();
+  if(db45AdultPinIsDefault())
+    return Promise.resolve(pin==="0000");
+  return db41HashPin(pin,db45State.adultPin.salt).then(function(h){
+    return h===db45State.adultPin.hash;});
+}
+function db45SetAdultPin(currentPin,newPin){
+  newPin=String(newPin||"").trim();
+  if(!adultPinValidFormat(newPin))
+    return Promise.resolve({ok:false,
+      msg:"Nouveau PIN : 4 à 8 chiffres."});
+  return db45CheckAdultPin(currentPin).then(function(ok){
+    if(!ok)return{ok:false,msg:"PIN actuel incorrect."};
+    var salt=Array.prototype.map.call(
+      crypto.getRandomValues(new Uint8Array(8)),
+      function(b){return (b<16?"0":"")+b.toString(16);}).join("");
+    return db41HashPin(newPin,salt).then(function(h){
+      db45State.adultPin={salt:salt,hash:h};
+      if(!db45Save())return{ok:false,
+        msg:"PIN non enregistré (stockage local plein ou indisponible)."};
+      return{ok:true,msg:"PIN Adultes enregistré (local à cet appareil)."};
+    });
+  });
+}
+function db45RelockAdult(){
+  db45AdultUnlocked=false;db45KeepUnlock=false;
+}
+
+/* --- Section Adultes (modale plein écran, D-pad/tactile) --- */
+var db45AdultModal=db41Modal("db45Adult","🔒 Chaînes adultes");
+function db45AdultItems(){
+  var src=activeSource();
+  return adultItemsFor(catalog.live||[],src?src.type:null);
+}
+function db45RenderAdult(){
+  var body=$("db45AdultBody");if(!body)return;
+  body.innerHTML="";
+  if(!db45AdultUnlocked){
+    body.appendChild(db41El("p","db41Note",
+      "Section verrouillée. Entre le PIN Adultes pour afficher "+
+      "les chaînes adultes de ta source personnelle active. "+
+      "Aucune source adulte n'est intégrée à Donbonbon TV."));
+    var input=db41El("input");input.id="db45AdultPinInput";
+    input.type="password";input.inputMode="numeric";
+    input.autocomplete="off";input.placeholder="PIN Adultes";
+    var msg=db41El("p","db41Note");msg.id="db45AdultMsg";
+    var row=db41El("div","db41Row");
+    var ok=db41El("button","primary","Déverrouiller");
+    ok.id="db45AdultUnlock";
+    function tryUnlock(){
+      db45CheckAdultPin(input.value).then(function(good){
+        if(good){
+          db45AdultUnlocked=true;input.value="";
+          db45RenderAdult();
+          var first=$("db45AdultBody").querySelector(
+            "input[type=search],button");
+          if(first)try{first.focus({preventScroll:true});}
+            catch(e){try{first.focus();}catch(e2){}}
+        }else{
+          msg.textContent="PIN incorrect.";
+          input.value="";try{input.focus();}catch(e){}
+        }
+      });
+    }
+    ok.onclick=tryUnlock;
+    input.addEventListener("keydown",function(ev){
+      if(ev.key==="Enter"){ev.preventDefault();tryUnlock();}});
+    row.appendChild(ok);
+    body.appendChild(input);body.appendChild(msg);
+    body.appendChild(row);
+    return;
+  }
+  var src=activeSource();
+  if(!src||src.type==="free"){
+    body.appendChild(db41El("p","db41Note",
+      "Aucune chaîne adultes ici : la source active est "+
+      (src?"la source gratuite":"absente")+
+      ". Donbonbon TV n'intègre aucune source adulte gratuite "+
+      "ou piratée. Bascule sur ta source personnelle "+
+      "(Mes sources) : seules ses chaînes adultes s'afficheront."));
+  }else{
+    var items=db45AdultItems();
+    body.appendChild(db41El("p","db41Note",
+      items.length+" chaîne(s) adultes détectée(s) dans ta "+
+      "source personnelle « "+src.name+" » uniquement. "+
+      "Elles sont masquées du Direct, des Favoris, de la "+
+      "recherche et du guide tant que cette section est verrouillée."+
+      ((loading||bgLoading)?
+        " Chargement du catalogue en cours : la liste se "+
+        "complétera, bouton « Actualiser la liste » ci-dessous.":"")));
+    var search=db41El("input");search.type="search";
+    search.id="db45AdultSearch";
+    search.placeholder="Rechercher une chaîne adultes…";
+    search.autocomplete="off";search.value=db45AdultQuery;
+    var st=null;
+    search.addEventListener("input",function(){
+      clearTimeout(st);
+      st=setTimeout(function(){
+        db45AdultQuery=search.value;db45RenderAdult();
+        var f=$("db45AdultSearch");
+        if(f)try{f.focus({preventScroll:true});}catch(e){}
+      },250);});
+    body.appendChild(search);
+    var q=norm(db45AdultQuery);
+    var shown=items.filter(function(it){
+      return !q||norm(it.name).indexOf(q)>=0||
+        norm(it.group).indexOf(q)>=0;});
+    var list=db41El("div","db41List");list.id="db45AdultList";
+    if(!shown.length)list.appendChild(db41El("p","db41Note",
+      items.length?"Aucune chaîne pour cette recherche.":
+      "Aucune chaîne adultes détectée dans le catalogue "+
+      "Direct de cette source (groupe ou nom contenant "+
+      "adult/xxx/18+/porno/érotique…)."));
+    shown.slice(0,300).forEach(function(it,idx){
+      var r=db41El("div","db45AdultRow");
+      var play=db41El("button","db45AdultPlay");
+      play.appendChild(document.createTextNode(
+        "📺 "+(it.name||"Chaîne")));
+      play.appendChild(db41El("small",null,it.group||""));
+      play.onclick=function(){
+        db45KeepUnlock=true;
+        db41Close(db45AdultModal);
+        playItem(it,shown,idx,null,0);
+      };
+      var fav=db41El("button","db45AdultFav",
+        isFav(it)?"★":"☆");
+      fav.setAttribute("aria-label",
+        (isFav(it)?"Retirer des favoris : ":"Ajouter aux favoris : ")+
+        (it.name||""));
+      fav.setAttribute("aria-pressed",isFav(it)?"true":"false");
+      fav.onclick=function(){
+        toggleFav(it,fav);db45RenderAdult();};
+      r.appendChild(play);r.appendChild(fav);
+      list.appendChild(r);
+    });
+    if(shown.length>300)list.appendChild(db41El("p","db41Note",
+      "Affichage borné à 300 chaînes sur "+shown.length+
+      " : précise la recherche pour les autres."));
+    body.appendChild(list);
+  }
+  var actions=db41El("div","db41Row");
+  var refresh=db41El("button","ghost","↻ Actualiser la liste");
+  refresh.onclick=function(){db45RenderAdult();};
+  var lock=db41El("button","ghost","🔒 Verrouiller maintenant");
+  lock.onclick=function(){
+    db45RelockAdult();db45RenderAdult();
+    var inp=$("db45AdultPinInput");
+    if(inp)try{inp.focus();}catch(e){}
+  };
+  actions.appendChild(refresh);actions.appendChild(lock);
+  body.appendChild(actions);
+  db45AppendPinChange(body,function(){db45RenderAdult();});
+}
+function db45AppendPinChange(body,after){
+  db41Section(body,"🔒 PIN Adultes");
+  body.appendChild(db41El("p","db41Note",
+    db45AdultPinIsDefault()?
+    "PIN actuel : 0000 (par défaut, jamais changé). "+
+    "Change-le ci-dessous : 4 à 8 chiffres, enregistré en "+
+    "hash salé sur cet appareil uniquement.":
+    "PIN personnel enregistré (hash salé local, jamais en clair)."));
+  var cur=db41El("input");cur.type="password";
+  cur.inputMode="numeric";cur.autocomplete="off";
+  cur.placeholder="PIN actuel";cur.id="db45PinCurrent";
+  var nw=db41El("input");nw.type="password";
+  nw.inputMode="numeric";nw.autocomplete="off";
+  nw.placeholder="Nouveau PIN (4 à 8 chiffres)";
+  nw.id="db45PinNew";
+  var row=db41El("div","db41Row");
+  var btn=db41El("button","primary","Changer le PIN Adultes");
+  btn.onclick=function(){
+    db45SetAdultPin(cur.value,nw.value).then(function(r){
+      showFavToast(r.msg);
+      if(r.ok&&after)after();
+    });};
+  row.appendChild(btn);
+  body.appendChild(cur);body.appendChild(nw);
+  body.appendChild(row);
+}
+function db45OpenAdult(){
+  if($("player").classList.contains("open"))closePlayer();
+  db45RenderAdult();
+  db41Open(db45AdultModal,
+    db45AdultUnlocked?$("db45AdultSearch"):
+      $("db45AdultPinInput"));
+}
+/* Fermeture de la section = reverrouillage (sauf lecture
+   lancée depuis la section : reverrouillé à la fin du lecteur). */
+(function(){
+  var origClose=db41Close;
+  db41Close=function(m){
+    var wasAdult=(m===db45AdultModal);
+    var r=origClose(m);
+    if(wasAdult&&!db45KeepUnlock)db45RelockAdult();
+    return r;
+  };
+  var origClosePlayer=closePlayer;
+  closePlayer=function(){
+    var r=origClosePlayer.apply(this,arguments);
+    if(db45KeepUnlock)db45RelockAdult();
+    return r;
+  };
+})();
+
+/* --- Masquage hors section : Direct/Favoris/Récents,
+   catégories, recherche universelle, guide, accueil, aperçu,
+   lecture directe (zap/numéro/recherche) --- */
+(function(){
+  var origTabItems=tabItems;
+  tabItems=function(){
+    var items=origTabItems();
+    if(tab!=="live"||db45AdultUnlocked)return items;
+    return items.filter(function(it){return !isAdultItem(it);});
+  };
+  if(typeof db41OrderCats==="function"){
+    var origOrder=db41OrderCats;
+    db41OrderCats=function(names,tabName){
+      var out=origOrder(names,tabName);
+      if((tabName||tab)!=="live"||db45AdultUnlocked)return out;
+      return out.filter(function(g){return !isAdultGroupName(g);});
+    };
+  }
+  var origSearch=universalSearch;
+  universalSearch=function(catalogs,q,limitPerKind){
+    if(!db45AdultUnlocked&&catalogs&&catalogs.live){
+      var copy={live:catalogs.live.filter(function(it){
+          return !isAdultItem(it);}),
+        movies:catalogs.movies,series:catalogs.series};
+      return origSearch(copy,q,limitPerKind);
+    }
+    return origSearch(catalogs,q,limitPerKind);
+  };
+  if(typeof db41GuideChannels==="function"){
+    var origGuide=db41GuideChannels;
+    db41GuideChannels=function(){
+      var list=origGuide();
+      if(db45AdultUnlocked)return list;
+      return list.filter(function(it){return !isAdultItem(it);});
+    };
+  }
+  if(typeof db41ItemButton==="function"){
+    var origBtn=db41ItemButton;
+    db41ItemButton=function(it,sub){
+      if(isAdultItem(it)&&!db45AdultUnlocked){
+        var b=db41El("button",null,"🔒 Chaîne adultes (PIN)");
+        b.appendChild(db41El("small",null,
+          "Section Adultes verrouillée"));
+        b.onclick=function(){db45OpenAdult();};
+        return b;
+      }
+      return origBtn(it,sub);
+    };
+  }
+  var origPlay=playItem;
+  playItem=function(it,list,idx,presetUrl,presetTime){
+    if(isAdultItem(it)&&!db45AdultUnlocked){
+      db45OpenAdult();return;
+    }
+    return origPlay(it,list,idx,presetUrl,presetTime);
+  };
+  var origPreview=schedulePreview;
+  schedulePreview=function(){
+    if(selectedLive&&isAdultItem(selectedLive)&&
+       !db45AdultUnlocked){
+      previewGate.cancel();stopPreviewStream();
+      previewState="stopped";
+      setPreviewIdle("🔒 Chaîne adultes : ouvre l'onglet "+
+        "Adultes et entre le PIN pour regarder.");
+      updatePreviewButtons();
+      return;
+    }
+    return origPreview();
+  };
+  var origFinish=finishLoad;
+  finishLoad=function(){
+    var r=origFinish.apply(this,arguments);
+    if(r&&r.then)r.then(function(){
+      if(db45AdultModal.classList.contains("open")&&
+         db45AdultUnlocked)db45RenderAdult();
+    });
+    return r;
+  };
+})();
+
+/* --- Navigation pendant le chargement --- */
+function db45LoadToBackground(){
+  if(loadExitMode&&!loading&&!bgLoading){
+    loadExitMode=false;$("loadOverlay").hidden=true;
+    document.body.classList.remove("catalogLoading");
+    return true;
+  }
+  if(!loading)return false;
+  /* Même bascule que l'affichage progressif existant : le
+     chargement continue, une seule requête à la fois, les
+     sections reçues s'affichent dès qu'elles sont prêtes,
+     annulation par la barre discrète. */
+  loading=false;bgLoading=true;loadMode="background";
+  progressiveShown=true;
+  $("loadOverlay").hidden=true;
+  document.body.classList.remove("catalogLoading");
+  $("bgBar").hidden=false;$("bgBar").className="";
+  $("btnBgCancel").textContent="Annuler";
+  loadLog("Catalogue","navigation pendant le chargement : "+
+    "passage en arrière-plan à la demande, aucune requête "+
+    "supplémentaire");
+  renderBgBar();updateReloadBtn();
+  if(activeSource()){buildCats();render();}
+  setStatus("Chargement en arrière-plan : navigue librement, "+
+    "Direct/Films/Séries s'afficheront dès qu'ils seront prêts.");
+  return true;
+}
+function db45Go(action){
+  if(loading||loadExitMode)db45LoadToBackground();
+  if(action==="adult"){db45OpenAdult();return;}
+  if(action==="menu"){openMenu();return;}
+  if(action==="settings"){
+    if(typeof db41OpenSettings==="function")db41OpenSettings();
+    return;
+  }
+  if(action==="sources"){
+    captureCatalogReturn();renderSources();
+    openModal("modalSources");return;
+  }
+  if(action==="fav"){
+    view="all";syncViewChips();setTab(tab);setView("fav");
+    return;
+  }
+  view="all";syncViewChips();setTab(action);
+}
+(function(){
+  var nav=db41El("nav");nav.id="db45LoadNav";
+  nav.setAttribute("aria-label",
+    "Navigation pendant le chargement");
+  var hint=db41El("div","db45LoadHint",
+    "Pendant le chargement, tout reste accessible : choisis "+
+    "une destination, le catalogue continue en arrière-plan "+
+    "(flèches + OK à la télécommande, tactile sur téléphone).");
+  nav.appendChild(hint);
+  [["live","📺 Direct"],["movies","🎬 Films"],
+   ["series","📚 Séries"],["fav","★ Favoris"],
+   ["adult","🔒 Adultes"],["settings","⚙️ Paramètres"],
+   ["menu","☰ Menu"]].forEach(function(pair){
+    var b=db41El("button","ghost",pair[1]);
+    b.id="db45LoadNav-"+pair[0];
+    b.onclick=function(){db45Go(pair[0]);};
+    nav.appendChild(b);
+  });
+  var cancel=$("btnLoadCancel");
+  if(cancel&&cancel.parentNode)
+    cancel.parentNode.insertBefore(nav,cancel);
+  else $("loadOverlay").appendChild(nav);
+  /* D-pad/clavier sur l'écran de chargement : flèches et Tab
+     parcourent navigation + actions, en boucle, sans piège. */
+  document.addEventListener("keydown",function(ev){
+    var overlay=$("loadOverlay");
+    if(!overlay||overlay.hidden||menuOpen)return;
+    if(document.querySelector(".modal.open"))return;
+    var key=ev.key||"",code=ev.keyCode||ev.which||0,dir=0;
+    if(key==="ArrowDown"||key==="ArrowRight"||code===40||code===39)dir=1;
+    else if(key==="ArrowUp"||key==="ArrowLeft"||code===38||code===37)dir=-1;
+    else if(key==="Tab"||code===9)dir=ev.shiftKey?-1:1;
+    else return;
+    var btns=Array.prototype.slice.call(
+      overlay.querySelectorAll("button")).filter(function(b){
+        return b&&!b.hidden&&!b.disabled;});
+    if(!btns.length)return;
+    ev.preventDefault();ev.stopPropagation();
+    var idx=btns.indexOf(document.activeElement);
+    btns[menuNextIndex(btns.length,idx,dir)].focus();
+  }); /* bubble : le garde capture laisse passer flèches/Tab */
+})();
+
+/* --- Onglets Adultes (en-tête + navigation basse téléphone) --- */
+(function(){
+  function adultTabButton(label,cls){
+    var b=db41El("button",cls||"",label);
+    b.setAttribute("data-tab","adult");
+    b.setAttribute("aria-pressed","false");
+    b.onclick=function(ev){
+      if(ev){ev.preventDefault();ev.stopPropagation();}
+      db45Go("adult");
+    };
+    return b;
+  }
+  var tabs=$("tabs");
+  if(tabs)tabs.appendChild(adultTabButton("🔒 Adultes"));
+  var bottom=$("bottomNav");
+  if(bottom){
+    var b=adultTabButton("");
+    var ic=db41El("span","ic","🔒");
+    b.appendChild(ic);
+    b.appendChild(document.createTextNode("Adultes"));
+    var srcBtn=null;
+    Array.prototype.slice.call(bottom.children||[])
+      .forEach(function(c){
+        if(c.dataset&&c.dataset.nav==="sources")srcBtn=c;});
+    if(srcBtn)bottom.insertBefore(b,srcBtn);
+    else bottom.appendChild(b);
+  }
+})();
+
+/* --- Menu principal : entrée Adultes, reprise de lecture,
+   ouverture en surimpression pendant la lecture --- */
+(function(){
+  var nav=document.querySelector("#modalMenu .menuActions");
+  var quit=$("btnMenuQuit");
+  var resume=db41El("button","primary",
+    "↩ Reprendre la lecture");
+  resume.id="db45MenuResume";resume.hidden=true;
+  resume.onclick=function(){closeMenu(true);};
+  var adult=db41El("button",null,"🔒 Adultes (PIN)");
+  adult.id="db45MenuAdult";
+  adult.onclick=function(){chooseMenu("adult");};
+  if(nav){
+    nav.insertBefore(resume,nav.firstChild||null);
+    if(quit)nav.insertBefore(adult,quit);
+    else nav.appendChild(adult);
+  }
+  MENU_ITEMS.splice(Math.max(0,MENU_ITEMS.length-1),0,
+    ["adult","db45MenuAdult"]);
+  var origOpen=openMenu;
+  openMenu=function(){
+    var fromPlayer=$("player").classList.contains("open");
+    origOpen();
+    if(!menuOpen)return;
+    db45MenuFromPlayer=fromPlayer;
+    $("modalMenu").classList.toggle("db45OverPlayer",fromPlayer);
+    resume.hidden=!fromPlayer;
+    if(quit)quit.textContent=fromPlayer?
+      "✕ Fermer le menu (reprendre la lecture)":
+      "✕ Quitter Donbonbon TV";
+    if(fromPlayer)try{resume.focus({preventScroll:true});}
+      catch(e){try{resume.focus();}catch(e2){}}
+  };
+  var origClose=closeMenu;
+  closeMenu=function(restoreFocus){
+    var resumePlayer=db45MenuFromPlayer&&restoreFocus&&
+      $("player").classList.contains("open");
+    origClose(resumePlayer?false:restoreFocus);
+    $("modalMenu").classList.remove("db45OverPlayer");
+    resume.hidden=true;
+    if(resumePlayer){
+      db45MenuFromPlayer=false;
+      showPlayerBar(false);
+      var mb=$("btnPlayerMenu");
+      if(mb)try{mb.focus({preventScroll:true});}
+        catch(e){try{mb.focus();}catch(e2){}}
+    }
+  };
+  var origChoose=chooseMenu;
+  chooseMenu=function(action){
+    if(action==="adult"){
+      var wasPlayer=db45MenuFromPlayer;
+      closeMenu(false);db45MenuFromPlayer=false;
+      if(wasPlayer&&$("player").classList.contains("open"))
+        closePlayer();
+      db45OpenAdult();return;
+    }
+    if(db45MenuFromPlayer&&action!=="quit"){
+      /* Destination choisie depuis la lecture : on ferme le
+         lecteur proprement, puis navigation normale. */
+      db45MenuFromPlayer=false;
+      if($("player").classList.contains("open"))closePlayer();
+    }
+    return origChoose(action);
+  };
+  if(quit)quit.onclick=function(){
+    if(db45MenuFromPlayer){closeMenu(true);return;}
+    if(nav){closeMenu(false);
+      if(typeof db41AskQuit==="function")db41AskQuit();
+    }else origChoose("quit");
+  };
+  /* Bouton Menu du lecteur (iPhone tactile, Samsung D-pad). */
+  var bar=document.querySelector("#player .bar");
+  var menuBtn=db41El("button","small","☰ Menu");
+  menuBtn.id="btnPlayerMenu";
+  menuBtn.setAttribute("aria-haspopup","dialog");
+  menuBtn.onclick=function(){openMenu();};
+  var closeBtn=$("btnClosePlayer");
+  if(bar&&closeBtn&&closeBtn.parentNode===bar)
+    bar.insertBefore(menuBtn,closeBtn);
+  else if(bar)bar.appendChild(menuBtn);
+})();
+
+/* --- Personnaliser : PIN Adultes + RAM honnête --- */
+function db45RamText(){
+  var dm=null,heapUsed=null,heapLimit=null;
+  try{dm=navigator.deviceMemory||null;}catch(e){}
+  try{
+    if(window.performance&&performance.memory){
+      heapUsed=performance.memory.usedJSHeapSize||null;
+      heapLimit=performance.memory.jsHeapSizeLimit||null;
+    }
+  }catch(e){}
+  return ramInfoText(dm,heapUsed,heapLimit);
+}
+(function(){
+  if(typeof db41RenderSettings!=="function")return;
+  var origRender=db41RenderSettings;
+  db41RenderSettings=function(){
+    var r=origRender.apply(this,arguments);
+    var body=$("db41SettingsBody");
+    if(!body)return r;
+    db45AppendPinChange(body,function(){
+      db41RenderSettings();});
+    db41Section(body,"🧠 Mémoire (RAM)");
+    var note=db41El("p","db41Note",db45RamText());
+    note.id="db45RamNote";
+    body.appendChild(note);
+    var row=db41El("div","db41Row");
+    var refresh=db41El("button","ghost",
+      "↻ Relire l'indication mémoire");
+    refresh.onclick=function(){
+      note.textContent=db45RamText();};
+    row.appendChild(refresh);
+    body.appendChild(row);
+    return r;
+  };
+})();
+
+/* --- Aide : emplacements des nouveautés --- */
+(function(){
+  var help=document.querySelector("#modalHelp .sheetScroll");
+  if(!help)return;
+  var h=db41El("h2",null,"Adultes, chargement, menu, RAM (1.6.45)");
+  var p=db41El("p",null,
+    "Onglet « 🔒 Adultes » (en-tête, navigation basse téléphone, "+
+    "menu principal) : PIN 0000 par défaut, modifiable dans la "+
+    "section ou dans Personnaliser ; seules les chaînes adultes "+
+    "de ta source personnelle active y apparaissent, aucune "+
+    "source adulte n'est intégrée. Pendant le chargement d'une "+
+    "source, Direct/Films/Séries/Favoris/Adultes/Paramètres/Menu "+
+    "restent accessibles (tactile ou flèches + OK) : le catalogue "+
+    "continue en arrière-plan. Pendant la lecture, touche Menu "+
+    "de la télécommande ou bouton « ☰ Menu » du lecteur : menu "+
+    "en surimpression sans arrêter la lecture, Retour reprend. "+
+    "RAM : Personnaliser → Mémoire (RAM) — le web ne peut pas "+
+    "mesurer la RAM du boîtier, de la TV ou du téléphone, aucun "+
+    "chiffre n'est inventé.");
+  help.appendChild(h);help.appendChild(p);
+})();
+
+/* Premier rendu déjà fait avant cette couche : purger les
+   chaînes adultes éventuellement affichées en Direct. */
+setTimeout(function(){
+  if(!loading&&!db45AdultUnlocked&&tab==="live"&&
+     (catalog.live||[]).some(isAdultItem)){
+    catsCache={};buildCats();render();
+  }
+},60);
 </script>
 </body>
 </html>
