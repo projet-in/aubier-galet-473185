@@ -2515,6 +2515,12 @@ public class MainActivity extends Activity {
                 c.smallestScreenWidthDp, leanback, television, notouch);
     }
 
+    /** MAC Stalker bloquée sur smartphone (boîtier Android
+     *  uniquement) ; Formuler/TV jamais bloqués. */
+    private boolean stalkerBlockedOnPhone() {
+        return !PhoneLayout.stalkerMacAllowed(isPhoneLayout());
+    }
+
     private Button makePhoneIconButton(String icon, String description) {
         Button b = makeButton(icon);
         b.setContentDescription(description);
@@ -10555,6 +10561,14 @@ public class MainActivity extends Activity {
                             : r.seriesCategories;
                     warning = r.warning == null ? "" : r.warning;
                 } else if (StalkerProtocol.TYPE.equals(source.type)) {
+                    if (stalkerBlockedOnPhone()) {
+                        // Source MAC existante sur smartphone :
+                        // aucune connexion tentée.
+                        throw new SourceConnection.Failure(
+                                SourceConnection.Category.INVALID,
+                                PhoneLayout.STALKER_PHONE_MESSAGE,
+                                -1, 0, 1);
+                    }
                     // Portail MAC : handshake + profil d'abord,
                     // catalogue seulement si la MAC est activée.
                     XtreamClient.Result r =
@@ -14161,7 +14175,8 @@ public class MainActivity extends Activity {
         }
         final int generation = epgGeneration.incrementAndGet();
         if (StalkerProtocol.TYPE.equals(source.type)
-                && source.xtreamEpg) {
+                && source.xtreamEpg
+                && !stalkerBlockedOnPhone()) {
             // EPG du portail (get_epg_info), best-effort.
             try {
                 Epg loaded = StalkerClient.loadEpg(source);
@@ -15190,7 +15205,14 @@ public class MainActivity extends Activity {
         radioXtream.setText("Xtream Codes");
         radioXtream.setTextColor(TEXT);
         RadioButton radioStalker = new RadioButton(this);
-        radioStalker.setText("Stalker MAC");
+        boolean stalkerPhoneBlocked = stalkerBlockedOnPhone();
+        radioStalker.setText(stalkerPhoneBlocked
+                ? "Stalker MAC (boîtier Android uniquement)"
+                : "Stalker MAC");
+        if (stalkerPhoneBlocked) {
+            radioStalker.setEnabled(false);
+            radioStalker.setAlpha(0.45f);
+        }
         radioStalker.setTextColor(TEXT);
         for (RadioButton radio
                 : new RadioButton[]{radioM3u, radioXtream,
@@ -15216,6 +15238,11 @@ public class MainActivity extends Activity {
             radioM3u.setChecked(true);
         }
         form.addView(typeGroup);
+        if (stalkerPhoneBlocked) {
+            form.addView(makeLabel(
+                    PhoneLayout.STALKER_PHONE_MESSAGE,
+                    13, 0xFFF6D27A));
+        }
 
         // Nom + URL toujours présents, quel que soit le type et
         // l'état de la case identifiants (ajout David, 2026-12-21).
@@ -15500,6 +15527,12 @@ public class MainActivity extends Activity {
                                                 + "Stalker est requise."
                                         : "L'adresse (URL) du "
                                                 + "serveur est requise.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (stalker && stalkerBlockedOnPhone()) {
+                        Toast.makeText(this,
+                                PhoneLayout.STALKER_PHONE_MESSAGE,
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
@@ -15961,6 +15994,11 @@ public class MainActivity extends Activity {
         int added = 0;
         int skipped = 0;
         for (SourceImport.Imported imp : imported) {
+            if (StalkerProtocol.TYPE.equals(imp.type)
+                    && stalkerBlockedOnPhone()) {
+                skipped++;
+                continue;
+            }
             if (existing.contains(imp.dedupeKey())) {
                 skipped++;
                 continue;
@@ -17116,6 +17154,11 @@ public class MainActivity extends Activity {
      *  Échec = message clair du portail, jamais de crash. */
     private void resolveStalkerThen(Channel channel,
                                     Runnable proceed) {
+        if (stalkerBlockedOnPhone()) {
+            showErrorDialog("Lecture MAC impossible",
+                    PhoneLayout.STALKER_PHONE_MESSAGE);
+            return;
+        }
         Source source = sourceForChannel(channel);
         if (source == null) {
             showErrorDialog("Flux indisponible",

@@ -148,6 +148,7 @@ public class TestMain {
         testFavorisPersistancePost1643();
         test1645();
         testStalker1646();
+        testStalkerPhone1647();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -5111,7 +5112,7 @@ public class TestMain {
                 java.nio.file.Path.of("app/src/main/java/be/"
                         + "donbonbon/tv/MainActivity.java"));
         check("Stalker UI: choix type, MAC modifiable, create_link",
-                main.contains("radioStalker.setText(\"Stalker MAC\")")
+                main.contains("radioStalker.setText(")
                         && main.contains("deviceMacAddress()")
                         && main.contains("resolveStalkerThen(")
                         && main.contains(
@@ -8862,6 +8863,39 @@ public class TestMain {
         } finally {
             server.close();
         }
+    }
+
+
+    /** 1.6.47 : MAC Stalker boîtier Android uniquement. */
+    private static void testStalkerPhone1647() throws Exception {
+        check("1.6.47 MAC: smartphone bloqué, boîtier autorisé",
+                !be.donbonbon.tv.PhoneLayout.stalkerMacAllowed(true)
+                        && be.donbonbon.tv.PhoneLayout
+                                .stalkerMacAllowed(false)
+                        && be.donbonbon.tv.PhoneLayout
+                                .STALKER_PHONE_MESSAGE.contains(
+                                        "boîtier Android uniquement"));
+        // Formuler : leanback/TV/notouch => jamais smartphone
+        // même en 960x540 (plus petite largeur 540).
+        check("1.6.47 MAC: Formuler leanback/TV/notouch non bloqué",
+                !be.donbonbon.tv.PhoneLayout.isPhone(
+                        960, 540, true, false, false)
+                        && !be.donbonbon.tv.PhoneLayout.isPhone(
+                                960, 540, false, true, false)
+                        && !be.donbonbon.tv.PhoneLayout.isPhone(
+                                960, 540, false, false, true)
+                        && be.donbonbon.tv.PhoneLayout.isPhone(
+                                412, 412, false, false, false));
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        check("1.6.47 MAC smartphone: option désactivée, "
+                + "connexion/lecture/import bloqués",
+                main.contains("Stalker MAC (boîtier Android "
+                        + "uniquement)")
+                        && main.contains("radioStalker.setEnabled(false)")
+                        && main.contains("stalkerBlockedOnPhone()")
+                        && main.contains("STALKER_PHONE_MESSAGE"));
     }
 
 }

@@ -49,6 +49,20 @@ public final class PhoneLayout {
         return items;
     }
 
+    /** Connexion MAC Stalker : boîtier Android uniquement
+     *  (décision David 2026-12-24), jamais smartphone.
+     *  Boîtier/TV (leanback, UiMode TV, notouch) : jamais
+     *  classé smartphone, donc jamais bloqué. */
+    public static boolean stalkerMacAllowed(boolean phone) {
+        return !phone;
+    }
+
+    public static final String STALKER_PHONE_MESSAGE =
+            "Connexion MAC (Stalker) : boîtier Android "
+                    + "uniquement (Formuler, Android TV). "
+                    + "Sur smartphone, utilise une source "
+                    + "Xtream Codes ou M3U.";
+
     /** Grande affiche fixe Films/Séries : jamais sur smartphone. */
     public static boolean showFixedHero(boolean phone) {
         return !phone;
