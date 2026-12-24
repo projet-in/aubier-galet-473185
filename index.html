@@ -729,12 +729,16 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
       <select id="cat" class="choiceNative" aria-label="Catégorie" tabindex="-1" aria-hidden="true"><option value="">Toutes catégories</option></select>
       <button id="btnCatChoice" class="choiceBtn" aria-haspopup="listbox">Catégorie : Toutes catégories ▾</button>
       <select id="sort" class="choiceNative" aria-label="Tri" tabindex="-1" aria-hidden="true">
+        <option value="release" selected>Date : récent → ancien</option>
+        <option value="releaseAsc">Date : ancien → récent</option>
+        <option value="year">Année : récente → ancienne</option>
+        <option value="yearAsc">Année : ancienne → récente</option>
         <option value="added">Derniers ajouts</option>
-        <option value="year">Année</option>
+        <option value="addedAsc">Premiers ajouts</option>
         <option value="az">A → Z</option>
         <option value="rating">Note</option>
       </select>
-      <button id="btnSortChoice" class="choiceBtn" aria-haspopup="listbox">Tri : Derniers ajouts ▾</button>
+      <button id="btnSortChoice" class="choiceBtn" aria-haspopup="listbox" aria-label="Tri : Date : récent → ancien. Ouvrir la liste de choix">Tri : Date : récent → ancien ▾</button>
       <input type="number" id="year" placeholder="Année" aria-label="Année" min="1900" max="2100" inputmode="numeric">
     </div>
     </div>
@@ -956,7 +960,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
   <h2>Importer une source</h2>
   <p>Dans <b>Mes sources</b>, le bouton d’import (aussi présent dans les formulaires M3U et Xtream) lit un fichier <b>donbonbon-source.txt</b> ou <b>.json</b> choisi sur l’appareil, ajoute ou met à jour la source, puis lance la connexion vérifiée avant le catalogue. Aucun fichier n’est envoyé à Donbonbon ; un fichier rempli avec identifiants reste privé.</p>
   <h2>Direct et rangées</h2>
-  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangée « Ajoutés récemment » d’abord, puis toutes les catégories en rangées horizontales d’affiches (français d’abord, puis italien, arabe, puis chaque autre catégorie séparément — aucune rangée fourre-tout « Autre »), compteur de titres par catégorie, grande affiche et détail de la sélection au-dessus. Défile vers le bas pour les catégories suivantes, vers la droite dans une rangée pour la suite de la catégorie.</p>
+  <p>Direct : liste des chaînes et petit écran d’aperçu (au-dessus en portrait, à droite en paysage). L’aperçu muet ne démarre qu’après une sélection stable d’environ une seconde, une seule connexion à la fois ; valider passe en plein écran avec le son, retour revient à la liste. Films et Séries : rangées « Récents » puis « ★ Favoris » tout en haut si elles ne sont pas vides, puis « Ajoutés récemment », puis toutes les catégories en rangées horizontales d’affiches (français d’abord, puis italien, arabe, puis chaque autre catégorie séparément — aucune rangée fourre-tout « Autre »), compteur de titres par catégorie, grande affiche et détail de la sélection au-dessus. Défile vers le bas pour les catégories suivantes, vers la droite dans une rangée pour la suite de la catégorie. Dans chaque catégorie, le dernier sorti est en premier par défaut (bouton <b>Tri</b> visible au-dessus des rangées : date récent → ancien ou ancien → récent, année, derniers ajouts, A → Z, note ; le champ <b>Année</b> filtre une année précise).</p>
   <h2>Favoris, récents et reprise</h2>
   <p>☆/★ sur une chaîne, un film, une série ou un épisode ajoute ou retire le favori (aussi via les boutons Favori de l’aperçu, du détail, de la fiche série et du lecteur). Le filtre <b>★ Favoris</b> ne montre que les favoris de la source active, dans l’onglet choisi. <b>Récents</b> garde, par source, les derniers films et épisodes regardés avec leur position : relancer un film, un épisode ou une série commencée propose <b>Reprendre</b> à la position enregistrée, <b>Depuis le début</b> ou <b>Annuler</b> ; pour une série commencée : <b>Reprendre S..E.. à mm:ss</b>, <b>Reprendre S..E.. depuis le début</b>, <b>Depuis le début de la série (S1E1)</b>, <b>Choisir une saison / un épisode</b> (fiche, sans lecture) ou <b>Annuler</b> — pas de proposition au tout début ni presque à la fin, position effacée quand c’est terminé. Tout reste en local sur cet appareil. Le bouton <b>☰ Menu</b> (ou la touche Menu) ouvre Chaînes/Films/Séries/Favoris/Récents/Sources/Paramètres : flèches + OK, Retour/Échap ferme le menu et rend le focus.</p>
   <h2>Dépannage connexion</h2>
@@ -1553,7 +1557,7 @@ function buildSearchIndex(items){
 function prepareFilter(opts){
   opts=opts||{};
   return{q:norm(opts.q||""),cat:opts.cat||"",
-    year:opts.year?+opts.year:null,sort:opts.sort||"added"};
+    year:opts.year?+opts.year:null,sort:opts.sort||"release"};
 }
 function matchesFilter(it,p){
   if(!it)return false;
@@ -1564,6 +1568,40 @@ function matchesFilter(it,p){
   }
   if(p.q&&normName(it).indexOf(p.q)<0)return false;
   return true;
+}
+/* Tri par date de sortie (défaut Films/Séries, correctif 1.6.42) :
+   année de sortie d'abord (la plus récente des années connues pour
+   une série), date d'ajout en repli quand l'année est inconnue et
+   en départage à année égale. Clé numérique unique pré-extraite
+   (tri chunké borné, aucun comparateur coûteux) : année effective
+   + fraction monotone de la date d'ajout (secondes, millisecondes
+   ou simple rang M3U normalisés). Sans année ni date d'ajout
+   exploitable : 0, donc en fin de liste en récent → ancien. */
+function addedFraction(added){
+  var a=+added||0;
+  if(a<=0)return 0;
+  if(a>1e11)a=a/1000; /* millisecondes -> secondes */
+  if(a>=631152000){ /* >= 1990 : date epoch exploitable */
+    var f=(a-631152000)/(4102444800-631152000);
+    return f<0?0:(f>0.999999?0.999999:f);
+  }
+  return Math.min(0.999999,a/1e9); /* rang d'ajout M3U : ordre seul */
+}
+function releaseYearOf(it){
+  var y=validYear(it&&it.year);
+  if(it&&Array.isArray(it.years))it.years.forEach(function(v){
+    var vy=validYear(v);if(vy!=null&&(y==null||vy>y))y=vy;});
+  if(y!=null)return y;
+  var a=+((it&&it.added)||0);
+  if(a>1e11)a=a/1000;
+  if(a>=631152000&&a<=4102444800)
+    return new Date(a*1000).getUTCFullYear();
+  return null;
+}
+function releaseSortKey(it){
+  var y=releaseYearOf(it);
+  if(y==null)return addedFraction(it&&it.added);
+  return y+addedFraction(it&&it.added);
 }
 function compareItems(a,b,sort){
   if(sort==="recent")return (b._recentAt||0)-(a._recentAt||0);
@@ -1580,7 +1618,11 @@ function compareItems(a,b,sort){
     return x2<y2?-1:(x2>y2?1:0);
   }
   if(sort==="rating")return (b.rating||0)-(a.rating||0);
-  return (b.added||0)-(a.added||0);
+  if(sort==="releaseAsc"||sort==="yearAsc"||sort==="addedAsc")
+    return sortKeyOf(a,sort)-sortKeyOf(b,sort);
+  if(sort==="added")return (b.added||0)-(a.added||0);
+  /* "release" (défaut) et tout tri inconnu : sortie récente d'abord. */
+  return releaseSortKey(b)-releaseSortKey(a);
 }
 function filterSort(items,opts){
   var p=prepareFilter(opts);
@@ -1717,7 +1759,11 @@ function fastYield(cb){
    annulable. Petit tableau : tri natif avec comparateur spécialisé. */
 function sortKeyOf(it,sort){
   if(sort==="az")return normName(it);
+  if(sort==="release")return releaseSortKey(it);
+  if(sort==="releaseAsc"){
+    var rk=releaseSortKey(it);return rk>1?rk:9999;}
   if(sort==="year")return it.year||0;
+  if(sort==="yearAsc")return it.year?it.year:9999;
   if(sort==="rating")return it.rating||0;
   if(sort==="recent")return it._recentAt||0;
   if(sort==="fav")return it._favAt||0;
@@ -1736,9 +1782,11 @@ function sortCatalogAsync(list,sort,hooks){
       list.sort(function(a,b){return compareItems(a,b,sort);});
     return Promise.resolve(cancelled()?null:list);
   }
-  var asc=sort==="az";
+  var asc=sort==="az"||sort==="releaseAsc"||sort==="yearAsc"||
+    sort==="addedAsc";
   var keys=new Array(n),auxK=new Array(n),aux=new Array(n);
-  var sec=sort==="year"?new Array(n):null,auxS=sec?new Array(n):null;
+  var sec=(sort==="year"||sort==="yearAsc")?new Array(n):null,
+    auxS=sec?new Array(n):null;
   for(var i0=0;i0<n;i0++){
     keys[i0]=sortKeyOf(list[i0],sort);
     if(sec)sec[i0]=normName(list[i0]);
@@ -1754,7 +1802,7 @@ function sortCatalogAsync(list,sort,hooks){
           var i=lo,j=mid,k=lo;
           if(sec){
             while(i<mid&&j<hi){
-              if(srcK[i]>srcK[j]||
+              if((asc?srcK[i]<srcK[j]:srcK[i]>srcK[j])||
                  (srcK[i]===srcK[j]&&srcS[i]<=srcS[j])){
                 dst[k]=src[i];dstK[k]=srcK[i];dstS[k]=srcS[i];i++;
               }else{
@@ -1817,7 +1865,7 @@ function makeDebouncer(delay,setT,clearT){
     pending:function(){return pendingCb!==null;}
   };
 }
-var IA_SORT={added:"publicdate desc",year:"date desc",az:"titleSorter asc",rating:"avg_rating desc"};
+var IA_SORT={release:"date desc",releaseAsc:"date asc",added:"publicdate desc",addedAsc:"publicdate asc",year:"date desc",yearAsc:"date asc",az:"titleSorter asc",rating:"avg_rating desc"};
 function iaSearchUrl(kind,q,page,sort,year){
   var coll=kind==="series"?"classic_tv":"feature_films";
   var query="collection:"+coll+" AND mediatype:movies";
@@ -1826,7 +1874,7 @@ function iaSearchUrl(kind,q,page,sort,year){
   var fl=["identifier","title","date","avg_rating","publicdate"];
   var u="https://archive.org/advancedsearch.php?q="+encodeURIComponent(query);
   fl.forEach(function(f){u+="&fl%5B%5D="+f;});
-  u+="&sort%5B%5D="+encodeURIComponent(IA_SORT[sort]||IA_SORT.added);
+  u+="&sort%5B%5D="+encodeURIComponent(IA_SORT[sort]||IA_SORT.release);
   u+="&rows=100&page="+(page||1)+"&output=json";
   return u;
 }
@@ -1967,11 +2015,37 @@ function isCatchAllCategory(name){
 }
 var RECENT_ROW_TITLE="Ajoutés récemment";
 var RECENT_ROW_MAX=60;
-/* Rangées Films/Séries (1.6.31) : « Ajoutés récemment » d'abord
-   (added décroissant, bornée, doublons assumés avec les rangées
-   catégories), puis TOUTES les catégories FR > IT > AR > autres
-   langues séparées, « Sans catégorie » en dernier. opts.recent
-   ===false (recherche/filtre/favoris/récents) = catégories seules. */
+/* Rangées Films/Séries (1.6.31 + correctif 1.6.42) : rangées
+   spéciales opts.topRows d'abord dans l'ordre fourni (Récents
+   regardés, puis ★ Favoris, si non vides, bornées à
+   RECENT_ROW_MAX), puis « Ajoutés récemment » (added
+   décroissant, bornée, doublons assumés), puis TOUTES les
+   catégories FR > IT > AR > autres langues séparées, « Sans
+   catégorie » en dernier, chaque catégorie triée par la liste
+   d'entrée (défaut : dernier sorti premier). opts.recent===false
+   (recherche/filtre/favoris/récents) = catégories seules. */
+/* Top-N par date d'ajout décroissante, tas min borné à N :
+   O(n log N), stable à date égale (rang d'origine croissant). */
+function topRecentItems(items,max){
+  var heap=[];
+  function worse(x,y){ /* x sort avant y dans le tas (plus petit) */
+    var d=(x.it.added||0)-(y.it.added||0);
+    return d!==0?d<0:x.idx>y.idx;}
+  function up(i){while(i>0){var p=(i-1)>>1;
+    if(!worse(heap[i],heap[p]))break;
+    var t=heap[i];heap[i]=heap[p];heap[p]=t;i=p;}}
+  function down(i){for(;;){var l=2*i+1,r=l+1,m=i;
+    if(l<heap.length&&worse(heap[l],heap[m]))m=l;
+    if(r<heap.length&&worse(heap[r],heap[m]))m=r;
+    if(m===i)break;var t=heap[i];heap[i]=heap[m];heap[m]=t;i=m;}}
+  (items||[]).forEach(function(it,idx){
+    var e={it:it,idx:idx};
+    if(heap.length<max){heap.push(e);up(heap.length-1);}
+    else if(max>0&&worse(heap[0],e)){heap[0]=e;down(0);}
+  });
+  return heap.sort(function(a,b){
+    return ((b.it.added||0)-(a.it.added||0))||a.idx-b.idx;});
+}
 function buildRows(items,opts){
   items=items||[];opts=opts||{};
   var rows=[],by={};
@@ -1985,21 +2059,26 @@ function buildRows(items,opts){
     .sort(function(a,b){
       return compareCategories(a.row.title,b.row.title)||a.i-b.i;})
     .map(function(x){return x.row;});
-  if(opts.recent===false||items.length<2)return catRows;
-  /* 1.6.36 : liste déjà triée par ajouts décroissants (tri par
-     défaut) = les RECENT_ROW_MAX premiers, aucun tri complet
-     synchrone de tout le catalogue à chaque changement d'onglet. */
+  var topRows=(opts.recent===false?[]:(opts.topRows||[]))
+    .filter(function(r){return r&&r.items&&r.items.length;})
+    .map(function(r){return{title:r.title,special:r.special||"top",
+      items:r.items.slice(0,RECENT_ROW_MAX),
+      idxs:(r.idxs||[]).slice(0,RECENT_ROW_MAX)};});
+  if(opts.recent===false||items.length<2)
+    return topRows.concat(catRows);
+  /* 1.6.36 + correctif 1.6.42 : liste déjà triée par ajouts
+     décroissants = les RECENT_ROW_MAX premiers ; sinon (défaut
+     date de sortie) top borné par tas min de RECENT_ROW_MAX
+     éléments — jamais de tri complet synchrone du catalogue,
+     DOM et fluidité inchangés. */
   var order=opts.presortedRecent?
     items.slice(0,RECENT_ROW_MAX).map(function(it,idx){
       return{it:it,idx:idx};}):
-    items.map(function(it,idx){return{it:it,idx:idx};})
-    .sort(function(a,b){
-      return ((b.it.added||0)-(a.it.added||0))||a.idx-b.idx;})
-    .slice(0,RECENT_ROW_MAX);
+    topRecentItems(items,RECENT_ROW_MAX);
   var recent={title:RECENT_ROW_TITLE,recent:true,
     items:order.map(function(x){return x.it;}),
     idxs:order.map(function(x){return x.idx;})};
-  return [recent].concat(catRows);
+  return topRows.concat([recent],catRows);
 }
 /* --- Catalogue robuste (1.6.32) : réponses Xtream/Stalker/M3U
    variantes, taille et délais adaptés, compte à rebours terminal.
@@ -4144,7 +4223,7 @@ if(typeof module!=="undefined"&&module.exports){
     yearOf:yearOf,classify:classify,parseM3U:parseM3U,dedupe:dedupe,groupSeries:groupSeries,
     seasonLabel:seasonLabel,seasonsOf:seasonsOf,filterSort:filterSort,iaSearchUrl:iaSearchUrl,
     iaItems:iaItems,pickArchiveFile:pickArchiveFile,isSafariBlockedUrl:isSafariBlockedUrl,extOf:extOf,
-    PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,makeStableGate:makeStableGate,
+    PREVIEW_DELAY_MS:PREVIEW_DELAY_MS,isPreviewable:isPreviewable,buildRows:buildRows,releaseSortKey:releaseSortKey,releaseYearOf:releaseYearOf,topRecentItems:topRecentItems,compareItems:compareItems,makeStableGate:makeStableGate,
     sourceUsesCredentials:sourceUsesCredentials,validateSourceForm:validateSourceForm,
     makePriorityGate:makePriorityGate,retryDelayMs:retryDelayMs,
     dedupeById:dedupeById,castOrNull:castOrNull,
@@ -7247,7 +7326,7 @@ function removeFavInPlace(it){
   });
   vodRows.forEach(function(row,i){
     row.idx=i;
-    if(!row.recent)row.items.forEach(function(x){x._rIdx=i;});
+    if(!row.recent&&!row.special)row.items.forEach(function(x){x._rIdx=i;});
   });
   idxs.slice().reverse().forEach(function(i){
     currentList.splice(i,1);});
@@ -7356,6 +7435,8 @@ function toggleFav(it,originEl){
   }
   if(!added)retargetFavSnapshots(k,null);
   updateFavButtons(k);
+  if(view==="all"&&(tab==="movies"||tab==="series")&&
+     itemTabOf(it)===tab)scheduleTopRowsRefresh();
 }
 function snapshot(it){
   var eps=null;
@@ -8192,7 +8273,7 @@ function wireStandalonePoster(img,logo,hero,onFail){
   return true;
 }
 var renderPendingGen=0,heroBrokenLogo=null,filterCache={};
-var currentSortMode="added";
+var currentSortMode="release";
 function resetShown(){shown=SHOWN_FIRST;winStart=0;}
 function setStarEl(b,it){
   var on=isFav(it);
@@ -8628,17 +8709,78 @@ function makeRowSection(row,idx){
   row.loaded=false;row.step=0;row.lastSeen=0;row.dom={};
   return sec;
 }
+/* Rangées Récents/★ Favoris en tête de Films/Séries (correctif
+   1.6.42) : source+onglet actifs seulement, bornées à 60,
+   doublons assumés avec les catégories (comme Ajoutés
+   récemment). Titre encore au catalogue = copie fraîche du
+   catalogue (URL/affiche/épisodes) avec position de reprise du
+   récent ; titre absent du catalogue = instantané conservé
+   (idx -1, lecture/reprise comme en vue Récents/Favoris). */
+function vodTopRows(items){
+  var rec=recentItemsFor(recents,activeId,tab).slice(0,RECENT_ROW_MAX);
+  var fav=favItemsFor(favs,activeId,tab).slice(0,RECENT_ROW_MAX);
+  if(!rec.length&&!fav.length)return[];
+  var byKey={};
+  items.forEach(function(it,idx){
+    var k=itemKey(it);if(byKey[k]==null)byKey[k]=idx;});
+  function prepare(list){
+    var outItems=[],outIdxs=[];
+    list.forEach(function(snap){
+      var idx=byKey[itemKey(snap)];
+      if(idx==null){outItems.push(snap);outIdxs.push(-1);return;}
+      var it=shallowCopy(items[idx]);
+      if(snap._position!=null)it._position=snap._position;
+      if(snap._duration!=null)it._duration=snap._duration;
+      if(snap._recentAt!=null)it._recentAt=snap._recentAt;
+      if(snap._favAt!=null)it._favAt=snap._favAt;
+      outItems.push(it);outIdxs.push(idx);
+    });
+    return{items:outItems,idxs:outIdxs};
+  }
+  var rows=[];
+  if(rec.length){var r=prepare(rec);
+    rows.push({title:"Récents",special:"recentWatched",
+      items:r.items,idxs:r.idxs});}
+  if(fav.length){var f=prepare(fav);
+    rows.push({title:"★ Favoris",special:"favs",
+      items:f.items,idxs:f.idxs});}
+  return rows;
+}
+function topRowsSig(tabName){
+  var rec=recentItemsFor(recents,activeId,tabName);
+  var fav=favItemsFor(favs,activeId,tabName);
+  return rec.length+":"+(rec.length?rec[0]._recentAt:0)+":"+
+    fav.length+":"+(fav.length?fav[0]._favAt:0);
+}
+var topRowsRefreshTimer=null;
+function scheduleTopRowsRefresh(){
+  /* Favori ajouté/retiré ou lecture terminée en vue catalogue :
+     rangées de tête à jour sans perdre position/focus exacts
+     (capture au moment du rendu, restauration après). Coalescé ;
+     annulé si l'utilisateur a changé de vue/onglet entre-temps. */
+  if(topRowsRefreshTimer)clearTimeout(topRowsRefreshTimer);
+  topRowsRefreshTimer=setTimeout(function(){
+    topRowsRefreshTimer=null;
+    if(view!=="all"||(tab!=="movies"&&tab!=="series")||loading)return;
+    if(document.querySelector(".modal.open")||
+       $("player").classList.contains("open"))return;
+    var snap=captureNav();
+    render().then(function(){if(snap)applyNav(snap,{});});
+  },250);
+}
 function buildVodRows(items){
-  /* Ajoutés récemment seulement en vue catalogue complète :
-     recherche/filtre/favoris/récents = catégories seules. */
+  /* Récents/Favoris/Ajoutés récemment seulement en vue catalogue
+     complète : recherche/filtre/favoris/récents = catégories
+     seules. */
   var showRecent=view==="all"&&!$("q").value.trim()&&
     !$("cat").value&&!$("year").value.trim();
   var built=buildRows(items,{recent:showRecent,
+    topRows:showRecent?vodTopRows(items):[],
     presortedRecent:currentSortMode==="added"});
   vodRows=built;
   var box=$("rows"),frag=document.createDocumentFragment();
   built.forEach(function(row,idx){
-    if(!row.recent)row.items.forEach(function(it,pos){it._rIdx=idx;it._rPos=pos;});
+    if(!row.recent&&!row.special)row.items.forEach(function(it,pos){it._rIdx=idx;it._rPos=pos;});
     frag.appendChild(makeRowSection(row,idx));
   });
   box.appendChild(frag);
@@ -9060,7 +9202,7 @@ function counterText(){
       extraV=" \u2022 Internet Archive : "+ia[tab].items.length+" / "+
         ia[tab].total+" chargé(s)";
     return formatCount(total)+" "+label+" \u2022 "+
-      vodRows.filter(function(r){return !r.recent;}).length+
+      vodRows.filter(function(r){return !r.recent&&!r.special;}).length+
       " catégorie(s) — toutes en rangées ci-dessous, "+
       "défile pour les parcourir"+extraV;
   }
@@ -9455,14 +9597,20 @@ function render(){
      [winStart, shown) est matérialisée, bornée à DOM_CAP. */
   var tabAt=tab,viewAt=view,shownAt=shown,srcIdAt=activeId;
   var sortSel=$("sort").value;
-  var sortMode=(viewAt==="recent"&&sortSel==="added")?"recent":
-    (viewAt==="fav"&&sortSel==="added")?"fav":sortSel;
+  /* Défaut date de sortie : en Favoris/Récents, il vaut ordre
+     favori/récent regardé ; un tri explicite reste appliqué. */
+  var sortMode=(viewAt==="recent"&&sortSel==="release")?"recent":
+    (viewAt==="fav"&&sortSel==="release")?"fav":sortSel;
   var opts={q:$("q").value,cat:$("cat").value,
     sort:sortMode,year:$("year").value.trim()};
   var sourceItems=tabItems(),statusSeqAt=statusSeq;
   currentSortMode=sortMode;
   var cacheKey=tabAt+"|"+viewAt+"|"+opts.q+"|"+opts.cat+"|"+
-    opts.year+"|"+sortMode+"|"+sourceItems.length;
+    opts.year+"|"+sortMode+"|"+sourceItems.length+
+    /* Rangées Récents/Favoris de tête : leur état fait partie de
+       la clé, sinon le cache DOM ressert des rangées périmées. */
+    (tabAt!=="live"&&viewAt==="all"&&!opts.q&&!opts.cat&&!opts.year?
+      "|top:"+topRowsSig(tabAt):"");
   /* Cache DOM Films/Séries (1.6.36) : retour sur un onglet déjà
      rendu = rattachement immédiat, ni refiltrage ni rebuild. */
   var domEntry=tabAt!=="live"?vodDomCache[tabAt]:null;
@@ -10400,6 +10548,9 @@ function closePlayer(){
   }
   if(tab==="live"&&selectedLive&&!document.querySelector(".modal.open"))
     schedulePreview();
+  if(view==="all"&&(tab==="movies"||tab==="series")&&
+     !document.querySelector(".modal.open"))
+    scheduleTopRowsRefresh(); /* rangée Récents à jour, position exacte */
   schedulePosterScan(); /* reprise visible après lecture */
 }
 
@@ -12214,7 +12365,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=42",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=43",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     document.addEventListener("visibilitychange",function(){
       if(document.visibilityState==="visible")reg.update().catch(function(){});
@@ -13334,8 +13485,11 @@ buildRows=function(items,opts){
   var rows=db41OrigBuildRows(items,opts);
   var pinned=db41Groups(tab).pinned;
   if(!pinned.length)return rows;
-  var head=rows.length&&rows[0].recent?[rows[0]]:[];
-  var rest=head.length?rows.slice(1):rows.slice();
+  var head=[];
+  while(head.length<rows.length&&
+        (rows[head.length].special||rows[head.length].recent))
+    head.push(rows[head.length]);
+  var rest=rows.slice(head.length);
   rest.sort(function(a,b){
     var ia=pinned.indexOf(a.title),ib=pinned.indexOf(b.title);
     if(ia>=0&&ib>=0)return ia-ib;
@@ -13624,6 +13778,14 @@ if(activeSource()&&(db41Groups(tab).hidden.length||
 <style>
 /* ===== 1.6.42 : grille EPG 2D, groupes favoris HD, lecteur ===== */
 #db42Presets{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+/* Correctif 1.6.42 : display:flex ci-dessus écrasait l'attribut
+   hidden — la barre groupes HD (vide hors Direct) restait dans la
+   barre d'outils à hauteur fixe et repoussait catégorie/tri/année
+   hors de la zone visible en Films/Séries. hidden doit gagner. */
+#db42Presets[hidden]{display:none!important}
+.toolbar:has(#db42Presets:not([hidden])){height:auto;min-height:var(--toolbarH)}
+/* Tri date/année toujours visible et tactile/D-pad en Films/Séries. */
+#btnSortChoice{display:block;min-height:44px}
 #db42Presets button{border:2px solid transparent}
 #db42Presets button.on{background:var(--db41acc);color:#171200;font-weight:800;border-color:var(--db41acc2)}
 .db42GridWrap{overflow:auto;max-height:58dvh;border:1px solid #38321f;border-radius:12px;position:relative;background:rgba(0,0,0,.35)}
