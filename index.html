@@ -692,7 +692,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.43</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.44</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -4211,6 +4211,47 @@ function watchdogDecision(st){
   return (st.attempts||0)<DB42_WATCHDOG_MAX_RESTARTS?
     "restart":"giveup";
 }
+/* Correctif post-1.6.43 (bug boîtier anticipé web) : son présent,
+   image figée. currentTime avance avec l'audio, le watchdog stall
+   ci-dessus ne voit donc rien : il faut un compteur d'images
+   présentées/décodées. Image figée = compteur immobile alors que
+   le temps avance, pendant 8 s. Récupération bornée : UNE relance
+   du même flux, puis message clair (jamais de boucle, 1 connexion).
+   Sans compteur (navigateur ancien) ou sans piste vidéo (radio) :
+   "unsupported", aucune relance aveugle. */
+var DB42_FROZEN_FRAME_MS=8000,DB42_FROZEN_MAX_RESTARTS=1;
+function frozenFrameDecision(st){
+  st=st||{};
+  if(!st.open||!st.live||st.paused||st.ended)return "ignore";
+  if(!st.hasVideo||st.frameCount==null)return "unsupported";
+  if(!st.timeAdvancing)return "ok"; /* stall = watchdogDecision */
+  if((st.frameStallMs||0)<DB42_FROZEN_FRAME_MS)return "ok";
+  return (st.attempts||0)<DB42_FROZEN_MAX_RESTARTS?
+    "restart":"giveup";
+}
+/* Correctif post-1.6.43 (favoris disparus d'un coup) : fusion
+   delta pour l'écriture des favoris. La base est l'objet RELU dans
+   le stockage au moment d'écrire (pas la copie mémoire, périmée si
+   un autre onglet/instance a ajouté des favoris entre-temps), puis
+   retraits explicites, puis ajouts explicites. Un ajout manuel
+   d'une autre instance n'est donc jamais écrasé par une écriture
+   entière depuis une copie ancienne ; un retrait explicite reste
+   respecté. Entrées stockées illisibles écartées. */
+function mergeFavDelta(stored,add,removeKeys){
+  var out={};
+  if(stored&&typeof stored==="object"&&!Array.isArray(stored))
+    Object.keys(stored).forEach(function(k){
+      var f=stored[k];
+      if(f&&typeof f==="object"&&!Array.isArray(f)&&
+         f.item&&typeof f.item==="object"&&!Array.isArray(f.item))
+        out[k]=f;
+    });
+  (removeKeys||[]).forEach(function(k){delete out[k];});
+  if(add&&typeof add==="object")
+    Object.keys(add).forEach(function(k){
+      if(add[k])out[k]=add[k];});
+  return out;
+}
 /* Flèches gauche/droite lecteur : VOD = seek ±10 s, Direct =
    navigation à l'écran (jamais zap). Zap = Chaîne +/-, boutons
    précédent/suivant ou retour liste. */
@@ -4614,6 +4655,10 @@ if(typeof module!=="undefined"&&module.exports){
     epgGridWindowStart:epgGridWindowStart,
     windowSlice:windowSlice,
     watchdogDecision:watchdogDecision,
+    frozenFrameDecision:frozenFrameDecision,
+    DB42_FROZEN_FRAME_MS:DB42_FROZEN_FRAME_MS,
+    DB42_FROZEN_MAX_RESTARTS:DB42_FROZEN_MAX_RESTARTS,
+    mergeFavDelta:mergeFavDelta,
     IDLE_LONG_MS:IDLE_LONG_MS,
     CHANNEL_OPEN_TIMEOUT_MS:CHANNEL_OPEN_TIMEOUT_MS,
     longIdleBeforeOpen:longIdleBeforeOpen,
@@ -4639,7 +4684,12 @@ if(typeof module!=="undefined"&&module.exports){
 "use strict";
 var $=function(id){return document.getElementById(id);};
 var LS={get:function(k,d){try{var v=localStorage.getItem("donbonbon_"+k);return v?JSON.parse(v):d;}catch(e){return d;}},
-        set:function(k,v){try{localStorage.setItem("donbonbon_"+k,JSON.stringify(v));}catch(e){}}};
+        /* Correctif post-1.6.43 : set renvoie le succès. Avant,
+           l'échec (quota localStorage plein, ex. cache catalogue
+           en repli localStorage, mode privé, Tizen) était avalé :
+           favoris visibles en mémoire, perdus au rechargement,
+           tous d'un coup, sans aucun message. */
+        set:function(k,v){try{localStorage.setItem("donbonbon_"+k,JSON.stringify(v));return true;}catch(e){return false;}}};
 var sources=LS.get("sources",[]), activeId=LS.get("activeId",null);
 var favs=LS.get("favs",{}), recents=LS.get("recents",[]);
 /* Démarrage défensif (1.6.13) : stockage local corrompu, ancien
@@ -4731,7 +4781,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null;
-var APP_VERSION="1.6.43";
+var APP_VERSION="1.6.44";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -7732,22 +7782,98 @@ function removeFavInPlace(it){
   schedulePosterScan();
   return true;
 }
+/* --- Persistance favoris vérifiée (correctif post-1.6.43) ---
+   Cause web du « favoris ajoutés puis tous disparus » : écriture
+   entière depuis la copie mémoire + échec localStorage avalé.
+   Ici : écriture delta relue depuis le stockage (mergeFavDelta),
+   succès vérifié, cache catalogue localStorage (jetable) évacué
+   puis un réessai si le quota bloque, ajouts/retraits non écrits
+   gardés en file et retentés (prochaine bascule, pagehide).
+   Renvoie true seulement si l'écriture est réellement persistée. */
+var favUnsavedAdd={},favUnsavedRemove={};
+function evictLsCatalogCacheForFavs(){
+  var n=0;
+  try{
+    lsCacheKeys().forEach(function(k){
+      try{localStorage.removeItem(k);n++;}catch(e){}
+    });
+  }catch(e){}
+  return n;
+}
+function syncFavsFromStorage(){
+  var stored=LS.get("favs",null);
+  if(!stored||typeof stored!=="object"||Array.isArray(stored))
+    return false;
+  favs=mergeFavDelta(stored,favUnsavedAdd,
+    Object.keys(favUnsavedRemove));
+  return true;
+}
+function persistFavDelta(add,removeKeys){
+  if(add)Object.keys(add).forEach(function(k){
+    favUnsavedAdd[k]=add[k];delete favUnsavedRemove[k];});
+  (removeKeys||[]).forEach(function(k){
+    favUnsavedRemove[k]=1;delete favUnsavedAdd[k];});
+  var stored=LS.get("favs",null);
+  /* Stockage absent/illisible : partir de la copie mémoire pour
+     ne pas perdre la session, le delta s'applique par-dessus. */
+  if(!stored||typeof stored!=="object"||Array.isArray(stored))
+    stored=favs;
+  favs=mergeFavDelta(stored,favUnsavedAdd,
+    Object.keys(favUnsavedRemove));
+  var ok=LS.set("favs",favs);
+  if(!ok&&evictLsCatalogCacheForFavs()>0)
+    ok=LS.set("favs",favs); /* quota libéré : un seul réessai */
+  if(ok){favUnsavedAdd={};favUnsavedRemove={};}
+  return ok;
+}
+function favPersistWarnToast(){
+  showFavToast("⚠ Stockage local plein : favoris gardés pour "+
+    "cette session seulement, risque de perte au redémarrage. "+
+    "Libère de l'espace sur l'appareil.");
+}
+(function(){
+  /* Autre onglet/instance de l'app ouverte en parallèle : ses
+     favoris apparaissent ici sans rechargement, et réciproquement
+     nos écritures delta ne les écrasent plus. */
+  try{
+    window.addEventListener("storage",function(ev){
+      if(!ev||ev.key!=="donbonbon_favs")return;
+      if(syncFavsFromStorage()){
+        invalidateFavCaches();updateFavButtons();
+        if(view==="fav"&&!loading)render();
+      }
+    });
+    window.addEventListener("pagehide",function(){
+      if(Object.keys(favUnsavedAdd).length||
+         Object.keys(favUnsavedRemove).length)
+        persistFavDelta(null,null);
+    });
+  }catch(e){}
+})();
 function toggleFav(it,originEl){
-  if(loading||!it||!activeId)return;
-  var k=favKey(it),added;
-  if(favs[k]){delete favs[k];added=false;}
-  else{
-    favs[k]={sourceId:activeId,tab:itemTabOf(it),item:snapshot(it),at:Date.now()};
+  /* Pendant un chargement (affichage progressif compris) la
+     bascule était ignorée en silence : les favoris sont
+     indépendants du catalogue, on persiste tout de suite. */
+  if(!it||!activeId)return;
+  syncFavsFromStorage();
+  var k=favKey(it),added,ok;
+  if(favs[k]){
+    added=false;ok=persistFavDelta(null,[k]);
+  }else{
     added=true;
+    var add={};
+    add[k]={sourceId:activeId,tab:itemTabOf(it),
+      item:snapshot(it),at:Date.now()};
+    ok=persistFavDelta(add,null);
   }
-  LS.set("favs",favs);
-  showFavToast((added?"★ Ajouté aux favoris : ":"☆ Retiré des favoris : ")+(it.name||""));
+  if(ok)showFavToast((added?"★ Ajouté aux favoris : ":"☆ Retiré des favoris : ")+(it.name||""));
+  else favPersistWarnToast();
   invalidateFavCaches();
   /* 1.6.38 : retrait en vue Favoris = correction en place,
      jamais de render() complet, y compris depuis la fiche,
      l'étoile, le hero, l'aperçu ou le lecteur. Ailleurs,
      seuls les boutons changent d'état. */
-  if(!added&&view==="fav"&&itemTabOf(it)===tab&&
+  if(!added&&!loading&&view==="fav"&&itemTabOf(it)===tab&&
      removeFavInPlace(it)){
     updateViewChips();
     return;
@@ -12211,9 +12337,14 @@ function renderSources(){
     bDel.onclick=function(){
       if(editingId===s.id)cancelEdit();
       sources=sources.filter(function(x){return x.id!==s.id;});
-      var purged=purgeSourceFavRecents(favs,recents,s.id);
-      favs=purged.favs;recents=purged.recents;
-      LS.set("favs",favs);LS.set("recents",recents);
+      /* Retrait delta de cette source seulement : les favoris
+         ajoutés par une autre instance ne sont pas écrasés. */
+      syncFavsFromStorage();
+      var purgeKeys=Object.keys(favs).filter(function(k){
+        return favs[k]&&favs[k].sourceId===s.id;});
+      persistFavDelta(null,purgeKeys);
+      recents=purgeSourceFavRecents(favs,recents,s.id).recents;
+      LS.set("recents",recents);
       deleteCatalogCache(s.id);
       if(typeof db42State!=="undefined"){
         if(db42State.presets)delete db42State.presets[s.id];
@@ -14335,7 +14466,7 @@ var db42State=(function(){
   if(!s.presets||typeof s.presets!=="object")s.presets={};
   return s;
 })();
-function db42Save(){LS.set("v42",db42State);}
+function db42Save(){return LS.set("v42",db42State);}
 var db42ActivePreset=null,db42PresetMemo=null;
 
 /* --- Groupes favoris préprogrammés HD --- */
@@ -14675,7 +14806,41 @@ function db42GridKey(ev){
 
 /* --- Anti-blocage zap Direct : watchdog + boutons --- */
 var db42Watch={attempts:0,lastTime:-1,lastProgressAt:0,key:null,
-  timer:null,gaveUp:false};
+  timer:null,gaveUp:false,
+  /* Image figée (post-1.6.43) : compteur d'images + borne 1. */
+  lastFrameCount:null,lastFrameAt:0,frozenAttempts:0,
+  frozenGaveUp:false,healthySince:0,prevTickTime:-1};
+var db42FrameCbCount=0,db42FrameCbArmed=false;
+function db42ArmFrameCallback(v){
+  if(!v||typeof v.requestVideoFrameCallback!=="function"||
+     db42FrameCbArmed)return;
+  db42FrameCbArmed=true;
+  var cb=function(){
+    db42FrameCbCount++;
+    try{v.requestVideoFrameCallback(cb);}
+    catch(e){db42FrameCbArmed=false;}
+  };
+  try{v.requestVideoFrameCallback(cb);}
+  catch(e){db42FrameCbArmed=false;}
+}
+/* Compteur d'images monotone, ou null si le navigateur n'en donne
+   aucun (alors pas de détection possible, on le dit dans le
+   rapport, aucune relance aveugle). Max des sources disponibles :
+   un saut de base vaut image avancée, sans faux positif durable. */
+function db42FrameCount(v){
+  db42ArmFrameCallback(v);
+  var best=db42FrameCbCount>0?db42FrameCbCount:null;
+  try{
+    var q=v.getVideoPlaybackQuality&&v.getVideoPlaybackQuality();
+    if(q&&isFinite(q.totalVideoFrames))
+      best=best==null?q.totalVideoFrames:
+        Math.max(best,q.totalVideoFrames);
+  }catch(e){}
+  if(isFinite(v.webkitDecodedFrameCount))
+    best=best==null?v.webkitDecodedFrameCount:
+      Math.max(best,v.webkitDecodedFrameCount);
+  return best;
+}
 function db42PlayerMsg(text,keep){
   var m=$("playerMsg");if(!m)return;
   m.style.display="block";m.textContent=text;
@@ -14689,8 +14854,14 @@ function db42RestartLive(manual){
   /* Une seule connexion : l'ancien flux est libéré avant relance,
      aucun voisin préchargé. */
   db42Watch.lastProgressAt=Date.now();db42Watch.lastTime=-1;
+  /* Nouvelle attache : base images remise à zéro (délai de
+     démarrage), compteur de relances image figée conservé sauf
+     relance manuelle. */
+  db42Watch.lastFrameCount=null;db42Watch.lastFrameAt=Date.now();
+  db42Watch.prevTickTime=-1;db42Watch.healthySince=0;
   if(manual){
     db42Watch.attempts=0;db42Watch.gaveUp=false;
+    db42Watch.frozenAttempts=0;db42Watch.frozenGaveUp=false;
     /* Réessai manuel après inactivité : nouvel essai
        unique borné, pas d'empilement automatique. */
     if(longIdlePending||freshOpenStartedAt){
@@ -14713,6 +14884,9 @@ function db42WatchTick(){
   if(db42Watch.key!==key){
     db42Watch.key=key;db42Watch.attempts=0;db42Watch.gaveUp=false;
     db42Watch.lastTime=-1;db42Watch.lastProgressAt=now;
+    db42Watch.lastFrameCount=null;db42Watch.lastFrameAt=now;
+    db42Watch.frozenAttempts=0;db42Watch.frozenGaveUp=false;
+    db42Watch.healthySince=0;db42Watch.prevTickTime=-1;
   }
   /* 1 essai borné après inactivité : pas de relance auto,
      flux fermé, message clair, Arrêter (retour liste)
@@ -14734,6 +14908,55 @@ function db42WatchTick(){
   if(freshSingleAttempt&&!v.paused&&v.readyState>=3)
     freshSingleAttempt=false; /* démarré : watchdog normal */
   var t=isFinite(v.currentTime)?v.currentTime:0;
+  /* Image figée avec son (post-1.6.43) : currentTime avance grâce
+     à l'audio, seul le compteur d'images dit la vérité. Vérifié
+     AVANT le retour « progrès » ci-dessous, sinon jamais vu. */
+  var timeAdvancing=!v.paused&&v.readyState>=3&&
+    db42Watch.prevTickTime>=0&&t>db42Watch.prevTickTime+0.5;
+  db42Watch.prevTickTime=t;
+  var frameCount=db42FrameCount(v);
+  if(frameCount!=null&&db42Watch.lastFrameCount!=null&&
+     frameCount!==db42Watch.lastFrameCount){
+    db42Watch.lastFrameAt=now;
+    if(!db42Watch.healthySince)db42Watch.healthySince=now;
+    /* 30 s d'images saines : l'incident est clos, une future
+       image figée aura droit à sa relance unique. */
+    if(now-db42Watch.healthySince>=30000&&
+       (db42Watch.frozenAttempts||db42Watch.frozenGaveUp)){
+      db42Watch.frozenAttempts=0;db42Watch.frozenGaveUp=false;
+    }
+  }else if(frameCount==null||!timeAdvancing){
+    db42Watch.healthySince=0;
+    if(frameCount!=null&&db42Watch.lastFrameCount==null)
+      db42Watch.lastFrameAt=now; /* première mesure : base */
+  }
+  if(frameCount!=null)db42Watch.lastFrameCount=frameCount;
+  var frozen=frozenFrameDecision({open:open,live:true,
+    paused:v.paused,ended:v.ended,
+    hasVideo:(v.videoWidth||0)>0,frameCount:frameCount,
+    timeAdvancing:timeAdvancing,
+    frameStallMs:now-db42Watch.lastFrameAt,
+    attempts:db42Watch.frozenAttempts});
+  if(frozen==="restart"){
+    db42Watch.frozenAttempts++;
+    db42Watch.healthySince=0;
+    /* Même flux, ancien libéré d'abord par db42RestartLive :
+       toujours 1 seule connexion, aucun voisin préchargé. */
+    db42RestartLive(false);
+    db42PlayerMsg("🖼 Image figée (son présent) : relance du "+
+      "même flux, 1 essai…",true);
+    return;
+  }
+  if(frozen==="giveup"&&!db42Watch.frozenGaveUp){
+    db42Watch.frozenGaveUp=true;
+    db42PlayerMsg("Image toujours figée après 1 relance "+
+      "(le son continue). ↻ Relancer pour réessayer, "+
+      "⏹ Arrêter pour revenir à la liste, ou Chaîne +/− "+
+      "pour zapper.",true);
+    var fb=$("btnPlayerRestart");
+    if(fb)try{fb.focus({preventScroll:true});}catch(e){}
+    return;
+  }
   if(!v.paused&&v.readyState>=3&&t!==db42Watch.lastTime){
     db42Watch.lastTime=t;db42Watch.lastProgressAt=now;
     if(db42Watch.attempts||db42Watch.gaveUp){
@@ -14959,19 +15182,48 @@ function db43ApplyAutoFavHd(manual){
       "Groupes HD : catalogue Direct non chargé pour cette source.");
     return null;
   }
+  if(typeof syncFavsFromStorage==="function")
+    syncFavsFromStorage();
   db42PresetMemo=null;
   var groups=db42ComputePresets(true)||
     {"France HD":[],"Belgique HD":[],"Sport HD":[]};
   var plan=autoFavHdPlan(groups,favs,activeId);
   var now=Date.now();
+  var addEntries={};
   plan.add.forEach(function(it,idx){
-    favs[favKeyFor(activeId,it)]={sourceId:activeId,tab:"live",
-      item:snapshot(it),at:now-idx};
+    addEntries[favKeyFor(activeId,it)]={sourceId:activeId,
+      tab:"live",item:snapshot(it),at:now-idx};
   });
-  if(plan.add.length)LS.set("favs",favs);
+  /* Écriture vérifiée AVANT le drapeau « fait » : avant, un échec
+     quota perdait les favoris mais le petit drapeau passait, donc
+     plus jamais de ré-ajout et manuels de la session perdus au
+     rechargement. Échec = pas de drapeau, réessai au prochain
+     catalogue complet, message clair. */
+  var persisted=true;
+  if(plan.add.length){
+    if(typeof persistFavDelta==="function")
+      persisted=persistFavDelta(addEntries,null);
+    else{
+      Object.keys(addEntries).forEach(function(k){
+        favs[k]=addEntries[k];});
+      persisted=LS.set("favs",favs)!==false;
+    }
+  }
+  if(!persisted){
+    invalidateFavCaches();updateFavButtons();
+    db42RenderPresetBar();
+    if(typeof favPersistWarnToast==="function")
+      favPersistWarnToast();
+    else showFavToast("⚠ Favoris HD non enregistrés : "+
+      "stockage local plein.");
+    return plan;
+  }
   db42State.autoFavHd[activeId]={at:now,counts:plan.counts,
     added:plan.add.length,total:plan.total,manual:!!manual};
-  db42Save();
+  if(db42Save()===false&&
+     typeof evictLsCatalogCacheForFavs==="function"&&
+     evictLsCatalogCacheForFavs()>0)
+    db42Save(); /* drapeau : un réessai après évacuation cache */
   invalidateFavCaches();
   updateFavButtons();
   db42RenderPresetBar();
