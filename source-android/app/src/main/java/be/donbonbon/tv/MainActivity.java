@@ -421,6 +421,9 @@ public class MainActivity extends Activity {
     // CatalogLoadGate.
     private final CatalogLoadGate loadGate = new CatalogLoadGate();
     private FrameLayout loadingOverlay;
+    private LinearLayout loadingBox;
+    private LinearLayout loadingActionsTop;
+    private LinearLayout loadingActionsBottom;
     private TextView loadingTitle;
     private TextView loadingSections;
     private TextView loadingDetail;
@@ -1375,6 +1378,7 @@ public class MainActivity extends Activity {
             posterPolicy = detected;
         }
         lastWideLayout = null;
+        applyLoadingLayout();
         // Rotation : la barre système peut changer de côté ou
         // de hauteur (3 boutons en paysage), redemander les
         // insets pour replacer la barre basse au-dessus.
@@ -1487,7 +1491,14 @@ public class MainActivity extends Activity {
         TextView badge = new TextView(this);
         badge.setText("\u25B6");
         badge.setTextColor(TEXT);
-        badge.setTextSize(centered ? 26 : 19);
+        android.content.res.Configuration brandCfg =
+                getResources().getConfiguration();
+        int brandSmallest = brandCfg.smallestScreenWidthDp > 0
+                ? brandCfg.smallestScreenWidthDp
+                : brandCfg.screenWidthDp;
+        badge.setTextSize(MobileLayoutPolicy.brandBadgeDp(
+                centered, brandSmallest, brandCfg.fontScale)
+                >= 72 ? 26 : 19);
         badge.setGravity(Gravity.CENTER);
         GradientDrawable disc = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1495,7 +1506,8 @@ public class MainActivity extends Activity {
         disc.setShape(GradientDrawable.OVAL);
         disc.setStroke(dp(2), ACCENT);
         badge.setBackground(disc);
-        int discDp = centered ? 72 : 52;
+        int discDp = MobileLayoutPolicy.brandBadgeDp(
+                centered, brandSmallest, brandCfg.fontScale);
         LinearLayout.LayoutParams badgeLp =
                 new LinearLayout.LayoutParams(dp(discDp), dp(discDp));
         badgeLp.setMargins(0, 0, dp(14), 0);
@@ -1515,16 +1527,24 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(name);
         title.setTextColor(TEXT);
-        title.setTextSize(centered ? 34 : 24);
+        title.setTextSize(MobileLayoutPolicy.brandTitleSp(
+                centered, brandSmallest, brandCfg.fontScale));
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(0.05f);
         title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(title);
         TextView sub = makeLabel(
                 "CIN\u00C9MA  \u2022  DIRECT  \u2022  S\u00C9RIES",
-                centered ? 13 : 11, AMBER);
+                MobileLayoutPolicy.brandSubtitleSp(
+                        centered, brandSmallest,
+                        brandCfg.fontScale), AMBER);
         sub.setTypeface(FONT_MEDIUM);
-        sub.setLetterSpacing(0.22f);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setLetterSpacing(MobileLayoutPolicy
+                .brandSubtitleSpacing(centered, brandSmallest,
+                        brandCfg.fontScale));
         sub.setPadding(0, dp(2), 0, 0);
         texts.addView(sub);
         row.addView(texts);
@@ -2654,7 +2674,10 @@ public class MainActivity extends Activity {
             b.setTag(def[0]);
             b.setContentDescription(def[2]);
             installTopBarFocus(b, this::updateBottomNavStyles);
-            b.setTextSize(12);
+            b.setTextSize(MobileLayoutPolicy.bottomNavTextSp(
+                    getResources().getConfiguration()
+                            .fontScale));
+            b.setMaxLines(2);
             b.setGravity(Gravity.CENTER);
             b.setPadding(dp(4), dp(6), dp(4), dp(6));
             // Zone tactile >= 48 dp garantie : hauteur fixe
@@ -2664,12 +2687,15 @@ public class MainActivity extends Activity {
                     PhoneLayout.BOTTOM_NAV_MIN_TOUCH_TARGET_DP));
             b.setMinimumWidth(dp(
                     PhoneLayout.BOTTOM_NAV_MIN_TOUCH_TARGET_DP));
-            b.setMinHeight(dp(
-                    PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP));
-            b.setMinimumHeight(dp(
-                    PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP));
+            int navHeight = Math.max(
+                    PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP,
+                    MobileLayoutPolicy.bottomNavHeightDp(
+                            getResources().getConfiguration()
+                                    .fontScale));
+            b.setMinHeight(dp(navHeight));
+            b.setMinimumHeight(dp(navHeight));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(PhoneLayout.BOTTOM_NAV_BUTTON_HEIGHT_DP),
+                    0, dp(navHeight),
                     1f);
             lp.setMargins(dp(2), 0, dp(2), 0);
             b.setLayoutParams(lp);
@@ -2792,6 +2818,7 @@ public class MainActivity extends Activity {
         String chromeKey = phone + "|" + tab + "|" + phoneSearchOpen
                 + "|" + (query == null || query.isEmpty())
                 + "|" + cfg.screenWidthDp + "x" + cfg.screenHeightDp
+                + "|" + cfg.fontScale
                 + "|" + posterPolicy.light;
         if (chromeKey.equals(lastChromeKey)) return;
         lastChromeKey = chromeKey;
@@ -2802,12 +2829,20 @@ public class MainActivity extends Activity {
                 && isCatalogTab();
         mainLayout.setPadding(dp(phone ? 8 : 12), dp(phone ? 6 : 10),
                 dp(phone ? 8 : 12), dp(phone ? 4 : 8));
+        boolean phoneShortLand = phone
+                && MobileLayoutPolicy.shortLandscape(
+                        cfg.screenWidthDp, cfg.screenHeightDp);
         if (titleView != null) {
-            titleView.setTextSize(phone ? 19 : 23);
+            titleView.setTextSize(phoneShortLand ? 16
+                    : phone ? 19 : 23);
             titleView.setPadding(0, phone ? dp(2) : dp(6), 0, 0);
         }
         if (sourceView != null) {
             sourceView.setTextSize(phone ? 12 : 14);
+            // Paysage smartphone : sous-titre source masqué,
+            // la hauteur va au catalogue (1.6.48).
+            sourceView.setVisibility(phoneShortLand
+                    ? View.GONE : View.VISIBLE);
         }
         if (headerButtonsLayout != null) {
             headerButtonsLayout.setVisibility(phone
@@ -2885,8 +2920,14 @@ public class MainActivity extends Activity {
         // tactiles) ; smartphone Direct une ligne défilante ;
         // tablette portrait empilé pleine largeur.
         boolean phoneCatalog = phone && isCatalogTab();
+        boolean phoneLandCatalog = MobileLayoutPolicy
+                .phoneLandscapeCatalog(phone, cfg.screenWidthDp,
+                        cfg.screenHeightDp, isCatalogTab());
         boolean oneLine = tvCatalogLine
-                || (phone && !phoneCatalog);
+                || (phone && !phoneCatalog)
+                || phoneLandCatalog;
+        int filterH = dp(MobileLayoutPolicy
+                .filterHeightDp(cfg.fontScale));
         int screenW = getResources().getConfiguration().screenWidthDp;
         int[] filterWidths = PhoneLayout.catalogFilterWidthsDp(
                 screenW, phone, tvCatalogLine);
@@ -2899,28 +2940,29 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (categoryButton != null) {
-            categoryButton.setLayoutParams(phoneCatalog
+            categoryButton.setLayoutParams(
+                    phoneCatalog && !phoneLandCatalog
                     ? new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(42))
+                            filterH)
                     : phone
-                    ? new LinearLayout.LayoutParams(dp(168), dp(42))
+                    ? new LinearLayout.LayoutParams(dp(168), filterH)
                     : tvCatalogLine
                     ? new LinearLayout.LayoutParams(
-                            dp(filterWidths[2]), dp(42))
+                            dp(filterWidths[2]), filterH)
                     : new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (favoritesFilterButton != null) {
             favoritesFilterButton.setLayoutParams(phone
-                    ? new LinearLayout.LayoutParams(dp(118), dp(42))
+                    ? new LinearLayout.LayoutParams(dp(118), filterH)
                     : tvCatalogLine
                     ? new LinearLayout.LayoutParams(
-                            dp(filterWidths[1]), dp(42))
+                            dp(filterWidths[1]), filterH)
                     : new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
-                            dp(42)));
+                            filterH));
             favoritesFilterButton.setTextSize(phone ? 13 : 14);
         }
         if (catalogFiltersLayout != null) {
@@ -2941,18 +2983,22 @@ public class MainActivity extends Activity {
             sortButton.setFocusableInTouchMode(true);
             sortButton.setLayoutParams(tvCatalogLine
                     ? new LinearLayout.LayoutParams(
-                            dp(filterWidths[3]), dp(42))
+                            dp(filterWidths[3]), filterH)
+                    : phoneLandCatalog
+                    ? new LinearLayout.LayoutParams(dp(190), filterH)
                     : new LinearLayout.LayoutParams(
-                            0, dp(42), 1f));
+                            0, filterH, 1f));
         }
         if (yearButton != null) {
             yearButton.setFocusable(true);
             yearButton.setFocusableInTouchMode(true);
             yearButton.setLayoutParams(tvCatalogLine
                     ? new LinearLayout.LayoutParams(
-                            dp(filterWidths[4]), dp(42))
+                            dp(filterWidths[4]), filterH)
+                    : phoneLandCatalog
+                    ? new LinearLayout.LayoutParams(dp(140), filterH)
                     : new LinearLayout.LayoutParams(
-                            0, dp(42), 1f));
+                            0, filterH, 1f));
         }
         // Chaîne D-pad explicite de la ligne filtres
         // (1.6.43) : Recherche -> Favoris -> Tri -> Année
@@ -7150,12 +7196,28 @@ public class MainActivity extends Activity {
         box.setBackground(panelBackground(
                 0xFF2E2114, 0xFF0D0A07, GOLD_LINE, 1, 24));
         box.setElevation(dp(8));
-        box.setPadding(dp(32), dp(28), dp(32), dp(28));
+        loadingBox = box;
+        android.content.res.Configuration loadCfg =
+                getResources().getConfiguration();
+        int loadSmallest = loadCfg.smallestScreenWidthDp > 0
+                ? loadCfg.smallestScreenWidthDp
+                : loadCfg.screenWidthDp;
+        int loadMargin = MobileLayoutPolicy
+                .loadingMarginDp(loadSmallest);
+        box.setPadding(dp(MobileLayoutPolicy
+                        .loadingPaddingDp(loadSmallest)),
+                dp(MobileLayoutPolicy.loadingPaddingVDp(
+                        loadCfg.screenHeightDp)),
+                dp(MobileLayoutPolicy
+                        .loadingPaddingDp(loadSmallest)),
+                dp(MobileLayoutPolicy.loadingPaddingVDp(
+                        loadCfg.screenHeightDp)));
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         boxLp.gravity = Gravity.CENTER;
-        boxLp.setMargins(dp(24), dp(24), dp(24), dp(24));
+        boxLp.setMargins(dp(loadMargin), dp(loadMargin),
+                dp(loadMargin), dp(loadMargin));
         box.setLayoutParams(boxLp);
         LinearLayout loadingBrand = brandHero(true);
         loadingBrand.setGravity(Gravity.CENTER);
@@ -7218,6 +7280,7 @@ public class MainActivity extends Activity {
         loadingActions.setOrientation(LinearLayout.VERTICAL);
         loadingActions.setGravity(Gravity.CENTER);
         LinearLayout loadingActionsTop = new LinearLayout(this);
+        this.loadingActionsTop = loadingActionsTop;
         loadingActionsTop.setOrientation(LinearLayout.HORIZONTAL);
         loadingActionsTop.setGravity(Gravity.CENTER);
         loadingRescueButton = makeButton(
@@ -7231,6 +7294,7 @@ public class MainActivity extends Activity {
         loadingActionsTop.addView(loadingJournalButton);
         loadingActions.addView(loadingActionsTop);
         LinearLayout loadingActionsBottom = new LinearLayout(this);
+        this.loadingActionsBottom = loadingActionsBottom;
         loadingActionsBottom.setOrientation(
                 LinearLayout.HORIZONTAL);
         loadingActionsBottom.setGravity(Gravity.CENTER);
@@ -7258,14 +7322,63 @@ public class MainActivity extends Activity {
         });
         loadingActionsBottom.addView(loadingCancelButton);
         box.addView(loadingActions);
-        wireLoadingFocus(loadingActionsTop, loadingActionsBottom);
-        loadingOverlay.addView(box);
+        applyLoadingLayout();
+        // Boîte défilante (1.6.48) : en paysage smartphone
+        // (hauteur ~360 dp) marque + barres + boutons
+        // dépassaient l'écran, haut/bas coupés.
+        ScrollView loadingScroll = new ScrollView(this);
+        loadingScroll.setFillViewport(true);
+        loadingScroll.setFocusable(false);
+        loadingScroll.addView(box);
+        loadingOverlay.addView(loadingScroll,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(loadingOverlay,
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+
+    /** Mise en page chargement responsive (1.6.48) :
+     *  smartphone/étroit/grande police = boutons empilés
+     *  pleine largeur (avant : rangées côte à côte, boutons
+     *  latéraux hors écran en portrait) ; boîtier/TV =
+     *  rangées d'origine. Réappliquée à la rotation. */
+    private void applyLoadingLayout() {
+        if (loadingActionsTop == null
+                || loadingActionsBottom == null) return;
+        android.content.res.Configuration cfg =
+                getResources().getConfiguration();
+        boolean stack = MobileLayoutPolicy.loadingStackButtons(
+                isPhoneLayout(), cfg.screenWidthDp,
+                cfg.fontScale);
+        for (LinearLayout row : new LinearLayout[]{
+                loadingActionsTop, loadingActionsBottom}) {
+            row.setOrientation(stack
+                    ? LinearLayout.VERTICAL
+                    : LinearLayout.HORIZONTAL);
+            for (int i = 0; i < row.getChildCount(); i++) {
+                View child = row.getChildAt(i);
+                if (!(child instanceof Button)) continue;
+                Button b = (Button) child;
+                b.setMaxLines(2);
+                b.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(
+                                stack ? ViewGroup.LayoutParams
+                                        .MATCH_PARENT
+                                        : ViewGroup.LayoutParams
+                                                .WRAP_CONTENT,
+                                ViewGroup.LayoutParams
+                                        .WRAP_CONTENT);
+                lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                b.setLayoutParams(lp);
+            }
+        }
+        wireLoadingFocus(loadingActionsTop, loadingActionsBottom);
+    }
 
     /**
      * Grille D-pad explicite de l'écran connexion (1.6.40) :
@@ -7300,6 +7413,29 @@ public class MainActivity extends Activity {
                 }
             }
             if (!buttons.isEmpty()) rows.add(buttons);
+        }
+        // Empilé smartphone (1.6.48) : chaîne haut/bas
+        // séquentielle sur tous les boutons, bornée aux
+        // extrémités ; gauche/droite sans effet.
+        android.content.res.Configuration wireCfg =
+                getResources().getConfiguration();
+        if (MobileLayoutPolicy.loadingStackButtons(
+                isPhoneLayout(), wireCfg.screenWidthDp,
+                wireCfg.fontScale)) {
+            List<Button> all = new ArrayList<>();
+            for (List<Button> rowButtons : rows) {
+                all.addAll(rowButtons);
+            }
+            for (int i = 0; i < all.size(); i++) {
+                Button b = all.get(i);
+                b.setNextFocusUpId(all.get(
+                        Math.max(0, i - 1)).getId());
+                b.setNextFocusDownId(all.get(Math.min(
+                        all.size() - 1, i + 1)).getId());
+                b.setNextFocusLeftId(b.getId());
+                b.setNextFocusRightId(b.getId());
+            }
+            return;
         }
         for (int r = 0; r < rows.size(); r++) {
             List<Button> row = rows.get(r);
@@ -11813,10 +11949,13 @@ public class MainActivity extends Activity {
                                   Runnable action) {
         Button b = makeButton(label);
         b.setId(View.generateViewId());
-        b.setTextSize(15);
+        android.content.res.Configuration ficheCfg =
+                getResources().getConfiguration();
+        b.setTextSize(MobileLayoutPolicy.ficheBarTextSp(
+                ficheCfg.screenWidthDp, ficheCfg.fontScale));
         b.setMinHeight(dp(56));
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(6), dp(8), dp(6), dp(8));
+        b.setPadding(dp(4), dp(8), dp(4), dp(8));
         b.setMaxLines(2);
         b.setEllipsize(TextUtils.TruncateAt.END);
         b.setContentDescription(label);
@@ -12392,7 +12531,10 @@ public class MainActivity extends Activity {
         resultsList.setFocusable(true);
         resultsList.setFocusableInTouchMode(true);
         resultsList.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(MobileLayoutPolicy.actorListHeightDp(
+                        getResources().getConfiguration()
+                                .screenHeightDp))));
         box.addView(resultsList);
         Button close = makeButton("Fermer");
         close.setMinHeight(dp(52));
@@ -17462,12 +17604,18 @@ public class MainActivity extends Activity {
             headerLayout.setVisibility(compactCatalog
                     ? View.GONE : View.VISIBLE);
         }
+        boolean phoneLandCatalog = MobileLayoutPolicy
+                .phoneLandscapeCatalog(isPhoneLayout(),
+                        cfg.screenWidthDp, cfg.screenHeightDp,
+                        catalog);
         if (statusView != null) {
             statusView.setVisibility(compactCatalog
+                    || phoneLandCatalog
                     ? View.GONE : View.VISIBLE);
         }
         if (resultCountView != null) {
             resultCountView.setVisibility(compactCatalog
+                    || phoneLandCatalog
                     ? View.GONE : View.VISIBLE);
         }
         int controlH = compactCatalog ? dp(38)
@@ -17512,7 +17660,10 @@ public class MainActivity extends Activity {
                 previewPanel.setLayoutParams(new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
                 previewView.setLayoutParams(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(MobileLayoutPolicy.previewHeightDp(
+                                isPhoneLayout(), cfg.screenWidthDp,
+                                cfg.screenHeightDp, true))));
                 directLayout.addView(listView);
                 directLayout.addView(previewPanel);
             } else {
@@ -17521,7 +17672,10 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
                 previewView.setLayoutParams(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(180)));
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(MobileLayoutPolicy.previewHeightDp(
+                                isPhoneLayout(), cfg.screenWidthDp,
+                                cfg.screenHeightDp, false))));
                 listView.setLayoutParams(new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
                 directLayout.addView(previewPanel);

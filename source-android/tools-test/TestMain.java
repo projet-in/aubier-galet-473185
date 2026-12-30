@@ -149,6 +149,7 @@ public class TestMain {
         test1645();
         testStalker1646();
         testStalkerPhone1647();
+        testMobileLayout1648();
         System.out.println(failures == 0 ? "TOUS LES TESTS PASSENT"
                 : failures + " ÉCHEC(S)");
         System.exit(failures == 0 ? 0 : 1);
@@ -8896,6 +8897,109 @@ public class TestMain {
                         && main.contains("radioStalker.setEnabled(false)")
                         && main.contains("stalkerBlockedOnPhone()")
                         && main.contains("STALKER_PHONE_MESSAGE"));
+    }
+
+
+    /** 1.6.48 : audit affichage mobile 2026-12-30. */
+    private static void testMobileLayout1648() throws Exception {
+        be.donbonbon.tv.MobileLayoutPolicy m = null;
+        // Marque : tient dans la boîte chargement portrait
+        // 320/360 dp (marges+padding réduits), police normale
+        // et agrandie ; grande taille conservée sur TV.
+        for (int w : new int[]{320, 360, 412}) {
+            for (float font : new float[]{1f, 1.3f}) {
+                int boxInner = w - 2 * be.donbonbon.tv
+                        .MobileLayoutPolicy.loadingMarginDp(w)
+                        - 2 * be.donbonbon.tv.MobileLayoutPolicy
+                                .loadingPaddingDp(w);
+                check("1.6.48 marque tient " + w + "dp police "
+                        + font,
+                        be.donbonbon.tv.MobileLayoutPolicy
+                                .brandWidthDp(w, font) <= boxInner);
+            }
+        }
+        check("1.6.48 marque TV inchangée",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .brandBadgeDp(true, 540, 1f) == 72
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .brandTitleSp(true, 540, 1f) == 34f);
+        check("1.6.48 chargement boutons empilés smartphone, "
+                + "rangées boîtier",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .loadingStackButtons(true, 800, 1f)
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .loadingStackButtons(false, 360, 1f)
+                        && !be.donbonbon.tv.MobileLayoutPolicy
+                                .loadingStackButtons(false, 960, 1f));
+        // Lecteur compact aussi en paysage smartphone
+        // (800x360), pas seulement largeur < 600.
+        check("1.6.48 lecteur compact paysage smartphone",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .playerCompact(800, 360)
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .playerCompact(360, 800)
+                        && !be.donbonbon.tv.MobileLayoutPolicy
+                                .playerCompact(960, 540));
+        check("1.6.48 menu lecteur borné 85% écran",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .playerMenuWidthDp(320) == 272
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .playerMenuWidthDp(960) == 300);
+        check("1.6.48 dialogue acteur borné hauteur paysage",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .actorListHeightDp(360) == 160
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .actorListHeightDp(800) == 360);
+        check("1.6.48 fiche actions texte réduit 360dp",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .ficheBarTextSp(360, 1f) == 13f
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .ficheBarTextSp(960, 1f) == 15f);
+        check("1.6.48 catalogue paysage smartphone: filtres "
+                + "une ligne, aperçu borné",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .catalogFiltersOneLine(true, 800, 360, true)
+                        && !be.donbonbon.tv.MobileLayoutPolicy
+                                .catalogFiltersOneLine(true, 360, 800, true)
+                        && !be.donbonbon.tv.MobileLayoutPolicy
+                                .catalogFiltersOneLine(false, 960, 540, true)
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .previewHeightDp(true, 800, 360, true)
+                                <= 170
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .previewHeightDp(false, 960, 540, true)
+                                == 240);
+        check("1.6.48 grandes polices: hauteurs filtres/barre "
+                + "basse grandissent",
+                be.donbonbon.tv.MobileLayoutPolicy
+                        .filterHeightDp(1f) == 42
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .filterHeightDp(1.3f) > 42
+                        && be.donbonbon.tv.MobileLayoutPolicy
+                                .bottomNavHeightDp(1.3f) > 56);
+        String main = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/MainActivity.java"));
+        String player = java.nio.file.Files.readString(
+                java.nio.file.Path.of("app/src/main/java/be/"
+                        + "donbonbon/tv/PlayerActivity.java"));
+        check("1.6.48 chargement défilant + boutons empilés "
+                + "D-pad séquentiel",
+                main.contains("ScrollView loadingScroll")
+                        && main.contains("applyLoadingLayout()")
+                        && main.contains("loadingStackButtons("));
+        check("1.6.48 lecteur barre défilante + insets encoche "
+                + "+ menu défilant borné",
+                player.contains("HorizontalScrollView topScroll")
+                        && player.contains("installPlayerInsets")
+                        && player.contains("displayCutout()")
+                        && player.contains("ScrollView menuScroll")
+                        && player.contains("playerMenuWidthDp("));
+        // Non-régression MAC boîtier / favoris : chemins
+        // inchangés par l'audit mobile.
+        check("1.6.48 MAC boîtier et favoris préservés",
+                main.contains("stalkerBlockedOnPhone()")
+                        && player.contains("toggleFavorite()"));
     }
 
 }

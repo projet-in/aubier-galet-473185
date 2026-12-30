@@ -17,7 +17,9 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -293,56 +295,76 @@ public class PlayerActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(titleView);
 
+        // Actions défilantes (1.6.48) : Retour + titre toujours
+        // visibles, les autres boutons défilent au tactile et
+        // au D-pad (focus = défilement automatique). Avant :
+        // rangée fixe, boutons de droite coupés en paysage
+        // smartphone.
+        HorizontalScrollView topScroll =
+                new HorizontalScrollView(this);
+        topScroll.setFocusable(false);
+        topScroll.setHorizontalScrollBarEnabled(false);
+        topScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f));
+        LinearLayout topActions = new LinearLayout(this);
+        topActions.setOrientation(LinearLayout.HORIZONTAL);
+        topActions.setGravity(Gravity.CENTER_VERTICAL);
+        topScroll.addView(topActions);
+        top.addView(topScroll);
+
         favoriteButton = overlayButton("☆ Favori");
         favoriteButton.setOnClickListener(v -> toggleFavorite());
-        top.addView(favoriteButton);
+        topActions.addView(favoriteButton);
 
         restartButton = overlayButton("↺ Début");
         restartButton.setContentDescription(
                 "Repartir du début et effacer la reprise");
         restartButton.setVisibility(View.GONE);
         restartButton.setOnClickListener(v -> restartFromBeginning());
-        top.addView(restartButton);
+        topActions.addView(restartButton);
 
         seekBackButton = overlayButton("⏪ 10 s");
         seekBackButton.setContentDescription(
                 "Reculer de 10 secondes");
         seekBackButton.setOnClickListener(v -> seekBy(
                 -PlayerSeekPolicy.SEEK_STEP_MS));
-        top.addView(seekBackButton);
+        topActions.addView(seekBackButton);
 
         seekForwardButton = overlayButton("10 s ⏩");
         seekForwardButton.setContentDescription(
                 "Avancer de 10 secondes");
         seekForwardButton.setOnClickListener(v -> seekBy(
                 PlayerSeekPolicy.SEEK_STEP_MS));
-        top.addView(seekForwardButton);
+        topActions.addView(seekForwardButton);
 
         Button audio = overlayButton("Audio");
         audio.setContentDescription("Piste et sortie audio");
         audio.setOnClickListener(v -> showAudioDialog());
-        top.addView(audio);
+        topActions.addView(audio);
 
         subtitleButton = overlayButton("Sous-titres");
         subtitleButton.setContentDescription(
                 "Choisir les sous-titres intégrés");
         subtitleButton.setOnClickListener(
                 v -> showSubtitlesDialog());
-        top.addView(subtitleButton);
+        topActions.addView(subtitleButton);
 
         Button prev = overlayButton("⏮");
         prev.setContentDescription("Chaîne précédente");
         prev.setOnClickListener(v -> zap(-1));
-        top.addView(prev);
+        topActions.addView(prev);
         Button next = overlayButton("⏭");
         next.setContentDescription("Chaîne suivante");
         next.setOnClickListener(v -> zap(1));
-        top.addView(next);
+        topActions.addView(next);
 
         // Menu lecteur (1.6.42) : liste, favori, arrêt
         // lecture, redémarrage/arrêt forcé de l'app.
-        menuButton = overlayButton(getResources()
-                .getConfiguration().screenWidthDp < 600
+        android.content.res.Configuration menuCfg =
+                getResources().getConfiguration();
+        menuButton = overlayButton(MobileLayoutPolicy
+                .playerCompact(menuCfg.screenWidthDp,
+                        menuCfg.screenHeightDp)
                 ? "⋮" : "⋮ Menu");
         menuButton.setContentDescription(
                 "Menu principal : Direct, Films, Séries,"
@@ -350,7 +372,7 @@ public class PlayerActivity extends Activity {
                 + " reprend la lecture)");
         menuButton.setOnClickListener(
                 v -> showMainMenuOverlay());
-        top.addView(menuButton);
+        topActions.addView(menuButton);
 
         // Indicateur de chargement : un clic donne toujours un
         // retour visible (spinner + titre) jusqu'à lecture ou erreur.
@@ -457,6 +479,7 @@ public class PlayerActivity extends Activity {
         buildMainMenuOverlay(root);
         buildRamOverlay(root);
 
+        installPlayerInsets(root, top);
         setContentView(root);
         showTopBar(true);
         hideSystemUi();
@@ -520,9 +543,16 @@ public class PlayerActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(15);
+        android.content.res.Configuration btnCfg =
+                getResources().getConfiguration();
+        boolean compact = MobileLayoutPolicy.playerCompact(
+                btnCfg.screenWidthDp, btnCfg.screenHeightDp);
+        b.setTextSize(MobileLayoutPolicy.playerButtonTextSp(
+                compact, btnCfg.fontScale));
         b.setMinHeight(dp(48));
-        b.setPadding(dp(18), dp(10), dp(18), dp(10));
+        int btnPad = dp(MobileLayoutPolicy
+                .playerButtonPaddingDp(compact));
+        b.setPadding(btnPad, dp(10), btnPad, dp(10));
         b.setLetterSpacing(0.01f);
         b.setTypeface(Typeface.create(
                 "sans-serif-medium", Typeface.NORMAL));
@@ -571,7 +601,84 @@ public class PlayerActivity extends Activity {
         return b;
     }
 
+    /** Insets encoche/barres système (1.6.48) : barre du
+     *  haut et contrôles Media3 du bas hors des zones
+     *  encoche/caméra poinçon/gestes, en paysage smartphone
+     *  comme sur boîtier (insets nuls = inchangé). La vidéo
+     *  FIT reste dans la zone sûre. */
+    private void installPlayerInsets(final FrameLayout root,
+                                     final LinearLayout top) {
+        try {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                try {
+                    int left, topInset, right, bottom;
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.graphics.Insets bars =
+                                insets.getInsets(
+                                        android.view.WindowInsets
+                                                .Type.systemBars()
+                                        | android.view.WindowInsets
+                                                .Type.displayCutout());
+                        left = bars.left;
+                        topInset = bars.top;
+                        right = bars.right;
+                        bottom = bars.bottom;
+                    } else {
+                        left = insets.getSystemWindowInsetLeft();
+                        topInset = insets
+                                .getSystemWindowInsetTop();
+                        right = insets
+                                .getSystemWindowInsetRight();
+                        bottom = insets
+                                .getSystemWindowInsetBottom();
+                        if (android.os.Build.VERSION.SDK_INT >= 28
+                                && insets.getDisplayCutout()
+                                        != null) {
+                            android.view.DisplayCutout cut =
+                                    insets.getDisplayCutout();
+                            left = Math.max(left,
+                                    cut.getSafeInsetLeft());
+                            topInset = Math.max(topInset,
+                                    cut.getSafeInsetTop());
+                            right = Math.max(right,
+                                    cut.getSafeInsetRight());
+                            bottom = Math.max(bottom,
+                                    cut.getSafeInsetBottom());
+                        }
+                    }
+                    top.setPadding(dp(10) + left,
+                            dp(10) + topInset,
+                            dp(10) + right, dp(18));
+                    if (playerView != null) {
+                        playerView.setPadding(left, 0, right,
+                                bottom);
+                    }
+                    if (mainMenuLayout != null) {
+                        mainMenuLayout.setPadding(
+                                dp(18) + left, dp(20),
+                                dp(18), dp(18));
+                    }
+                } catch (Throwable ignored) {
+                }
+                return insets;
+            });
+            root.requestApplyInsets();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void hideSystemUi() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.view.WindowManager.LayoutParams attrs =
+                        getWindow().getAttributes();
+                attrs.layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(attrs);
+            }
+        } catch (Throwable ignored) {
+        }
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -1141,8 +1248,10 @@ public class PlayerActivity extends Activity {
             // Smartphone étroit : étoile seule pour ne pas
             // écraser la barre du lecteur ; libellé complet
             // sur boîtier/tablette (description toujours complète).
-            boolean narrow = getResources().getConfiguration()
-                    .screenWidthDp < 600;
+            android.content.res.Configuration favCfg =
+                    getResources().getConfiguration();
+            boolean narrow = MobileLayoutPolicy.playerCompact(
+                    favCfg.screenWidthDp, favCfg.screenHeightDp);
             favoriteButton.setText(narrow
                     ? (fav ? "★" : "☆")
                     : (fav ? "★ Favori" : "☆ Favori"));
@@ -1232,8 +1341,10 @@ public class PlayerActivity extends Activity {
         if (show) {
             // Smartphone étroit : « ST » pour ne pas écraser la
             // barre ; description complète toujours.
-            boolean narrow = getResources().getConfiguration()
-                    .screenWidthDp < 600;
+            android.content.res.Configuration favCfg =
+                    getResources().getConfiguration();
+            boolean narrow = MobileLayoutPolicy.playerCompact(
+                    favCfg.screenWidthDp, favCfg.screenHeightDp);
             subtitleButton.setText(narrow ? "ST" : "Sous-titres");
         }
     }
@@ -1250,8 +1361,10 @@ public class PlayerActivity extends Activity {
 
     private void updateSeekButtons() {
         boolean show = isSeekableContent();
-        boolean narrow = getResources().getConfiguration()
-                .screenWidthDp < 600;
+        android.content.res.Configuration seekCfg =
+                getResources().getConfiguration();
+        boolean narrow = MobileLayoutPolicy.playerCompact(
+                seekCfg.screenWidthDp, seekCfg.screenHeightDp);
         if (seekBackButton != null) {
             seekBackButton.setVisibility(
                     show ? View.VISIBLE : View.GONE);
@@ -2162,13 +2275,26 @@ public class PlayerActivity extends Activity {
                 dp(18));
         mainMenuLayout.setVisibility(View.GONE);
         mainMenuLayout.setClickable(true);
+        // Contenu défilant borné (1.6.48) : en paysage
+        // smartphone (~360 dp de haut) les derniers items
+        // étaient coupés ; D-pad/tactile défilent.
+        ScrollView menuScroll = new ScrollView(this);
+        menuScroll.setFillViewport(true);
+        menuScroll.setFocusable(false);
+        LinearLayout menuContent = new LinearLayout(this);
+        menuContent.setOrientation(LinearLayout.VERTICAL);
+        menuScroll.addView(menuContent);
+        mainMenuLayout.addView(menuScroll,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
         TextView title = new TextView(this);
         title.setText("DONBONBON TV");
         title.setTextColor(0xFFFFF8EC);
         title.setTextSize(20);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(dp(6), dp(4), dp(6), dp(12));
-        mainMenuLayout.addView(title);
+        menuContent.addView(title);
         for (int i = 0; i < PlayerMainMenu.KEYS.length; i++) {
             final String key = PlayerMainMenu.KEYS[i];
             Button b = overlayButton(PlayerMainMenu.LABELS[i]);
@@ -2176,8 +2302,14 @@ public class PlayerActivity extends Activity {
             b.setTag(key);
             b.setGravity(Gravity.START
                     | Gravity.CENTER_VERTICAL);
-            b.setTextSize(17);
-            b.setMinHeight(dp(52));
+            android.content.res.Configuration itemCfg =
+                    getResources().getConfiguration();
+            boolean itemCompact = MobileLayoutPolicy
+                    .playerCompact(itemCfg.screenWidthDp,
+                            itemCfg.screenHeightDp);
+            b.setTextSize(itemCompact ? 15 : 17);
+            b.setMinHeight(dp(MobileLayoutPolicy
+                    .playerMenuButtonHeightDp(itemCompact)));
             // overlayButton réaffiche la barre au focus :
             // ici le menu seul doit rester au premier plan.
             b.setOnFocusChangeListener(null);
@@ -2189,16 +2321,19 @@ public class PlayerActivity extends Activity {
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> chooseMainMenu(key));
             mainMenuButtons.add(b);
-            mainMenuLayout.addView(b);
+            menuContent.addView(b);
         }
         TextView hint = new TextView(this);
         hint.setText("Retour : fermer et reprendre la lecture");
         hint.setTextColor(0xFFCBBFA8);
         hint.setTextSize(13);
         hint.setPadding(dp(6), dp(12), dp(6), dp(4));
-        mainMenuLayout.addView(hint);
+        menuContent.addView(hint);
         FrameLayout.LayoutParams lp =
-                new FrameLayout.LayoutParams(dp(300),
+                new FrameLayout.LayoutParams(dp(MobileLayoutPolicy
+                        .playerMenuWidthDp(getResources()
+                                .getConfiguration()
+                                .screenWidthDp)),
                         ViewGroup.LayoutParams.MATCH_PARENT);
         lp.gravity = Gravity.START;
         mainMenuLayout.setLayoutParams(lp);
