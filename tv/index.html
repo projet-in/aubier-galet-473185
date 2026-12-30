@@ -827,7 +827,7 @@ header button:focus,.headIcons button:focus,.sheet button:focus,#welcome button:
 <body>
 <header>
   <div class="headTop">
-  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.45</span></h1>
+  <h1><span class="dot">▶</span> Donbonbon TV <span class="ver">v1.6.48</span></h1>
   <div class="headIcons">
     <button id="btnMenuM" aria-label="Menu" aria-haspopup="dialog">☰</button>
     <button id="btnSearchToggle" aria-label="Rechercher">🔍</button>
@@ -5131,7 +5131,7 @@ var modalReturnFocus=null, playerReturnFocus=null;
 var loadSteps=null, loadControllers=[], loadCommittedGen=-1, loadRenderAt=0;
 var loadStartedAt=0, loadPhaseBase="", loadHeartbeat=null, loadLogEntries=[];
 var loadGen=-1, loadSourceId=null;
-var APP_VERSION="1.6.45";
+var APP_VERSION="1.6.48";
 /* 1.6.31 secours/anti-boucle : connexion directe sans cache ni
    actualisation arrière-plan, un seul essai, jamais automatique
    en boucle (voir loadMarkerDecision). */
@@ -13573,7 +13573,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
     }catch(e){}
     swReloaded=true;location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=49",{updateViaCache:"none"}).then(function(reg){
+  navigator.serviceWorker.register("sw.js?v=50",{updateViaCache:"none"}).then(function(reg){
     reg.update().catch(function(){});
     var lastSwUpdateAt=Date.now();
     document.addEventListener("visibilitychange",function(){
@@ -16964,6 +16964,180 @@ setTimeout(function(){
     catsCache={};buildCats();render();
   }
 },60);
+</script>
+
+<style>
+/* ===== 1.6.48 : affichage mobile portrait/paysage, zones sûres,
+   lecteur, menu, chargement, acteur, fiche, catalogue, grandes
+   polices (CSS + aide seulement, aucune logique connexion/catalogue
+   modifiée). Règles générales bornées en dvh et défilantes pour ne
+   jamais couper un bouton ; règles téléphone sous 900px ou hauteur
+   courte, la TV Samsung 1920 garde ses grandes tailles. ===== */
+:root{--db48sat:env(safe-area-inset-top,0px);--db48sar:env(safe-area-inset-right,0px);--db48sab:env(safe-area-inset-bottom,0px);--db48sal:env(safe-area-inset-left,0px)}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{overflow-x:clip}
+@media(max-width:1199px){
+header{padding-left:calc(14px + var(--db48sal));padding-right:calc(14px + var(--db48sar))}
+main{padding-left:calc(14px + var(--db48sal));padding-right:calc(14px + var(--db48sar))}
+.sheet{max-width:min(720px,100%)}
+#modalMenu .sheet,#modalResume .sheet{max-width:min(520px,100%)}
+.db41List{max-height:min(52dvh,calc(100dvh - var(--db48sat) - var(--db48sab) - 180px))}
+}
+h1{min-width:0}
+h1 .dot{flex:0 0 auto}
+h1 .ver{flex:0 0 auto;white-space:nowrap}
+#srcName{min-width:0}
+/* Modales/menu/fiche/acteur : jamais plus hautes que l'écran utile,
+   zones sûres comprises ; le contenu défile, le pied reste visible. */
+.modal{box-sizing:border-box;padding:calc(8px + var(--db48sat)) calc(8px + var(--db48sar)) calc(8px + var(--db48sab)) calc(8px + var(--db48sal))}
+.sheet{box-sizing:border-box;max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 16px);overflow-x:hidden}
+#modalMenu .sheet,#modalResume .sheet{margin:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.menuActions button,.resumeActions button{height:auto;white-space:normal;overflow-wrap:break-word;line-height:1.3}
+#modalMovie .sheet,#modalSeries .sheet,#modalActor .sheet{max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 16px)}
+#modalActor .sheet{display:flex;flex-direction:column}
+#actorList{flex:1 1 auto;min-height:0}
+#btnActorClose{flex:0 0 auto}
+#actorList .actorItem{min-width:0}
+#actorList .actorItem>*{min-width:0;overflow-wrap:break-word}
+.detailActions{flex-wrap:wrap}
+.detailActions button{flex:1 1 130px;min-height:48px;height:auto;white-space:normal;overflow-wrap:break-word;line-height:1.25}
+.castChips button{max-width:100%;height:auto;white-space:normal;overflow-wrap:break-word;line-height:1.3}
+#moviePoster,#seriesPoster{max-width:42vw;height:auto;aspect-ratio:2/3;object-fit:cover}
+
+.db41Row button{height:auto;white-space:normal;overflow-wrap:break-word;line-height:1.3}
+/* Chargement : boîte bornée et défilante, boutons pleine largeur
+   jamais latéraux hors écran, titre qui passe à la ligne. */
+#loadOverlay{box-sizing:border-box;padding:calc(12px + var(--db48sat)) calc(12px + var(--db48sar)) calc(12px + var(--db48sab)) calc(12px + var(--db48sal))}
+.loadBox{box-sizing:border-box;max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 24px);overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.loadBox h2{overflow-wrap:break-word;line-height:1.25}
+.loadStepHead{flex-wrap:wrap}
+.loadStepState{overflow-wrap:break-word}
+#loadOverlay button{height:auto;white-space:normal;overflow-wrap:break-word;line-height:1.3}
+#db45LoadNav button{flex:1 1 96px;min-width:0}
+/* Lecteur : barre haute défilante horizontalement (tous les boutons
+   atteignables au tactile, à la télécommande et au clavier),
+   zones sûres latérales/haute/basse, progression jamais collée
+   au bord ni sous l'encoche. */
+#player .bar{box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:thin;padding:calc(8px + var(--db48sat)) calc(12px + var(--db48sar)) 8px calc(12px + var(--db48sal))}
+#player .bar button{flex:0 0 auto;min-height:44px;height:auto;white-space:nowrap;scroll-margin:0 12px}
+#player .bar .t{flex:1 1 90px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#playerMsg{box-sizing:border-box;max-height:42dvh;overflow-y:auto;padding-left:calc(14px + var(--db48sal));padding-right:calc(14px + var(--db48sar))}
+.playerControls{box-sizing:border-box;flex-wrap:wrap;padding:10px calc(12px + var(--db48sar)) calc(10px + var(--db48sab)) calc(12px + var(--db48sal))}
+.playerControls button{flex:0 0 auto;min-height:44px;height:auto;white-space:nowrap}
+#playerSeek{flex:1 1 150px;min-width:90px}
+#playerTime{flex:0 0 auto}
+#subsPanel{right:calc(12px + var(--db48sar));max-width:calc(100vw - var(--db48sal) - var(--db48sar) - 24px);max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 150px);overflow-y:auto}
+#favToast{max-width:calc(100vw - var(--db48sal) - var(--db48sar) - 24px);bottom:calc(96px + var(--db48sab))}
+#bgBar{flex-wrap:wrap}
+.bgTrack{flex:1 1 120px;min-width:80px}
+.card,.srcRow,.importBox{max-width:100%}
+.srcRow{flex-wrap:wrap}
+.srcRow button{height:auto;white-space:normal;line-height:1.3}
+/* Catalogue : aucune hauteur fixe qui tronque en grande police. */
+.toolbar{height:auto!important;min-height:0;flex-wrap:wrap}
+.filters .choiceBtn,.filters select,.filters input{min-height:44px;height:auto}
+.cardItem .t{min-height:2.6em}
+li.item .t,li.item .s,.cardItem .t,.cardItem .s{overflow-wrap:break-word}
+.rowTrack{min-height:0}
+@media(max-width:899px){
+  button{min-height:44px}
+  .sheet input,.sheet textarea,.sheet select,.filters input,.filters select{font-size:max(16px,1em)}
+  header{padding-left:calc(12px + var(--db48sal));padding-right:calc(12px + var(--db48sar))}
+  main{padding-left:calc(10px + var(--db48sal));padding-right:calc(10px + var(--db48sar));padding-bottom:calc(96px + max(var(--db48sab),20px))}
+  h1{font-size:clamp(15px,4.6vw,19px)}
+  .headTop{min-width:0}
+  .headIcons button{width:44px;height:44px;min-width:44px}
+  header .row{max-width:100%;overflow-x:auto;flex-wrap:nowrap;-webkit-overflow-scrolling:touch;scrollbar-width:thin;padding-bottom:4px}
+  header .row button{flex:0 0 auto;white-space:nowrap}
+  .filters{flex-wrap:wrap}
+  .filters .choiceBtn{flex:1 1 140px;white-space:normal;overflow-wrap:break-word;line-height:1.25;text-overflow:clip}
+  .filters select{flex:1 1 140px}
+  .filters input[type=number]{flex:0 1 92px}
+  .chips{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .chips button{flex:0 0 auto;height:auto;white-space:nowrap}
+  #status{white-space:pre-wrap;overflow-wrap:break-word}
+  #bottomNav{padding-left:calc(6px + var(--db48sal));padding-right:calc(6px + var(--db48sar));padding-bottom:calc(10px + max(var(--db48sab),16px))}
+  #bottomNav button{flex:1 1 0;min-width:0;min-height:54px;height:auto;padding:7px 1px;font-size:clamp(10px,3vw,12px);line-height:1.15;overflow-wrap:anywhere}
+  #bottomNav button .ic{font-size:19px}
+  .cardItem{flex-basis:clamp(96px,29vw,124px)}
+  .cardItem .poster,.cardItem .ph{height:auto;aspect-ratio:2/3}
+  .heroPoster,.heroPh{width:min(84px,24vw);height:auto;aspect-ratio:2/3}
+  body.heroOpen #vodHero{left:calc(8px + var(--db48sal));right:calc(8px + var(--db48sar));max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 110px);overflow-y:auto}
+  .loadBox{width:min(560px,100%);padding:clamp(16px,4.5vw,26px) clamp(14px,4vw,24px)}
+  .loadBox h2{font-size:clamp(19px,5.6vw,22px)}
+  #player .bar{gap:6px}
+  #player .bar button{padding:8px 10px}
+  #player video{padding-bottom:calc(76px + var(--db48sab))}
+  #actorList .actorItem img,#actorList .actorItem .ph{width:44px;height:64px}
+  .detailActions button{flex-basis:104px}
+}
+@media(max-width:599px){
+  /* Portrait : progression lecteur sur sa propre ligne, lisible et
+     manipulable, temps et plein écran toujours visibles. */
+  #playerSeek{order:5;flex:1 1 100%;min-width:0}
+  #playerTime{order:4}
+  #btnFullscreen{order:6}
+  #player video{padding-bottom:calc(122px + var(--db48sab))}
+  .filters .choiceBtn{flex-basis:128px}
+  #moviePoster,#seriesPoster{width:min(104px,34vw)}
+  #db45LoadNav button{flex-basis:30%}
+}
+@media(orientation:landscape) and (max-height:560px){
+  /* Paysage smartphone : l'en-tête, la barre d'outils, le hero et
+     les titres de rangée ne mangent plus la hauteur utile ; tout
+     défile normalement, navigation basse compacte mais sûre. */
+  header{position:static;padding-top:calc(6px + var(--db48sat));padding-bottom:6px}
+  .toolbar{position:static}
+  .previewPane{position:static}
+  .previewBox{max-height:46dvh;min-height:0}
+  #vodHero{position:static;height:auto;max-height:none;overflow:visible}
+  .rowTitle{position:static}
+  #bottomNav{padding-top:4px;padding-bottom:calc(6px + max(var(--db48sab),10px))}
+  #bottomNav button{min-height:46px;padding:4px 1px}
+  #bottomNav button .ic{font-size:17px}
+  main{padding-bottom:calc(70px + max(var(--db48sab),10px))}
+  .loadBox{width:min(760px,100%);padding:14px 18px}
+  .loadSpin{width:32px;height:32px;margin-bottom:8px;border-width:4px}
+  .loadStep{margin:8px 0}
+  .loadNote{margin:10px 0 8px}
+  #modalMenu .sheet,#modalResume .sheet{max-width:min(640px,100%)}
+  .menuActions button,.resumeActions button{min-height:46px;padding:10px 14px}
+  #subsPanel{top:calc(58px + var(--db48sat));max-height:calc(100dvh - var(--db48sat) - var(--db48sab) - 122px)}
+  #player video{padding-bottom:calc(68px + var(--db48sab))}
+  .sheet{padding-top:12px}
+}
+@media(max-width:380px){
+  .headIcons{gap:4px}
+  .headIcons button{width:40px;min-width:40px}
+  h1 .ver{font-size:.5em}
+  #player .bar button{padding:8px 8px}
+  .detailActions button{flex-basis:92px;padding:11px 8px}
+}
+</style>
+<script>
+"use strict";
+/* 1.6.48 : bouton lecteur focalisé toujours ramené dans la zone
+   visible de la barre défilante (tactile, clavier, télécommande) ;
+   aide affichage. Aucune connexion ni catalogue touchés. */
+(function(){
+  var bar=document.querySelector("#player .bar");
+  if(bar&&bar.addEventListener)bar.addEventListener("focusin",function(ev){
+    var b=ev&&ev.target;
+    if(b&&b.scrollIntoView)try{b.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}
+  });
+  var help=document.querySelector("#modalHelp .sheetScroll");
+  if(help){
+    var h=document.createElement("h2");
+    h.textContent="Affichage mobile (1.6.48)";
+    var p=document.createElement("p");
+    p.textContent="Portrait et paysage : les boutons du lecteur, le menu, "+
+      "l’écran de chargement, la fiche film/série et les résultats "+
+      "d’acteur restent dans l’écran, zones sûres (encoche, barre "+
+      "gestuelle) comprises ; ce qui ne tient pas défile au lieu "+
+      "d’être coupé, y compris avec une grande police du navigateur.";
+    help.appendChild(h);help.appendChild(p);
+  }
+})();
 </script>
 </body>
 </html>
